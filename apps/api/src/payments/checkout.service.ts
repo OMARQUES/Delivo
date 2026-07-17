@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import { orderEvents, orders, payments, users } from '../db/schema'
 import { ONLINE_PAYMENT_EXPIRATION_MS } from './constants'
@@ -210,10 +210,12 @@ export async function recoverUncertainCreate(
   }
   if (matches.length === 0 && payment.method === 'PIX') {
     return inTransaction(db, async (tx) => {
-      const [current] = await tx.select().from(payments).where(eq(payments.id, payment.id)).for('update')
-      if (!current || current.status !== 'PENDING' || current.providerOrderId !== null) return 'RECOVERED'
-      const [order] = await tx.select().from(orders).where(eq(orders.id, current.orderId)).for('update')
+      const [orderIdentity] = await tx.select({ orderId: payments.orderId }).from(payments).where(eq(payments.id, payment.id)).limit(1)
+      if (!orderIdentity) return 'REVIEW_REQUIRED'
+      const [order] = await tx.select().from(orders).where(eq(orders.id, orderIdentity.orderId)).for('update')
       if (!order) return 'REVIEW_REQUIRED'
+      const [current] = await tx.select().from(payments).where(eq(payments.id, payment.id)).for('update')
+      if (!current || current.orderId !== order.id || current.status !== 'PENDING' || current.providerOrderId !== null) return 'RECOVERED'
       if (order.status === 'CANCELLED') {
         const retry = retryDisposition(now, current.reconciliationAttemptCount, 0.1)
         if (retry.kind === 'REVIEW_REQUIRED') {
@@ -226,8 +228,15 @@ export async function recoverUncertainCreate(
       if (current.expiresAt && current.expiresAt <= now) {
         await tx.update(payments).set({ status: 'EXPIRED', reconciliationState: 'HEALTHY', reconciliationFailure: null, nextReconcileAt: null, lastReconciledAt: now, updatedAt: now }).where(eq(payments.id, current.id))
         if (order.status === 'AWAITING_PAYMENT') {
-          await tx.update(orders).set({ status: 'CANCELLED', updatedAt: now }).where(and(eq(orders.id, order.id), eq(orders.status, 'AWAITING_PAYMENT')))
-          await tx.insert(orderEvents).values({ orderId: order.id, status: 'CANCELLED', actorRole: 'SYSTEM', actorId: null, note: 'pagamento não aprovado' })
+          const { cancelLockedOrder } = await import('../services/order-cancellation.service')
+          await cancelLockedOrder(tx, {
+            orderId: order.id,
+            actor: { role: 'SYSTEM', id: null },
+            reasonCode: 'PAYMENT_EXPIRED',
+            expectedPolicy: 'PAYMENT',
+            requestId: crypto.randomUUID(),
+            now,
+          })
         }
         return 'RECOVERED'
       }

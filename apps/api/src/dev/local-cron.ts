@@ -1,4 +1,4 @@
-export const LOCAL_CRON_URL = 'http://127.0.0.1:8787/__scheduled?cron=*%2F5+*+*+*+*'
+export const LOCAL_CRON_URL = 'http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*'
 export const LOCAL_CRON_INTERVAL_MS = 10_000
 
 export type LocalCronStatus = 'TRIGGERED' | 'HTTP_ERROR' | 'API_UNAVAILABLE'

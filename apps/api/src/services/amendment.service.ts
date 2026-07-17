@@ -6,7 +6,7 @@ import { orderAmendmentItems, orderAmendments, orderItems, orders, payments } fr
 import { addEvent } from './order-events'
 import { enqueuePaymentOperation } from '../payments/operation-queue.service'
 import { providerIdempotencyKey } from '../payments/provider'
-import { enqueueOrderPaymentDisposition } from './payment.service'
+import { cancelLockedOrder } from './order-cancellation.service'
 
 export class AmendmentError extends Error {
   constructor(
@@ -162,13 +162,14 @@ export async function rejectAmendment(db: Db, customerId: string, orderId: strin
       .returning()
     if (claimed.length === 0) throw new AmendmentError('Alteração não está mais pendente', 409)
 
-    const cancelled = await tx.update(orders)
-      .set({ status: 'CANCELLED', batchId: null, cancelReason: 'Cliente recusou a alteração proposta' })
-      .where(and(eq(orders.id, orderId), eq(orders.status, order.status)))
-      .returning()
-    if (cancelled.length !== 1) throw new AmendmentError('Pedido mudou — recarregue', 409)
-    await enqueueOrderPaymentDisposition(tx, orderId, new Date())
-    await addEvent(tx, orderId, 'CANCELLED', 'CUSTOMER', customerId, 'recusou alteração')
+    await cancelLockedOrder(tx, {
+      orderId,
+      actor: { role: 'CUSTOMER', id: customerId },
+      reasonCode: 'AMENDMENT_REJECTED',
+      expectedPolicy: 'AMENDMENT',
+      requestId: crypto.randomUUID(),
+      now: new Date(),
+    })
     return pending
   })
   return { ...pending, status: 'REJECTED' as const }

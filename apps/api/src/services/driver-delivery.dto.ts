@@ -58,6 +58,21 @@ export function toDriverHistoryDelivery(row: Pick<DriverDetailRow, 'order' | 'st
   }
 }
 
+export function toDriverReturnDelivery(row: Pick<DriverDetailRow, 'order' | 'storeName' | 'storeAddressText'>) {
+  const { order } = row
+  return {
+    id: order.id,
+    status: order.status === 'CANCELLED' ? 'CANCELLED' as const : 'DELIVERY_FAILED' as const,
+    returnReason: order.returnReason,
+    storeName: row.storeName,
+    storeAddressText: row.storeAddressText,
+    returnPendingAt: order.returnPendingAt,
+    driverReturnedAt: order.driverReturnedAt,
+    returnPhotoCount: order.returnPhotoKeys.length,
+    totalPayCents: order.returnTotalPayCents ?? 0,
+  }
+}
+
 export function toDriverActionResult(row: Pick<Order, 'id' | 'status'>) {
   return { id: row.id, status: row.status }
 }

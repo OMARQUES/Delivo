@@ -12,7 +12,6 @@ import {
   DispatchError,
   ensureDriverProfile,
   setAvailability,
-  setFcmToken,
   listAvailableDeliveries,
   acceptDelivery,
   releaseDelivery,
@@ -90,15 +89,13 @@ async function makeRequestedOrder() {
 }
 
 describe('profile + availability', () => {
-  it('ensureDriverProfile is idempotent; availability toggles; fcm token saves', async () => {
+  it('ensureDriverProfile is idempotent; availability toggles', async () => {
     const p1 = await ensureDriverProfile(testDb, driver1)
     const p2 = await ensureDriverProfile(testDb, driver1)
     expect(p1.userId).toBe(p2.userId)
     expect(p1.isAvailable).toBe(false)
     const on = await setAvailability(testDb, driver1, true)
     expect(on.isAvailable).toBe(true)
-    const tok = await setFcmToken(testDb, driver1, 'token-1234567890')
-    expect(tok.fcmToken).toBe('token-1234567890')
   })
 })
 

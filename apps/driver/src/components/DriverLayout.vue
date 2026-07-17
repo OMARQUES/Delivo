@@ -227,6 +227,10 @@ async function savePixKey() {
 }
 
 async function logout() {
+  const installationId = localStorage.getItem('delivery.push.installation.driver')
+  if (installationId) {
+    await api(`/me/push-devices/${encodeURIComponent(installationId)}`, { method: 'DELETE' }).catch(() => undefined)
+  }
   await auth.logout()
   await router.replace('/login')
 }

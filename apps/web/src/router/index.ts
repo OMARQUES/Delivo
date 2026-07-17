@@ -81,6 +81,11 @@ export const router = createRouter({
           name: 'admin-returns',
           component: () => import('../views/admin/AdminReturnsView.vue'),
         },
+        {
+          path: 'configuracoes',
+          name: 'admin-settings',
+          component: () => import('../views/admin/AdminSettingsView.vue'),
+        },
       ],
     },
     { path: '/busca', name: 'search', component: () => import('../views/SearchView.vue') },

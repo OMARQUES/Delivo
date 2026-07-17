@@ -1,16 +1,14 @@
 import type { Context } from 'hono'
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
-import { eq } from 'drizzle-orm'
 import { AmendmentProposalSchema, BatchBroadcastSchema, SpecificDriverRequestSchema, StatusUpdateSchema } from '@delivery/shared/schemas'
 import { createRouter } from '../app-factory'
-import { stores } from '../db/schema'
 import type { AppContext } from '../env'
-import { sendPushToTokens } from '../lib/fcm'
+import { enqueueDriverOfferPush } from '../push/outbox.service'
 import { authMiddleware, requireRole } from '../middleware/auth'
 import { getStoreOrder, listStoreOrders, OrderError } from '../services/order.service'
 import {
-  listAvailableDriverTokens, listShiftDriverTokens, requestDriver, requestDriverOwn,
+  requestDriver, requestDriverOwn,
   requestDriverSpecific, storeResolveCancelRequest, storeUpdateOrderStatus, withdrawDriverRequest,
 } from '../services/order-status.service'
 import { getStoreByOwner } from '../services/store.service'
@@ -49,16 +47,13 @@ async function pushForTarget(
   driverUserId: string | undefined,
   data: Record<string, string>,
 ) {
-  const db = c.get('db')
-  const [store] = await db.select({ name: stores.name }).from(stores).where(eq(stores.id, storeId))
-  const tokens = target === 'GENERAL'
-    ? await listAvailableDriverTokens(db)
-    : await listShiftDriverTokens(db, storeId, target === 'SPECIFIC' ? driverUserId : undefined)
-  const push = sendPushToTokens(
-    c.env.FIREBASE_PROJECT_ID, c.env.FIREBASE_SERVICE_ACCOUNT, tokens,
-    { title: target === 'SPECIFIC' ? 'Entrega direcionada a você 📍' : 'Nova entrega disponível! 🛵', body: store?.name ?? 'Uma loja', data },
-  )
-  try { c.executionCtx.waitUntil(push) } catch { await push }
+  await enqueueDriverOfferPush(c.get('db'), {
+    storeId,
+    target,
+    driverUserId,
+    orderId: data.orderId,
+    batchId: data.batchId,
+  })
 }
 
 storeOrderRoutes.openapi(

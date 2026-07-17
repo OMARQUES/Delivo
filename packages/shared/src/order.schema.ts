@@ -62,3 +62,8 @@ export const CancelRequestSchema = z.object({
   note: z.string().trim().max(280).optional(),
 })
 export type CancelRequestInput = z.infer<typeof CancelRequestSchema>
+
+export const CustomerCancelSchema = z.object({
+  confirmInTransitCancellation: z.boolean().optional(),
+}).strict()
+export type CustomerCancelInput = z.infer<typeof CustomerCancelSchema>

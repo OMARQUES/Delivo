@@ -19,11 +19,14 @@ describe('finance constants', () => {
       'DRIVER_DAILY_RATE_CREDIT',
       'DRIVER_HALF_FEE_CREDIT',
       'STORE_HALF_FEE_DEBIT',
+      'DRIVER_RETURN_ROUTE_CREDIT',
+      'STORE_RETURN_ROUTE_DEBIT',
     ])
     expect(LEDGER_ENTRY_LABELS.STORE_COMMISSION_DEBIT).toBe('Comissão da plataforma')
     expect(LEDGER_ENTRY_LABELS.DRIVER_DELIVERY_CREDIT).toBe('Frete do entregador')
     expect(LEDGER_ENTRY_LABELS.DRIVER_DAILY_RATE_CREDIT).toBe('Diária do turno')
     expect(LEDGER_ENTRY_LABELS.DRIVER_HALF_FEE_CREDIT).toBe('Meia-taxa (deslocamento)')
+    expect(LEDGER_ENTRY_LABELS.DRIVER_RETURN_ROUTE_CREDIT).toBe('Rota de devolução')
   })
 
   it('exposes finance document statuses with labels', () => {

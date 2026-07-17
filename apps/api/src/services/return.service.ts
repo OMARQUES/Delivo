@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { orders, stores, users } from '../db/schema'
 import { addEvent } from './order-events'
@@ -12,10 +12,10 @@ export class ReturnError extends Error {
 
 export async function markDriverReturned(db: Db, driverUserId: string, orderId: string) {
   return db.transaction(async (tx) => {
-    const [order] = await tx.select({ driverReturnedAt: orders.driverReturnedAt }).from(orders).where(and(
+    const [order] = await tx.select({ driverReturnedAt: orders.driverReturnedAt, status: orders.status }).from(orders).where(and(
       eq(orders.id, orderId),
       eq(orders.driverId, driverUserId),
-      eq(orders.status, 'DELIVERY_FAILED'),
+      inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
       isNotNull(orders.returnPendingAt),
       isNull(orders.returnedAt),
     )).for('update')
@@ -24,13 +24,13 @@ export async function markDriverReturned(db: Db, driverUserId: string, orderId: 
     const [marked] = await tx.update(orders).set({ driverReturnedAt: new Date() }).where(and(
       eq(orders.id, orderId),
       eq(orders.driverId, driverUserId),
-      eq(orders.status, 'DELIVERY_FAILED'),
+      inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
       isNotNull(orders.returnPendingAt),
       isNull(orders.returnedAt),
       isNull(orders.driverReturnedAt),
     )).returning()
     if (!marked) throw new ReturnError('Devolução mudou — recarregue', 409)
-    await addEvent(tx, orderId, 'DELIVERY_FAILED', 'DRIVER', driverUserId, 'entregador declarou devolução na loja')
+    await addEvent(tx, orderId, order.status, 'DRIVER', driverUserId, 'entregador declarou devolução na loja')
     return marked
   })
 }
@@ -42,7 +42,7 @@ export async function getDriverPendingReturn(db: Db, driverUserId: string, order
   }).from(orders).where(and(
     eq(orders.id, orderId),
     eq(orders.driverId, driverUserId),
-    eq(orders.status, 'DELIVERY_FAILED'),
+    inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
     isNotNull(orders.returnPendingAt),
     isNull(orders.returnedAt),
   )).limit(1)
@@ -57,7 +57,7 @@ export async function appendReturnPhotoKey(db: Db, driverUserId: string, orderId
   }).where(and(
     eq(orders.id, orderId),
     eq(orders.driverId, driverUserId),
-    eq(orders.status, 'DELIVERY_FAILED'),
+    inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
     isNotNull(orders.returnPendingAt),
     isNull(orders.returnedAt),
     sql`jsonb_array_length(${orders.returnPhotoKeys}) < 2`,
@@ -72,20 +72,20 @@ async function confirmReturn(db: Db, orderId: string, actorId: string, storeId?:
     if (storeId) filters.push(eq(orders.storeId, storeId))
     const [order] = await tx.select().from(orders).where(and(...filters)).for('update')
     if (!order) throw new ReturnError('Pedido não encontrado', 404)
-    if (order.status !== 'DELIVERY_FAILED' || order.returnPendingAt == null || order.returnedAt != null) {
+    if (!['DELIVERY_FAILED', 'CANCELLED'].includes(order.status) || order.returnPendingAt == null || order.returnedAt != null) {
       throw new ReturnError('Pedido não possui devolução pendente', 409)
     }
     const returnedAt = new Date()
     const [confirmed] = await tx.update(orders).set({ returnedAt, returnConfirmedBy: actorId }).where(and(
       eq(orders.id, orderId),
-      eq(orders.status, 'DELIVERY_FAILED'),
+      inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
       isNotNull(orders.returnPendingAt),
       isNull(orders.returnedAt),
     )).returning()
     if (!confirmed) throw new ReturnError('Devolução já foi confirmada', 409)
     await recordReturnLedger(tx, confirmed)
     await addEvent(
-      tx, orderId, 'DELIVERY_FAILED', storeId ? 'STORE' : 'ADMIN', actorId,
+      tx, orderId, confirmed.status, storeId ? 'STORE' : 'ADMIN', actorId,
       storeId ? 'devolução confirmada pela loja' : 'devolução confirmada pelo suporte',
     )
     return confirmed
@@ -110,7 +110,7 @@ export async function listPendingReturns(db: Db) {
     .innerJoin(stores, eq(orders.storeId, stores.id))
     .innerJoin(users, eq(orders.driverId, users.id))
     .where(and(
-      eq(orders.status, 'DELIVERY_FAILED'),
+      inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
       isNotNull(orders.returnPendingAt),
       isNull(orders.returnedAt),
     ))

@@ -555,16 +555,11 @@ describe('cancel flows', () => {
     expect(await res.json()).toMatchObject({ status: 'CANCELLED', payment: null, paymentResolution: 'PROCESSING' })
   })
 
-  it('PENDING: direct cancel 200; after ACCEPTED: cancel 409 but cancel-request 200', async () => {
+  it('PENDING and ACCEPTED: direct customer cancellation is available', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     expect((await req(`/orders/${o.id}/cancel`, { method: 'POST' })).status).toBe(200)
     const { order: o2 } = await createOrder(testDb, customerId, checkout())
     await testDb.update(orders).set({ status: 'ACCEPTED' }).where(eq(orders.id, o2.id))
-    expect((await req(`/orders/${o2.id}/cancel`, { method: 'POST' })).status).toBe(409)
-    const cr = await req(`/orders/${o2.id}/cancel-request`, {
-      method: 'POST',
-      body: JSON.stringify({ note: 'mudei de ideia' }),
-    })
-    expect(cr.status).toBe(200)
+    expect((await req(`/orders/${o2.id}/cancel`, { method: 'POST' })).status).toBe(200)
   })
 })

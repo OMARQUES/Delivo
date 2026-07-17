@@ -5,7 +5,7 @@
 > recorded here. See `AGENTS.md` for the mandatory update protocol.
 
 **Last reviewed:** 2026-07-17
-**Current branch at review:** `main`
+**Current branch at review:** `feat/order-cancellation-returns`
 **Production status:** blocked; private staging and Mercado Pago sandbox are not
 production authorization.
 
@@ -106,7 +106,8 @@ separate review gates and commits.
 
 ### ORD-CAN-01 — Unified cancellation policy and deadlines
 
-**Status:** `READY`
+**Status:** `PARTIAL`
+**Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P0 before broader staging/payment use
 **Detailed spec:**
 [`2026-07-17-order-cancellation-deadlines-return-route-design.md`](superpowers/specs/2026-07-17-order-cancellation-deadlines-return-route-design.md)
@@ -160,13 +161,22 @@ expiry, batch invariants, `DSP-RET-01` for assigned-driver disposition.
 - [ ] Store queues never expose `AWAITING_PAYMENT`; timed-out orders leave active
       queues.
 
-**Verification still required:** focused state-machine/service/route/cron/batch
-tests, API suite, shared suite, typecheck, lint, build, and manual sandbox refund
-smoke.
+**Repository evidence (2026-07-17):** migration-from-zero passed on a disposable
+local database; focused cancellation/payment/store/batch/return suites passed;
+API 80 files/891 tests passed; shared 19 files/144 tests passed; web 15 files/67
+tests passed; driver 6 files/22 tests passed; workspace typecheck, lint, and
+production build passed. Legacy `drivers.fcmToken` and direct FCM dispatch were
+removed; migration 0034 is idempotent for databases that already applied 0033.
+
+**Verification still required:** explicit disposable local reset followed by
+manual multi-session acceptance-timeout, fast/delayed cancellation, race,
+pool/shift return compensation, and Mercado Pago sandbox refund smoke. No
+provider deployment or Firebase credential provisioning was performed here.
 
 ### DSP-RET-01 — Driver disposition and return-route compensation
 
-**Status:** `READY`
+**Status:** `PARTIAL`
+**Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P0, coupled to `ORD-CAN-01`
 **Detailed spec:** same linked cancellation design.
 
@@ -225,13 +235,19 @@ verifiable milestones.
 - [ ] Return-route data is visible only to the assigned driver, owning store, and
       authorized admin.
 
-**Verification still required:** migration-from-zero test; focused dispatch,
-returns, ledger, settlement, authorization, and concurrency suites; manual tests
-for pool and shift drivers.
+**Repository evidence (2026-07-17):** migration-from-zero passed on a disposable
+local database; dispatch, returns, ledger, settlement, authorization, push, and
+concurrency suites are included in the passing API suite; return compensation is
+frozen and the legacy mutable return-pay field is removed.
+
+**Verification still required:** explicit disposable reset and manual pool/shift
+driver tests covering no-pay, half-fee, custody return, 50% bonus, store debit,
+confirmation idempotence, and push-failure convergence.
 
 ### NOT-CAN-01 — Cancellation warnings and reliable actor notification
 
-**Status:** `READY`
+**Status:** `PARTIAL`
+**Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P1, required before enabling delayed direct cancellation
 **Detailed spec:** same linked cancellation design.
 
@@ -267,8 +283,15 @@ fails.
 - [ ] Web and driver accessibility tests cover focus, labels, keyboard behavior,
       and status announcements.
 
-**Verification still required:** web/driver component tests, route contract tests,
-push-adapter failure tests, polling/manual multi-session smoke.
+**Repository evidence (2026-07-17):** web and driver component suites passed;
+push device/outbox contracts and API authorization passed; cancellation push
+payloads exclude PII and foreground polling remains authoritative. Firebase
+service-worker configuration intentionally remains placeholder-only until the
+staging project is provisioned.
+
+**Verification still required:** staging Firebase public configuration, manual
+multi-session accessibility/notification smoke, and push adapter failure/retry
+validation against the configured provider.
 
 ---
 

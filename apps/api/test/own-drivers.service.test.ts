@@ -13,13 +13,13 @@ import {
 import { decideShiftDaily, endShift, startShift } from '../src/services/shift.service'
 import { decideActiveShiftTerms, proposeActiveShiftTerms } from '../src/services/shift-proposal.service'
 import {
-  listAvailableDriverTokens, listShiftDriverTokens, requestDriver, requestDriverOwn,
+  requestDriver, requestDriverOwn,
   requestDriverSpecific, storeUpdateOrderStatus, withdrawDriverRequest,
 } from '../src/services/order-status.service'
 import {
   acceptDelivery, acceptShiftDelivery, collectDelivery, completeDelivery,
   listAvailableDeliveries, listShiftDeliveries, refuseDirectDelivery,
-  setAvailability, setFcmToken,
+  setAvailability,
 } from '../src/services/dispatch.service'
 import { driverShifts, ledgerEntries, orders, storeDrivers, stores, users } from '../src/db/schema'
 
@@ -327,8 +327,6 @@ describe('entregadores próprios', () => {
       await confirmLink(testDb, id, link.id)
       await startShift(testDb, id, link.id, { lat: -23.55, lng: -51.9 })
     }
-    await setFcmToken(testDb, driverId, 'token-direto-123')
-    await setFcmToken(testDb, freelanceId, 'token-outro-456')
     const order = await makeOrder()
     await requestDriverSpecific(testDb, storeId, order.id, driverId)
     expect(await listShiftDeliveries(testDb, freelanceId)).toHaveLength(0)
@@ -347,8 +345,6 @@ describe('entregadores próprios', () => {
       driverId: freelanceId, driverRequestTarget: 'OWN', driverRequestRefusedAt: null,
     })
 
-    expect(await listShiftDriverTokens(testDb, storeId, driverId)).toEqual(['token-direto-123'])
-    expect(await listAvailableDriverTokens(testDb)).toEqual([])
   })
 
   it('serializa início de turno com aceite do pool geral', async () => {

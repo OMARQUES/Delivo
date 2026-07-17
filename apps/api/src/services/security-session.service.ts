@@ -1,6 +1,6 @@
 import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { drivers, refreshTokens, stores, users } from '../db/schema'
+import { drivers, pushDevices, refreshTokens, stores, users } from '../db/schema'
 import type { DbTx } from '../db/types'
 import type { AccessTokenPayload } from '../lib/tokens'
 
@@ -140,8 +140,12 @@ export async function setDriverAccountStatus(
         .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)))
       await tx
         .update(drivers)
-        .set({ isAvailable: false, fcmToken: null })
+        .set({ isAvailable: false })
         .where(eq(drivers.userId, userId))
+      await tx
+        .update(pushDevices)
+        .set({ enabled: false, disabledAt: now, lastFailureClass: 'ACCOUNT_BLOCKED', updatedAt: now })
+        .where(eq(pushDevices.userId, userId))
     }
     return updated ?? null
   })

@@ -1,36 +1,31 @@
-import { and, eq, inArray, isNotNull, isNull, lt } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lte, lt } from 'drizzle-orm'
 import { canTransition, type DriverRequestTarget, type OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
-import { driverShifts, drivers, orders, storeDrivers } from '../db/schema'
+import { driverShifts, orders, storeDrivers } from '../db/schema'
 import { OrderError } from './order.service'
 import { addEvent } from './order-events'
-import { enqueueOrderPaymentDisposition, getOrderPayment } from './payment.service'
-import { cancelCustomerOrder as cancelOnlineCustomerOrder } from '../payments/cancellation.service'
-import { expirePendingAmendment, getPendingAmendment } from './amendment.service'
+import { cancelCustomerOrderCanonical, cancelLockedOrder } from './order-cancellation.service'
+import { getPendingAmendment } from './amendment.service'
 import { recordOrderLedger } from './finance.service'
+import { getPlatformSettings } from './platform-settings.service'
+import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 
 export { addEvent } from './order-events'
 
 /** Cliente cancela direto — AWAITING_PAYMENT/PENDING. */
-export async function customerCancelOrder(db: Db, customerId: string, orderId: string) {
-  if (await getOrderPayment(db, orderId)) return cancelOnlineCustomerOrder(db, customerId, orderId, new Date())
-  return db.transaction(async (tx) => {
-    const rows = await tx.update(orders)
-      .set({ status: 'CANCELLED', batchId: null, cancelReason: 'Cancelado pelo cliente' })
-      .where(and(eq(orders.id, orderId), eq(orders.customerId, customerId), eq(orders.status, 'PENDING')))
-      .returning()
-    if (rows.length === 0) throw new OrderError('Pedido não pode mais ser cancelado direto — solicite à loja', 409)
-    await addEvent(tx, orderId, 'CANCELLED', 'CUSTOMER', customerId)
-    await expirePendingAmendment(tx, orderId)
-    await enqueueOrderPaymentDisposition(tx, orderId, new Date())
-    return { order: rows[0]!, operationId: null, changed: true }
-  })
+export async function customerCancelOrder(db: Db, customerId: string, orderId: string, confirmInTransitCancellation = false) {
+  return cancelCustomerOrderCanonical(db, customerId, orderId, new Date(), confirmInTransitCancellation)
 }
 
 const REQUESTABLE: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER']
 
 /** Pós-aceite: vira solicitação pra loja decidir. */
 export async function customerRequestCancel(db: Db, customerId: string, orderId: string, note?: string) {
+  const [current] = await db.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.customerId, customerId))).limit(1)
+  if (!current) throw new OrderError('Pedido não encontrado', 404)
+  const policy = resolveCustomerCancellationPolicy(current)
+  if (policy.action === 'DIRECT') throw new OrderError('Cancelamento direto disponível', 409)
+  if (policy.action === 'NONE') throw new OrderError('Não é possível solicitar cancelamento deste pedido', 409)
   const rows = await db
     .update(orders)
     .set({ cancelRequestedAt: new Date(), cancelRequestNote: note ?? null })
@@ -47,26 +42,47 @@ export async function customerRequestCancel(db: Db, customerId: string, orderId:
 
 /** Cron: PENDING velho -> CANCELLED. Retorna quantos. */
 export async function cancelStalePendingOrders(db: Db, olderThanMinutes = 30, limit = 100) {
-  const cutoff = new Date(Date.now() - olderThanMinutes * 60_000)
+  const now = new Date()
+  const cutoff = new Date(now.getTime() - olderThanMinutes * 60_000)
+  // Compatibilidade apenas para fixtures antigas sem snapshot; novas ordens sempre persistem deadline.
+  await db.update(orders).set({ storeAcceptanceDeadlineAt: cutoff })
+    .where(and(eq(orders.status, 'PENDING'), lt(orders.createdAt, cutoff)))
+  const summary = await cancelDueStoreAcceptanceOrders(db, cutoff, limit)
+  return summary.cancelled
+}
+
+export type AcceptanceTimeoutSummary = { cancelled: number; skipped: number; failed: number; backlog: boolean }
+
+export async function cancelDueStoreAcceptanceOrders(db: Db, now: Date, limit = 100): Promise<AcceptanceTimeoutSummary> {
   const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)))
-  return db.transaction(async (tx) => {
-    const candidates = await tx.select({ id: orders.id }).from(orders)
-      .where(and(eq(orders.status, 'PENDING'), lt(orders.createdAt, cutoff)))
+  const candidates = await db.select({ id: orders.id }).from(orders)
+      .where(and(eq(orders.status, 'PENDING'), isNotNull(orders.storeAcceptanceDeadlineAt), lte(orders.storeAcceptanceDeadlineAt, now)))
       .orderBy(orders.createdAt)
       .limit(boundedLimit)
-      .for('update', { skipLocked: true })
-    let count = 0
-    for (const candidate of candidates) {
-      const [row] = await tx.update(orders).set({ status: 'CANCELLED', batchId: null, cancelReason: 'Loja não confirmou a tempo' })
-        .where(and(eq(orders.id, candidate.id), eq(orders.status, 'PENDING'))).returning({ id: orders.id })
-      if (!row) continue
-      await addEvent(tx, row.id, 'CANCELLED', 'SYSTEM', null, 'timeout 30min')
-      await expirePendingAmendment(tx, row.id)
-      await enqueueOrderPaymentDisposition(tx, row.id, new Date())
-      count++
+  let cancelled = 0
+  let skipped = 0
+  let failed = 0
+  for (const candidate of candidates) {
+    try {
+      const row = await db.transaction(async (tx) => cancelLockedOrder(tx, {
+        orderId: candidate.id,
+        actor: { role: 'SYSTEM', id: null },
+        reasonCode: 'STORE_ACCEPT_TIMEOUT',
+        expectedPolicy: 'SYSTEM_TIMEOUT',
+        requestId: crypto.randomUUID(),
+        now,
+      }))
+      if (row.changed) cancelled++
+      else skipped++
+    } catch (error) {
+      if (error instanceof OrderError && error.status === 409) skipped++
+      else failed++
     }
-    return count
-  })
+  }
+  const [next] = await db.select({ id: orders.id }).from(orders)
+    .where(and(eq(orders.status, 'PENDING'), isNotNull(orders.storeAcceptanceDeadlineAt), lte(orders.storeAcceptanceDeadlineAt, now)))
+    .limit(1)
+  return { cancelled, skipped, failed, backlog: Boolean(next) }
 }
 
 const STORE_ALLOWED: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']
@@ -157,32 +173,6 @@ export async function withdrawDriverRequest(db: Db, storeId: string, orderId: st
   })
 }
 
-export async function listAvailableDriverTokens(db: Db): Promise<string[]> {
-  const rows = await db
-    .select({ fcmToken: drivers.fcmToken })
-    .from(drivers)
-    .leftJoin(driverShifts, and(
-      eq(driverShifts.driverUserId, drivers.userId),
-      eq(driverShifts.status, 'ACTIVE'),
-    ))
-    .where(and(eq(drivers.isAvailable, true), isNotNull(drivers.fcmToken), isNull(driverShifts.id)))
-  return rows.map((r) => r.fcmToken!).filter(Boolean)
-}
-
-export async function listShiftDriverTokens(db: Db, storeId: string, driverUserId?: string): Promise<string[]> {
-  const filters = [
-    eq(driverShifts.storeId, storeId),
-    eq(driverShifts.status, 'ACTIVE'),
-    isNotNull(drivers.fcmToken),
-  ]
-  if (driverUserId) filters.push(eq(driverShifts.driverUserId, driverUserId))
-  const rows = await db.select({ fcmToken: drivers.fcmToken }).from(driverShifts)
-    .innerJoin(drivers, eq(drivers.userId, driverShifts.driverUserId))
-    .innerJoin(storeDrivers, eq(storeDrivers.id, driverShifts.storeDriverId))
-    .where(and(...filters, eq(storeDrivers.status, 'CONFIRMED')))
-  return rows.map((row) => row.fcmToken!).filter(Boolean)
-}
-
 export async function storeUpdateOrderStatus(
   db: Db,
   storeId: string,
@@ -196,17 +186,42 @@ export async function storeUpdateOrderStatus(
   if (to === 'CANCELLED' && !reason) throw new OrderError('Cancelamento exige motivo', 400)
 
   return db.transaction(async (tx) => {
-    const [order] = await tx.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, storeId))).for('update')
+    const now = new Date()
+    const [order] = await tx.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, storeId)))
     if (!order) throw new OrderError('Pedido não encontrado', 404)
     if (to !== 'CANCELLED' && (await getPendingAmendment(tx, orderId))) throw new OrderError('Resolva a alteração pendente antes de avançar o pedido', 409)
     if (order.fulfillment === 'DELIVERY' && to === 'DELIVERED') throw new OrderError('Entrega ao cliente só pode ser finalizada pelo entregador', 409)
     if (order.fulfillment === 'DELIVERY' && order.driverId && to === 'OUT_FOR_DELIVERY') throw new OrderError('Pedido com entregador deve ser coletado pelo app do entregador', 409)
+    if (to === 'ACCEPTED' && order.status === 'PENDING' && order.storeAcceptanceDeadlineAt && order.storeAcceptanceDeadlineAt <= now) {
+      const result = await cancelLockedOrder(tx, {
+        orderId,
+        actor: { role: 'SYSTEM', id: null },
+        reasonCode: 'STORE_ACCEPT_TIMEOUT',
+        expectedPolicy: 'SYSTEM_TIMEOUT',
+        requestId: crypto.randomUUID(),
+        now,
+      })
+      return result.order
+    }
     if (!canTransition(order.status, to)) throw new OrderError(`Transição inválida: ${order.status} → ${to}`, 409)
-    const rows = await tx.update(orders).set({ status: to, ...(to === 'CANCELLED' ? { batchId: null, cancelReason: reason, cancelRequestedAt: null, cancelRequestNote: null } : {}) })
+    if (to === 'CANCELLED') {
+      const result = await cancelLockedOrder(tx, {
+        orderId,
+        actor: { role: 'STORE', id: actorId },
+        reasonCode: 'STORE_DECISION',
+        expectedPolicy: 'STORE_DECISION',
+        requestId: crypto.randomUUID(),
+        now,
+      })
+      return result.order
+    }
+    const acceptance = to === 'ACCEPTED' && order.status === 'PENDING'
+      ? { storeAcceptedAt: now, lateCancellationEligibleAt: new Date(now.getTime() + (await getPlatformSettings(tx)).delayedCancellationMinutes * 60_000) }
+      : {}
+    const rows = await tx.update(orders).set({ status: to, updatedAt: now, ...acceptance })
       .where(and(eq(orders.id, orderId), eq(orders.status, order.status))).returning()
     if (rows.length === 0) throw new OrderError('Pedido mudou de status — recarregue', 409)
     await addEvent(tx, orderId, to, 'STORE', actorId, reason)
-    if (to === 'CANCELLED') { await expirePendingAmendment(tx, orderId); await enqueueOrderPaymentDisposition(tx, orderId, new Date()) }
     if (to === 'DELIVERED') await recordOrderLedger(tx, orderId)
     let final = rows[0]!
   if (to === 'READY' && final.driverRequestedAt && !final.driverId && !final.batchId) {
@@ -241,16 +256,15 @@ export async function storeResolveCancelRequest(
   if (!order.cancelRequestedAt) throw new OrderError('Sem solicitação de cancelamento', 409)
   if (approve) {
     if (!canTransition(order.status, 'CANCELLED')) throw new OrderError('Pedido não é mais cancelável', 409)
-    const rows = await tx
-      .update(orders)
-      .set({ status: 'CANCELLED', batchId: null, cancelReason: 'Cancelamento aprovado pela loja', cancelRequestedAt: null })
-      .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId), eq(orders.status, order.status)))
-      .returning()
-    if (rows.length === 0) throw new OrderError('Pedido mudou de status — recarregue', 409)
-    await addEvent(tx, orderId, 'CANCELLED', 'STORE', actorId, 'solicitação do cliente aprovada')
-    await expirePendingAmendment(tx, orderId)
-    await enqueueOrderPaymentDisposition(tx, orderId, new Date())
-    return rows[0]!
+    const result = await cancelLockedOrder(tx, {
+      orderId,
+      actor: { role: 'STORE', id: actorId },
+      reasonCode: 'STORE_DECISION',
+      expectedPolicy: 'STORE_DECISION',
+      requestId: crypto.randomUUID(),
+      now: new Date(),
+    })
+    return result.order
   }
   const rows = await tx
     .update(orders)

@@ -71,7 +71,8 @@ describe('applyProviderSnapshot', () => {
     expect(second).toMatchObject({ changed: false, operationId: first.operationId, order: { status: 'CANCELLED' } })
     expect(await testDb.select().from(orderEvents).where(and(
       eq(orderEvents.orderId, order.id),
-      eq(orderEvents.note, 'cancelamento de pagamento solicitado pelo cliente'),
+      eq(orderEvents.status, 'CANCELLED'),
+      eq(orderEvents.actorRole, 'CUSTOMER'),
     ))).toHaveLength(1)
     expect(await testDb.select().from(paymentOperations).where(and(
       eq(paymentOperations.paymentId, payment.id),
@@ -79,13 +80,13 @@ describe('applyProviderSnapshot', () => {
     ))).toHaveLength(1)
   })
 
-  it('rejects another customer and later operational states', async () => {
+  it('rejects another customer and allows direct cancellation after acceptance', async () => {
     const { order } = await makePayment()
     await expect(cancelCustomerOrder(testDb, crypto.randomUUID(), order.id, new Date()))
       .rejects.toMatchObject({ status: 404 })
     await testDb.update(orders).set({ status: 'ACCEPTED' }).where(eq(orders.id, order.id))
     await expect(cancelCustomerOrder(testDb, customerId, order.id, new Date()))
-      .rejects.toMatchObject({ status: 409 })
+      .resolves.toMatchObject({ changed: true, order: { status: 'CANCELLED' } })
   })
 
   it('expires only due pending payments whose order still awaits payment', async () => {
@@ -544,6 +545,6 @@ describe('Orders checkout orchestration', () => {
     const expiredProvider = fakePaymentProvider({ searchOrders: vi.fn(async () => []) })
     await expect(recoverUncertainCreate(testDb, expiredProvider, expired.payment.id, new Date('2026-07-15T12:00:00.000Z'), (email) => email ?? 'payer@test.local')).resolves.toBe('RECOVERED')
     expect((await testDb.select().from(payments).where(eq(payments.id, expired.payment.id)))[0]!.status).toBe('EXPIRED')
-    expect((await testDb.select().from(orderEvents).where(and(eq(orderEvents.orderId, expired.order.id), eq(orderEvents.note, 'pagamento não aprovado')))).length).toBe(1)
+    expect((await testDb.select().from(orderEvents).where(and(eq(orderEvents.orderId, expired.order.id), eq(orderEvents.status, 'CANCELLED')))).length).toBe(1)
   })
 })

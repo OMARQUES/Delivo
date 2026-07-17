@@ -130,9 +130,13 @@ async function load() {
 
 onMounted(() => {
   load()
+  window.addEventListener('delivery:order-cancelled', load)
   timer = setInterval(load, 1_000)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  window.removeEventListener('delivery:order-cancelled', load)
+})
 
 const NEXT: Partial<Record<OrderStatus, { to: OrderStatus; label: string }[]>> = {
   PENDING: [{ to: 'ACCEPTED', label: 'Aceitar' }],

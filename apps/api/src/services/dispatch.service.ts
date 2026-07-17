@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import type { DeliveryFailInput, DriverArrivalInput } from '@delivery/shared/schemas'
 import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
@@ -6,7 +6,8 @@ import { driverShifts, drivers, orderItems, orders, stores, users } from '../db/
 import { addEvent } from './order-status.service'
 import { recordHalfFee, recordOrderLedger } from './finance.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
-import { toActiveDriverDelivery, toDriverHistoryDelivery } from './driver-delivery.dto'
+import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery } from './driver-delivery.dto'
+import { createReturnObligation } from './return-obligation.service'
 
 export class DispatchError extends Error {
   constructor(
@@ -29,7 +30,7 @@ export async function ensureDriverProfile(db: Db, userId: string) {
 async function updateActiveDriverProfile(
   db: Db,
   userId: string,
-  patch: Partial<Pick<typeof drivers.$inferInsert, 'isAvailable' | 'fcmToken' | 'pixKey'>>,
+  patch: Partial<Pick<typeof drivers.$inferInsert, 'isAvailable' | 'pixKey'>>,
 ) {
   return db.transaction(async (tx) => {
     const [user] = await tx
@@ -46,10 +47,6 @@ async function updateActiveDriverProfile(
 
 export async function setAvailability(db: Db, userId: string, isAvailable: boolean) {
   return updateActiveDriverProfile(db, userId, { isAvailable })
-}
-
-export async function setFcmToken(db: Db, userId: string, token: string) {
-  return updateActiveDriverProfile(db, userId, { fcmToken: token })
 }
 
 export async function setDriverPixKey(db: Db, userId: string, pixKey: string | null) {
@@ -123,7 +120,12 @@ export async function acceptDelivery(db: Db, driverUserId: string, orderId: stri
     const [activeShift] = await tx.select({ id: driverShifts.id }).from(driverShifts)
       .where(and(eq(driverShifts.driverUserId, driverUserId), eq(driverShifts.status, 'ACTIVE'))).limit(1)
     if (activeShift) throw new DispatchError('Encerre o turno antes de aceitar pedidos do pool geral', 409)
-    const [accepted] = await tx.update(orders).set({ driverId: driverUserId, driverAssignedAt: new Date() }).where(and(
+    const [accepted] = await tx.update(orders).set({
+      driverId: driverUserId,
+      driverAssignedAt: new Date(),
+      driverAssignmentMode: 'GENERAL_POOL',
+      driverAssignmentPayCents: sql`coalesce(${orders.deliveryFeeCents}, 0)`,
+    }).where(and(
       eq(orders.id, orderId),
       isNull(orders.driverId),
       isNull(orders.batchId),
@@ -141,7 +143,7 @@ export async function acceptDelivery(db: Db, driverUserId: string, orderId: stri
 export async function releaseDelivery(db: Db, driverUserId: string, orderId: string) {
   const rows = await db
     .update(orders)
-    .set({ driverId: null, driverAssignedAt: null, shiftId: null, driverArrivedAt: null })
+    .set({ driverId: null, driverAssignedAt: null, shiftId: null, driverArrivedAt: null, driverAssignmentMode: null, driverAssignmentPayCents: null })
     .where(and(
       eq(orders.id, orderId),
       eq(orders.driverId, driverUserId),
@@ -203,6 +205,8 @@ export async function acceptShiftDelivery(db: Db, driverUserId: string, orderId:
       driverId: driverUserId,
       shiftId: shift.id,
       driverAssignedAt: new Date(),
+      driverAssignmentMode: 'SHIFT',
+      driverAssignmentPayCents: shift.perDeliveryCents,
     }).where(and(
       eq(orders.id, orderId),
       eq(orders.storeId, shift.storeId),
@@ -289,6 +293,7 @@ export async function storeReleaseDriver(db: Db, storeId: string, orderId: strin
     const [released] = await tx.update(orders).set({
       status: nextStatus,
       driverId: null, driverAssignedAt: null, shiftId: null, driverArrivedAt: null,
+      driverAssignmentMode: null, driverAssignmentPayCents: null,
       driverRequestedAt: null, driverRequestTarget: null,
       requestedDriverId: null, driverRequestRefusedAt: null,
     }).where(and(
@@ -349,23 +354,17 @@ export async function failDelivery(
       return candidate
     }
     if (candidate.status !== 'OUT_FOR_DELIVERY') throw new DispatchError('Pedido não está em rota', 409)
-    let returnDriverPayCents = candidate.deliveryFeeCents ?? 0
-    if (candidate.shiftId) {
-      const [shift] = await tx.select().from(driverShifts).where(eq(driverShifts.id, candidate.shiftId)).for('update')
-      if (shift && shift.storeId === candidate.storeId && shift.driverUserId === driverUserId) {
-        returnDriverPayCents = shift.perDeliveryCents
-      }
-    }
     const [updated] = await tx.update(orders).set({
       status: 'DELIVERY_FAILED', failReason: input.reason,
-      returnPendingAt: now, returnDriverPayCents,
     }).where(and(
       eq(orders.id, orderId), eq(orders.driverId, driverUserId), eq(orders.status, 'OUT_FOR_DELIVERY'),
     )).returning()
     if (!updated) throw new DispatchError('Pedido não está em rota', 409)
+    await createReturnObligation(tx, { order: updated, reason: 'DELIVERY_FAILED', now })
     await addEvent(tx, orderId, 'DELIVERY_FAILED', 'DRIVER', driverUserId, input.note ?? input.reason)
       await enqueueOrderPaymentDisposition(tx, orderId, now)
-    return updated
+    const [final] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1)
+    return final ?? updated
   })
 }
 
@@ -392,11 +391,13 @@ export async function listDriverDeliveries(db: Db, driverUserId: string, scope: 
         ? inArray(orders.status, DRIVER_ACTIVE)
         : scope === 'done'
           ? inArray(orders.status, ['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED'])
-          : and(eq(orders.status, 'DELIVERY_FAILED'), isNotNull(orders.returnPendingAt), isNull(orders.returnedAt)),
+        : and(inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']), isNotNull(orders.returnPendingAt), isNull(orders.returnedAt)),
     ))
     .orderBy(desc(orders.createdAt))
     .limit(scope === 'active' ? 50 : scope === 'done' ? 30 : 500)
-  return rows.map((row) => scope === 'done'
+  return rows.map((row) => scope === 'returns'
+    ? toDriverReturnDelivery(row)
+    : scope === 'done'
     ? toDriverHistoryDelivery(row)
     : toActiveDriverDelivery(row, []))
 }

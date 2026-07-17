@@ -173,6 +173,23 @@ async function main(): Promise<void> {
         if (!profile) await tx.insert(schema.drivers).values({ userId: driver.id, isAvailable: true })
       }
 
+      // Demo reset uses short, deterministic deadlines; production/staging
+      // keep the singleton defaults unless an ADMIN changes them explicitly.
+      await tx.insert(schema.platformSettings).values({
+        id: 'GLOBAL',
+        storeAcceptanceTimeoutMinutes: 2,
+        delayedCancellationMinutes: 10,
+        returnRouteBonusPercent: 50,
+      }).onConflictDoUpdate({
+        target: schema.platformSettings.id,
+        set: {
+          storeAcceptanceTimeoutMinutes: 2,
+          delayedCancellationMinutes: 10,
+          returnRouteBonusPercent: 50,
+          updatedAt: new Date(),
+        },
+      })
+
       return { users: 7, stores: stores.length, products: stores.length, customers: 2, drivers: 2, admin: admin.id }
     })
     console.log(`demo_seed=PASS users=${result.users} stores=${result.stores} products=${result.products} customers=${result.customers} drivers=${result.drivers}`)

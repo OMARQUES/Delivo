@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { DriverRequestTarget, OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
 import { deliveryBatches, driverShifts, orderEvents, orders, storeDrivers, stores, users } from '../db/schema'
@@ -252,7 +252,13 @@ export async function acceptBatch(db: Db, driverUserId: string, batchId: string)
     if (!claimed) throw new BatchError('Pacote já foi pego ou não está disponível', 409)
 
     const assigned = await tx.update(orders)
-      .set({ driverId: driverUserId, driverAssignedAt: now, shiftId: activeShift?.id ?? null })
+      .set({
+        driverId: driverUserId,
+        driverAssignedAt: now,
+        shiftId: activeShift?.id ?? null,
+        driverAssignmentMode: activeShift ? 'SHIFT' : 'GENERAL_POOL',
+        driverAssignmentPayCents: activeShift ? activeShift.perDeliveryCents : sql`coalesce(${orders.deliveryFeeCents}, 0)`,
+      })
       .where(eq(orders.batchId, batchId))
       .returning({ id: orders.id, status: orders.status })
     if (assigned.length === 0) throw new BatchError('Pacote sem pedidos ativos', 409)
@@ -279,7 +285,7 @@ export async function releaseBatch(db: Db, driverUserId: string, batchId: string
     if (!batch) throw new BatchError('Pacote não pode ser liberado', 409)
 
     const released = await tx.update(orders)
-      .set({ driverId: null, driverAssignedAt: null, shiftId: null })
+      .set({ driverId: null, driverAssignedAt: null, shiftId: null, driverAssignmentMode: null, driverAssignmentPayCents: null })
       .where(eq(orders.batchId, batchId))
       .returning({ id: orders.id, status: orders.status })
     const [updated] = await tx.update(deliveryBatches)

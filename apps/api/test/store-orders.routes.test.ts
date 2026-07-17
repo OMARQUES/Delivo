@@ -167,6 +167,7 @@ describe('store amendment routes', () => {
   it('proposes reduction and exposes pending amendment on detail', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'ACCEPTED' }) })
+    await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'PREPARING' }) })
     const detailBefore = (await (await req(`/store/me/orders/${o.id}`)).json()) as { items: { id: string }[] }
 
     const res = await req(`/store/me/orders/${o.id}/amendments`, {
@@ -296,6 +297,7 @@ describe('cancel-request resolution', () => {
   it('approve cancels; deny clears request', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'ACCEPTED' }) })
+    await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'PREPARING' }) })
     await customerRequestCancel(testDb, customerId, o.id, 'mudei de ideia')
     const ap = await req(`/store/me/orders/${o.id}/cancel-request/approve`, { method: 'POST' })
     expect(ap.status).toBe(200)
@@ -303,6 +305,7 @@ describe('cancel-request resolution', () => {
 
     const { order: o2 } = await createOrder(testDb, customerId, checkout())
     await req(`/store/me/orders/${o2.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'ACCEPTED' }) })
+    await req(`/store/me/orders/${o2.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'PREPARING' }) })
     await customerRequestCancel(testDb, customerId, o2.id)
     const dn = await req(`/store/me/orders/${o2.id}/cancel-request/deny`, { method: 'POST' })
     expect(((await dn.json()) as { cancelRequestedAt: string | null }).cancelRequestedAt).toBeNull()
@@ -311,6 +314,7 @@ describe('cancel-request resolution', () => {
   it('direct CANCELLED clears a pending cancel-request', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'ACCEPTED' }) })
+    await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'PREPARING' }) })
     await customerRequestCancel(testDb, customerId, o.id, 'mudei de ideia')
     const res = await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'CANCELLED', reason: 'sem estoque' }) })
     expect(res.status).toBe(200)
