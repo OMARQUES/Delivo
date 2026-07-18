@@ -4,7 +4,7 @@
 > implementation plans provide detail but do not override the state or decisions
 > recorded here. See `AGENTS.md` for the mandatory update protocol.
 
-**Last reviewed:** 2026-07-17
+**Last reviewed:** 2026-07-18
 **Current branch at review:** `main`
 **Production status:** blocked; private staging and Mercado Pago sandbox are not
 production authorization.
@@ -473,9 +473,15 @@ and operator visibility.
 
 ### PUSH-STAGING-01 — Firebase push in staging
 
-**Status:** `BLOCKED`
+**Status:** `PARTIAL`
 **Priority:** P1 before driver pilot
-**Blocker:** Firebase project/credentials and product decision for native app.
+**Blocker:** configured Firebase delivery/revocation smoke and final native-app
+product decision; native packaging remains separate from web push.
+
+**Progress (2026-07-18):** Firebase Web App configuration for Store/Driver,
+FCM service-account JSON, and Web Push VAPID value supplied locally. Web now
+declares Firebase `12.15.0`, matching Driver. Service-account material remains
+local-only and ignored; no credential value is recorded here.
 
 **Acceptance criteria:** least-privilege credentials; token registration/revocation;
 sanitized payloads; retry/dead-token cleanup; cancellation/dispatch smoke; polling
