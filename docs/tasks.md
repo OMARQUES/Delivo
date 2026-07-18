@@ -352,6 +352,97 @@ one background Store cancellation, and one Driver offer/cancellation smoke.
 Confirm the Network panel has initial loads and push-driven refreshes but no
 periodic operational requests. Keep `PARTIAL` until that evidence is recorded.
 
+### NOT-PUSH-COR-02 — Repair Store/Driver push registration boundary
+
+**Status:** `PROPOSED`
+**Priority:** P0; blocks completion of `NOT-PUSH-UI-01`, `NOT-CAN-01`, and the
+configured local Firebase smoke
+**Governing decisions:** push remains best effort; API state plus production
+polling remain authoritative. Store and Driver must share one lifecycle contract
+and expose equivalent outcomes, while keeping their distinct Firebase app IDs,
+client types, foreground events, and service-worker routes.
+
+**Objective:** make Store and Driver Web Push activation truthful, consistent,
+race-safe, and diagnosable from browser permission through durable backend
+registration.
+
+**Confirmed root causes (2026-07-18):**
+
+- `addressRoutes.use('/me/*', ..., requireRole('CUSTOMER'))` is mounted before
+  push routes and intercepts Store/Driver `POST /me/push-devices`; the captured
+  local Store/Driver smoke returned HTTP 403 and persisted no active device.
+- Both clients report `ok` when Firebase `register()` resolves even though the
+  asynchronous FID callback suppresses backend registration failures.
+- Store catches every failure as one generic message, while Driver leaves mount
+  refresh and click failures unhandled.
+- Browser Push Service failure (observed as `AbortError: Registration failed -
+  push service error`) is distinct from notification permission and is not
+  classified or explained.
+- Backend unregister/register callbacks are fire-and-forget and may race during
+  VAPID rotation or account lifecycle changes.
+
+**Scope:**
+
+- Restrict CUSTOMER address authorization to `/me/addresses` and
+  `/me/addresses/*` without relying on route registration order.
+- Add application-level authorization tests proving Store/Driver push-device
+  registration reaches `pushRoutes`, while address CRUD stays CUSTOMER-only and
+  role/client mismatches remain forbidden.
+- Define one shared, dependency-injected browser push lifecycle used by both
+  apps; retain thin Store/Driver adapters only for client ID, installation key,
+  foreground event handling, and optional Driver sound.
+- Check Firebase Messaging/browser support before registration and distinguish
+  permission denial, unsupported browser, unavailable Push Service, backend
+  rejection, configuration off, and unexpected registration failure.
+- Resolve activation as successful only after Service Worker registration,
+  browser subscription, Firebase/FID registration, and backend HTTP success.
+- Serialize stale-subscription cleanup, backend DELETE, Firebase unregister,
+  new registration, and backend POST so a late callback cannot disable the new
+  device.
+- Give Store and Driver the same visible state model and handled async behavior;
+  no rejected promise may escape Vue event or mount hooks.
+- Preserve production-default polling and the explicit ignored local
+  `VITE_DISABLE_POLLING` smoke switch. Do not provision Firebase, rotate keys,
+  deploy, add Queue, or add customer push.
+
+**Dependencies:** `CAN-PUSH-COR-01`, `NOT-PUSH-UI-01`, configured local Firebase
+public values, existing `POST/DELETE /me/push-devices` contract.
+
+**Acceptance criteria:**
+
+- [ ] STORE + `STORE_WEB` and DRIVER + `DRIVER_WEB` registration return 201 and
+      persist exactly one enabled device through the fully mounted application.
+- [ ] CUSTOMER address CRUD remains authorized only for CUSTOMER; Store/Driver
+      cannot access it; role/client push mismatches return 403.
+- [ ] Activation never returns or displays success before backend registration
+      succeeds; backend 4xx/5xx/network failures produce a safe retryable state.
+- [ ] `Notification.permission === 'granted'` plus unavailable browser Push
+      Service produces actionable browser guidance, not success or an unhandled
+      rejection.
+- [ ] Denied, unsupported, off, Push Service unavailable, backend rejected, and
+      unexpected failure have stable typed outcomes shared by Store and Driver.
+- [ ] VAPID rotation and reactivation execute cleanup then registration in a
+      deterministic order; a late unregister cannot delete the new device.
+- [ ] Repeated clicks, concurrent mount refresh, and account switch converge to
+      one active backend device without duplicate observers or API races.
+- [ ] Store and Driver controls expose equivalent active/error/retry behavior;
+      provider bodies, credentials, FIDs, and subscription details never reach
+      UI, logs, or task evidence.
+- [ ] Polling remains enabled by default and in production; local disabled
+      polling remains a deliberate smoke condition rather than product state.
+- [ ] Focused API route, shared lifecycle, Store layout, Driver layout, VAPID
+      rotation, foreground event, and logout tests pass, followed by full
+      typecheck, lint, test, build, and diff checks.
+- [ ] Manual clean-profile smoke proves one Store notification and one Driver
+      notification with background tabs; API state still converges when push is
+      unavailable.
+
+**Verification still required:** approved design and implementation plan; RED
+tests for route collision, swallowed backend failure, Push Service failure,
+unhandled Driver rejection, and lifecycle race; automated repository gate; then
+sanitized Store/Driver browser smoke. No implementation or provider mutation is
+authorized by this entry.
+
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening
 
 **Status:** `PARTIAL`
