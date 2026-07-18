@@ -357,6 +357,8 @@ periodic operational requests. Keep `PARTIAL` until that evidence is recorded.
 **Status:** `PROPOSED`
 **Priority:** P0; blocks completion of `NOT-PUSH-UI-01`, `NOT-CAN-01`, and the
 configured local Firebase smoke
+**Detailed spec:**
+[`2026-07-18-store-driver-push-registration-design.md`](superpowers/specs/2026-07-18-store-driver-push-registration-design.md)
 **Governing decisions:** push remains best effort; API state plus production
 polling remain authoritative. Store and Driver must share one lifecycle contract
 and expose equivalent outcomes, while keeping their distinct Firebase app IDs,
