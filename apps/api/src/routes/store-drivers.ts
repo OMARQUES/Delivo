@@ -12,9 +12,14 @@ import {
 import { decideShiftDaily, listActiveStoreShifts, offerShiftReactivation, releaseShift, ShiftError } from '../services/shift.service'
 import { closeOffer, createOffer, listStoreOffers, OfferError } from '../services/offer.service'
 import { cancelActiveShiftTerms, cancelShiftAuthorization, createShiftAuthorization, proposeActiveShiftTerms, ShiftProposalError } from '../services/shift-proposal.service'
+import { scheduleDuePush } from '../push/schedule'
 
 export const storeDriverRoutes = createRouter()
 storeDriverRoutes.use('/store/*', authMiddleware, requireRole('STORE'))
+storeDriverRoutes.use('/store/*', async (c, next) => {
+  await next()
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)
+})
 
 async function ownStoreId(c: Context<AppContext>) {
   const store = await getStoreByOwner(c.get('db'), c.get('auth')!.sub)

@@ -3,6 +3,7 @@ import type { Db } from '../db/client'
 import { orders, stores, users } from '../db/schema'
 import { addEvent } from './order-events'
 import { recordReturnLedger } from './finance.service'
+import { enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class ReturnError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 409) {
@@ -30,7 +31,10 @@ export async function markDriverReturned(db: Db, driverUserId: string, orderId: 
       isNull(orders.driverReturnedAt),
     )).returning()
     if (!marked) throw new ReturnError('Devolução mudou — recarregue', 409)
-    await addEvent(tx, orderId, order.status, 'DRIVER', driverUserId, 'entregador declarou devolução na loja')
+    const occurrenceId = await addEvent(tx, orderId, order.status, 'DRIVER', driverUserId, 'entregador declarou devolução na loja')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'RETURN_REPORTED_BY_DRIVER', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
+    })
     return marked
   })
 }
@@ -84,10 +88,16 @@ async function confirmReturn(db: Db, orderId: string, actorId: string, storeId?:
     )).returning()
     if (!confirmed) throw new ReturnError('Devolução já foi confirmada', 409)
     await recordReturnLedger(tx, confirmed)
-    await addEvent(
+    const occurrenceId = await addEvent(
       tx, orderId, confirmed.status, storeId ? 'STORE' : 'ADMIN', actorId,
       storeId ? 'devolução confirmada pela loja' : 'devolução confirmada pelo suporte',
     )
+    if (confirmed.driverId) {
+      await enqueueDriverPushEvent(tx, {
+        kind: 'RETURN_CONFIRMED', occurrenceId, driverUserId: confirmed.driverId,
+        referenceKind: 'ORDER', referenceId: orderId, orderId,
+      })
+    }
     return confirmed
   })
 }

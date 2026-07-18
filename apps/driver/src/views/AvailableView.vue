@@ -39,6 +39,8 @@ const accepting = ref('')
 const available = ref(true)
 const inShift = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
+let loadInFlight: Promise<void> | null = null
+let trailingLoad = false
 let known = new Set<string>()
 let firstLoad = true
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
@@ -60,7 +62,9 @@ function beep() {
   }
 }
 
-async function load() {
+function load(): Promise<void> {
+  if (loadInFlight) { trailingLoad = true; return loadInFlight }
+  loadInFlight = (async () => {
   try {
     const me = await api<{ isAvailable: boolean }>('/driver/me')
     available.value = me.isAvailable
@@ -78,17 +82,27 @@ async function load() {
     batches.value = packageRows
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
+  } finally {
+    loadInFlight = null
+    if (trailingLoad) { trailingLoad = false; void load() }
   }
+  })()
+  return loadInFlight
+}
+
+function onPush(event: Event) {
+  const detail = (event as CustomEvent<{ topic?: string }>).detail
+  if (detail?.topic === 'driver-offers') void load()
 }
 
 onMounted(() => {
   void load()
-  window.addEventListener('delivery:driver-offer', load)
+  window.addEventListener('delivery:push', onPush)
   if (pollingEnabled) timer = setInterval(load, 1_000)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
-  window.removeEventListener('delivery:driver-offer', load)
+  window.removeEventListener('delivery:push', onPush)
 })
 
 async function accept(o: Available) {

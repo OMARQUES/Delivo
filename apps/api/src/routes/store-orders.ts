@@ -4,7 +4,6 @@ import { HTTPException } from 'hono/http-exception'
 import { AmendmentProposalSchema, BatchBroadcastSchema, SpecificDriverRequestSchema, StatusUpdateSchema } from '@delivery/shared/schemas'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
-import { enqueueDriverOfferPush } from '../push/outbox.service'
 import { processPushOutboxInBackground } from '../push/background.service'
 import { processPaymentOperationInBackground } from '../payments/operation-background.service'
 import { authMiddleware, requireRole } from '../middleware/auth'
@@ -18,10 +17,15 @@ import { AmendmentError, proposeAmendment, withdrawAmendment } from '../services
 import { BatchError, broadcastBatch, cancelBatch, createBatch, listStoreBatches } from '../services/batch.service'
 import { DispatchError, storeReleaseDriver } from '../services/dispatch.service'
 import { confirmOrderReturn, ReturnError } from '../services/return.service'
+import { scheduleDuePush } from '../push/schedule'
 
 export const storeOrderRoutes = createRouter()
 
 storeOrderRoutes.use('/store/*', authMiddleware, requireRole('STORE'))
+storeOrderRoutes.use('/store/*', async (c, next) => {
+  await next()
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)
+})
 
 function rethrow(e: unknown): never {
   if (e instanceof AmendmentError) throw new HTTPException(e.status, { message: e.message })
@@ -41,22 +45,6 @@ async function ownStoreId(c: Context<AppContext>): Promise<string> {
 const Out = z.object({ id: z.string() }).passthrough()
 const IdParam = z.object({ id: z.uuid() })
 const BatchBody = z.object({ orderIds: z.array(z.uuid()).min(2).max(30) })
-
-async function pushForTarget(
-  c: Context<AppContext>,
-  storeId: string,
-  target: 'GENERAL' | 'OWN' | 'SPECIFIC',
-  driverUserId: string | undefined,
-  data: Record<string, string>,
-) {
-  await enqueueDriverOfferPush(c.get('db'), {
-    storeId,
-    target,
-    driverUserId,
-    orderId: data.orderId,
-    batchId: data.batchId,
-  })
-}
 
 function scheduleCancellationBackground(
   c: Context<AppContext>,
@@ -113,7 +101,6 @@ storeOrderRoutes.openapi(
   async (c) => {
     const storeId = await ownStoreId(c)
     const order = await requestDriverOwn(c.get('db'), storeId, c.req.valid('param').id).catch(rethrow)
-    await pushForTarget(c, storeId, 'OWN', undefined, { orderId: order.id })
     return c.json(order, 200)
   },
 )
@@ -128,7 +115,6 @@ storeOrderRoutes.openapi(
     const storeId = await ownStoreId(c)
     const { driverUserId } = c.req.valid('json')
     const order = await requestDriverSpecific(c.get('db'), storeId, c.req.valid('param').id, driverUserId).catch(rethrow)
-    await pushForTarget(c, storeId, 'SPECIFIC', driverUserId, { orderId: order.id })
     return c.json(order, 200)
   },
 )
@@ -173,7 +159,6 @@ storeOrderRoutes.openapi(
     const batch = await broadcastBatch(c.get('db'), storeId, c.req.valid('param').id, {
       target: parsed.data.target, requestedDriverId: parsed.data.driverUserId,
     }).catch(rethrow)
-    await pushForTarget(c, storeId, parsed.data.target, parsed.data.driverUserId, { batchId: batch.id })
     return c.json(batch, 200)
   },
 )
@@ -282,7 +267,6 @@ storeOrderRoutes.openapi(
   async (c) => {
     const db = c.get('db')
     const order = await requestDriver(db, await ownStoreId(c), c.req.valid('param').id).catch(rethrow)
-    await pushForTarget(c, order.storeId, 'GENERAL', undefined, { orderId: order.id })
     return c.json(order, 200)
   },
 )

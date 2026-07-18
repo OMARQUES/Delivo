@@ -11,6 +11,8 @@ import { acceptDelivery, collectDelivery, completeDelivery, ensureDriverProfile,
 import { proposeAmendment, withdrawAmendment } from '../src/services/amendment.service'
 import { requestDriver } from '../src/services/order-status.service'
 import { createAddress } from '../src/services/address.service'
+import { broadcastBatch, cancelBatch, createBatch } from '../src/services/batch.service'
+import { isPushStillRelevant } from '../src/push/relevance.service'
 
 let storeId: string
 let ownerId: string
@@ -45,6 +47,12 @@ beforeEach(async () => {
   await registerPushDevice(testDb, customerId, 'CUSTOMER', {
     installationId: 'customer-browser', client: 'CUSTOMER_WEB', fid: 'fid_customer_push_abcdefgh',
   })
+  await registerPushDevice(testDb, ownerId, 'STORE', {
+    installationId: 'store-browser', client: 'STORE_WEB', fid: 'fid_store_push_abcdefghijk',
+  })
+  await registerPushDevice(testDb, driverId, 'DRIVER', {
+    installationId: 'driver-browser', client: 'DRIVER_WEB', fid: 'fid_driver_push_abcdefghij',
+  })
   addressId = (await createAddress(testDb, customerId, {
     addressText: 'Rua B, 2', lat: -23.56, lng: -51.9,
   })).id
@@ -68,7 +76,64 @@ async function customerKinds(orderId: string) {
     .map((row) => row.kind)
 }
 
+async function recipientKinds(orderId: string, userId: string) {
+  return (await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, orderId)))
+    .filter((row) => row.recipientUserId === userId).map((row) => row.kind)
+}
+
 describe('Customer Push producers', () => {
+  it('schedules Store availability and warning, then suppresses warning relevance after acceptance', async () => {
+    const created = await order()
+    const rows = (await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, created.id)))
+      .filter((row) => row.recipientUserId === ownerId)
+    expect(rows.map((row) => row.kind)).toEqual(['STORE_ORDER_AVAILABLE', 'STORE_ORDER_ACCEPTANCE_EXPIRING'])
+    expect(rows[1]!.nextAttemptAt!.getTime()).toBeGreaterThan(rows[0]!.nextAttemptAt.getTime())
+    await storeUpdateOrderStatus(testDb, storeId, created.id, 'ACCEPTED', ownerId)
+    expect(await isPushStillRelevant(testDb, rows[1]!)).toBe(false)
+  })
+
+  it('targets offer recipients and invalidates the exact offer when a Driver accepts', async () => {
+    const created = await order()
+    await storeUpdateOrderStatus(testDb, storeId, created.id, 'ACCEPTED', ownerId)
+    await ensureDriverProfile(testDb, driverId)
+    await setAvailability(testDb, driverId, true)
+    await requestDriver(testDb, storeId, created.id)
+    expect(await recipientKinds(created.id, driverId)).toContain('DRIVER_OFFER')
+    await acceptDelivery(testDb, driverId, created.id)
+    expect(await recipientKinds(created.id, driverId)).toContain('DRIVER_OFFER_INVALIDATED')
+    expect(await recipientKinds(created.id, ownerId)).toContain('DRIVER_ASSIGNED')
+    const [invalidation] = (await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, created.id)))
+      .filter((row) => row.recipientUserId === driverId && row.kind === 'DRIVER_OFFER_INVALIDATED')
+    expect(await isPushStillRelevant(testDb, invalidation!)).toBe(true)
+  })
+
+  it('keeps a pending batch offer relevant and its terminal invalidation deliverable', async () => {
+    await ensureDriverProfile(testDb, driverId)
+    await setAvailability(testDb, driverId, true)
+    const first = await order()
+    const second = await order()
+    await storeUpdateOrderStatus(testDb, storeId, first.id, 'ACCEPTED', ownerId)
+    await storeUpdateOrderStatus(testDb, storeId, second.id, 'ACCEPTED', ownerId)
+    const batch = await createBatch(testDb, storeId, [first.id, second.id])
+    await broadcastBatch(testDb, storeId, batch.id, { target: 'GENERAL' })
+    const [offer] = (await testDb.select().from(pushOutbox).where(eq(pushOutbox.referenceId, batch.id)))
+      .filter((row) => row.recipientUserId === driverId && row.kind === 'DRIVER_OFFER')
+    expect(await isPushStillRelevant(testDb, offer!)).toBe(true)
+    await cancelBatch(testDb, storeId, batch.id)
+    const [invalidation] = (await testDb.select().from(pushOutbox).where(eq(pushOutbox.referenceId, batch.id)))
+      .filter((row) => row.recipientUserId === driverId && row.kind === 'DRIVER_OFFER_INVALIDATED')
+    expect(await isPushStillRelevant(testDb, invalidation!)).toBe(true)
+  })
+
+  it('notifies Store once when Customer requests cancellation', async () => {
+    const created = await order()
+    await storeUpdateOrderStatus(testDb, storeId, created.id, 'ACCEPTED', ownerId)
+    await storeUpdateOrderStatus(testDb, storeId, created.id, 'PREPARING', ownerId)
+    await customerRequestCancel(testDb, customerId, created.id)
+    await expect(customerRequestCancel(testDb, customerId, created.id)).rejects.toMatchObject({ status: 409 })
+    expect((await recipientKinds(created.id, ownerId)).filter((kind) => kind === 'CUSTOMER_CANCEL_REQUESTED')).toHaveLength(1)
+  })
+
   it('emits accepted, preparing and pickup-ready exactly once from Store transitions', async () => {
     const created = await order('PICKUP')
     await storeUpdateOrderStatus(testDb, storeId, created.id, 'ACCEPTED', ownerId)

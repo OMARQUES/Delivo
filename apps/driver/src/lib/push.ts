@@ -1,5 +1,7 @@
 import {
+  PUSH_EVENT_CATALOG,
   createPushLifecycle,
+  parsePushEventData,
   type PushLifecycle,
   type PushLifecycleDependencies,
   type PushLifecycleResult,
@@ -131,14 +133,10 @@ async function createDependencies(): Promise<PushLifecycleDependencies<
       if (id) await api(`/me/push-devices/${encodeURIComponent(id)}`, { method: 'DELETE' })
     },
     handleForeground: (message) => {
-      const kind = message.data?.kind
-      if (kind === 'DRIVER_OFFER') {
-        window.dispatchEvent(new CustomEvent('delivery:driver-offer', { detail: message.data }))
-      } else if (kind === 'ORDER_CANCELLED') {
-        window.dispatchEvent(new CustomEvent('delivery:order-cancelled', { detail: message.data }))
-      } else {
-        return
-      }
+      const parsed = parsePushEventData(message.data)
+      if (!parsed || !PUSH_EVENT_CATALOG[parsed.kind].policies.DRIVER_WEB) return
+      window.dispatchEvent(new CustomEvent('delivery:push', { detail: parsed }))
+      if (parsed.mode !== 'VISIBLE' || parsed.urgency !== 'high') return
       try {
         const context = new AudioContext()
         const oscillator = context.createOscillator()

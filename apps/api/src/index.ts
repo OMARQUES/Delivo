@@ -86,6 +86,10 @@ export default {
       if (recoveredPush.claimed > 0) console.log('cron: push outbox recuperado', recoveredPush)
       const dailies = await autoApproveStaleShiftDailies(db)
       if (dailies > 0) console.log(`cron: ${dailies} diárias de turno aprovadas automaticamente`)
+      const dailyPush = await dispatchDuePushOutbox(db, env, {
+        limit: 10, externalRequestBudget: 11, concurrency: 3, now: new Date(),
+      })
+      if (dailyPush.claimed > 0) console.log('cron: push de diárias processado', dailyPush)
       const buckets = await deleteExpiredRateLimitBuckets(db)
       if (buckets > 0) console.log(`cron: ${buckets} rate limit buckets expirados removidos`)
     } finally {

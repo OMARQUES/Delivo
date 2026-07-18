@@ -47,10 +47,15 @@ import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
 import { readLimitedArrayBuffer } from '../security/request-body'
+import { scheduleDuePush } from '../push/schedule'
 
 export const driverRoutes = createRouter()
 
 driverRoutes.use('/driver/*', authMiddleware, requireRole('DRIVER'))
+driverRoutes.use('/driver/*', async (c, next) => {
+  await next()
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)
+})
 
 function rethrow(e: unknown): never {
   if (e instanceof DispatchError) throw new HTTPException(e.status, { message: e.message })

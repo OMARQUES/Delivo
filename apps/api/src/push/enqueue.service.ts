@@ -57,6 +57,9 @@ export type CancellationPushInput = {
   occurrenceId?: string
 }
 
+export type StorePushEventInput = Omit<EnqueuePushEventInput, 'recipients'> & { storeId: string }
+export type DriverPushEventInput = Omit<EnqueuePushEventInput, 'recipients'> & { driverUserId: string }
+
 const NON_TERMINAL = ['PENDING', 'PROCESSING'] as const
 const REASON = /^[A-Z][A-Z0-9_]{0,63}$/
 
@@ -136,6 +139,29 @@ export async function enqueuePushEvent(
   return inserted.map((row) => row.id)
 }
 
+export async function enqueueStorePushEvent(
+  tx: Db | DbTransaction,
+  input: StorePushEventInput,
+): Promise<string[]> {
+  const [store] = await tx.select({ ownerUserId: stores.ownerUserId }).from(stores)
+    .where(eq(stores.id, input.storeId)).limit(1)
+  if (!store) throw new Error('Push store unavailable')
+  return enqueuePushEvent(tx, {
+    ...input,
+    recipients: [{ userId: store.ownerUserId, client: 'STORE_WEB' }],
+  })
+}
+
+export function enqueueDriverPushEvent(
+  tx: Db | DbTransaction,
+  input: DriverPushEventInput,
+): Promise<string[]> {
+  return enqueuePushEvent(tx, {
+    ...input,
+    recipients: [{ userId: input.driverUserId, client: 'DRIVER_WEB' }],
+  })
+}
+
 export async function enqueueDriverOfferInvalidation(
   tx: Db | DbTransaction,
   input: Omit<EnqueuePushEventInput, 'kind' | 'recipients'>,
@@ -192,7 +218,6 @@ export async function enqueueOrderPushEvent(
   }).from(orders)
     .innerJoin(stores, eq(stores.id, orders.storeId))
     .where(eq(orders.id, input.orderId))
-    .for('update')
     .limit(1)
   if (!order) throw new Error('Push order unavailable')
   const audiences = new Set(input.audiences)
@@ -265,4 +290,27 @@ export function enqueueOrderCancellationPush(
     reasonCode: input.reasonCode,
     requiresReturn: input.requiresReturn,
   })
+}
+
+export function acceptanceWarningAt(visibleAt: Date, deadlineAt: Date): Date {
+  const duration = Math.max(0, deadlineAt.getTime() - visibleAt.getTime())
+  const lead = Math.min(2 * 60_000, Math.floor(duration / 2))
+  return new Date(deadlineAt.getTime() - lead)
+}
+
+export async function enqueueStoreOrderAvailable(
+  tx: Db | DbTransaction,
+  input: { orderId: string; occurrenceId: string; visibleAt: Date; deadlineAt: Date },
+): Promise<string[]> {
+  const available = await enqueueOrderPushEvent(tx, {
+    kind: 'STORE_ORDER_AVAILABLE', occurrenceId: input.occurrenceId,
+    orderId: input.orderId, audiences: ['STORE'],
+  })
+  const warning = await enqueueOrderPushEvent(tx, {
+    kind: 'STORE_ORDER_ACCEPTANCE_EXPIRING',
+    occurrenceId: `${input.occurrenceId}:acceptance-warning`,
+    orderId: input.orderId, audiences: ['STORE'],
+    nextAttemptAt: acceptanceWarningAt(input.visibleAt, input.deadlineAt),
+  })
+  return [...available, ...warning]
 }

@@ -77,6 +77,8 @@ const selected = ref<Set<string>>(new Set())
 const batches = ref<Batch[]>([])
 const shifts = ref<ActiveShift[]>([])
 let timer: ReturnType<typeof setInterval> | undefined
+let loadInFlight: Promise<void> | null = null
+let trailingLoad = false
 let knownPending = new Set<string>()
 let firstLoad = true
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
@@ -99,7 +101,12 @@ function beep() {
   }
 }
 
-async function load() {
+function load(): Promise<void> {
+  if (loadInFlight) {
+    trailingLoad = true
+    return loadInFlight
+  }
+  loadInFlight = (async () => {
   try {
     const [a, d, returns, b, s] = await Promise.all([
       api<OrderRow[]>('/store/me/orders?scope=active'),
@@ -127,17 +134,30 @@ async function load() {
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
+  } finally {
+    loadInFlight = null
+    if (trailingLoad) {
+      trailingLoad = false
+      void load()
+    }
   }
+  })()
+  return loadInFlight
+}
+
+function onStorePush(event: Event) {
+  const detail = (event as CustomEvent<{ topic?: string }>).detail
+  if (detail?.topic === 'store-orders') void load()
 }
 
 onMounted(() => {
   void load()
-  window.addEventListener('delivery:order-cancelled', load)
+  window.addEventListener('delivery:push', onStorePush)
   if (pollingEnabled) timer = setInterval(load, 1_000)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
-  window.removeEventListener('delivery:order-cancelled', load)
+  window.removeEventListener('delivery:push', onStorePush)
 })
 
 const NEXT: Partial<Record<OrderStatus, { to: OrderStatus; label: string }[]>> = {

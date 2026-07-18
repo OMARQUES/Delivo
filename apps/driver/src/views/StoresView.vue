@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { inject, onMounted, ref } from 'vue'
+import { inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatBRL } from '@delivery/shared/constants'
 import { api } from '../lib/api'
 
@@ -27,9 +27,23 @@ function daysLabel(schedule: ScheduleItem[]) {
 }
 const links = ref<Link[]>([])
 const error = ref('')
-async function load() {
-  try { links.value = await api<Link[]>('/driver/links') }
-  catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
+let loadInFlight: Promise<void> | null = null
+let trailingLoad = false
+function load(): Promise<void> {
+  if (loadInFlight) { trailingLoad = true; return loadInFlight }
+  loadInFlight = (async () => {
+    try { links.value = await api<Link[]>('/driver/links') }
+    catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
+    finally {
+      loadInFlight = null
+      if (trailingLoad) { trailingLoad = false; void load() }
+    }
+  })()
+  return loadInFlight
+}
+function onPush(event: Event) {
+  const detail = (event as CustomEvent<{ topic?: string }>).detail
+  if (detail?.topic === 'driver-links') void load()
 }
 async function confirm(id: string) {
   try { await api(`/driver/links/${id}/confirm`, { method: 'POST' }); await load(); await reloadDriverBar() }
@@ -43,7 +57,8 @@ async function decideTerms(id: string, decision: 'confirm' | 'reject') {
     await reloadDriverBar()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
-onMounted(load)
+onMounted(() => { void load(); window.addEventListener('delivery:push', onPush) })
+onBeforeUnmount(() => window.removeEventListener('delivery:push', onPush))
 </script>
 
 <template>

@@ -9,7 +9,7 @@ import { getPendingAmendment } from './amendment.service'
 import { recordOrderLedger } from './finance.service'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
-import { enqueueOrderPushEvent } from '../push/enqueue.service'
+import { enqueueDriverOfferInvalidation, enqueueDriverOfferPush, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export { addEvent } from './order-events'
 
@@ -22,23 +22,25 @@ const REQUESTABLE: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_
 
 /** Pós-aceite: vira solicitação pra loja decidir. */
 export async function customerRequestCancel(db: Db, customerId: string, orderId: string, note?: string) {
-  const [current] = await db.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.customerId, customerId))).limit(1)
-  if (!current) throw new OrderError('Pedido não encontrado', 404)
-  const policy = resolveCustomerCancellationPolicy(current)
-  if (policy.action === 'DIRECT') throw new OrderError('Cancelamento direto disponível', 409)
-  if (policy.action === 'NONE') throw new OrderError('Não é possível solicitar cancelamento deste pedido', 409)
-  const rows = await db
-    .update(orders)
-    .set({ cancelRequestedAt: new Date(), cancelRequestNote: note ?? null })
-    .where(and(
-      eq(orders.id, orderId),
-      eq(orders.customerId, customerId),
-      inArray(orders.status, REQUESTABLE),
-      isNull(orders.cancelRequestedAt),
-    ))
-    .returning()
-  if (rows.length === 0) throw new OrderError('Não é possível solicitar cancelamento deste pedido', 409)
-  return rows[0]!
+  return db.transaction(async (tx) => {
+    const [current] = await tx.select().from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.customerId, customerId))).for('update').limit(1)
+    if (!current) throw new OrderError('Pedido não encontrado', 404)
+    const policy = resolveCustomerCancellationPolicy(current)
+    if (policy.action === 'DIRECT') throw new OrderError('Cancelamento direto disponível', 409)
+    if (policy.action === 'NONE') throw new OrderError('Não é possível solicitar cancelamento deste pedido', 409)
+    const [updated] = await tx.update(orders)
+      .set({ cancelRequestedAt: new Date(), cancelRequestNote: note ?? null })
+      .where(and(eq(orders.id, orderId), eq(orders.customerId, customerId),
+        inArray(orders.status, REQUESTABLE), isNull(orders.cancelRequestedAt)))
+      .returning()
+    if (!updated) throw new OrderError('Não é possível solicitar cancelamento deste pedido', 409)
+    const occurrenceId = await addEvent(tx, orderId, updated.status, 'CUSTOMER', customerId, 'cancelamento solicitado')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'CUSTOMER_CANCEL_REQUESTED', occurrenceId, orderId, audiences: ['STORE'], actorUserId: customerId,
+    })
+    return updated
+  })
 }
 
 /** Cron: PENDING velho -> CANCELLED. Retorna quantos. */
@@ -143,6 +145,10 @@ async function setDriverRequestTarget(
       driverRequestRefusedAt: null,
     }).where(and(eq(orders.id, orderId), isNull(orders.driverId))).returning()
     if (!updated) throw new OrderError('Pedido mudou — recarregue', 409)
+    await enqueueDriverOfferPush(tx, {
+      storeId, target, driverUserId: requestedDriverId, orderId,
+      occurrenceId: `${orderId}:offer:${updated.driverRequestedAt!.toISOString()}:${target}`,
+    })
     if (updated.status !== 'READY') return updated
     const [awaiting] = await tx.update(orders).set({ status: 'AWAITING_DRIVER' }).where(and(
       eq(orders.id, orderId), eq(orders.status, 'READY'), isNull(orders.driverId),
@@ -183,6 +189,10 @@ export async function withdrawDriverRequest(db: Db, storeId: string, orderId: st
     }).where(and(eq(orders.id, orderId), isNull(orders.driverId))).returning()
     if (!updated) throw new OrderError('Pedido mudou — recarregue', 409)
     if (order.status === 'AWAITING_DRIVER') await addEvent(tx, orderId, 'READY', 'STORE', actorId, 'chamado de entregador retirado')
+    await enqueueDriverOfferInvalidation(tx, {
+      occurrenceId: `${orderId}:withdrawn:${updated.updatedAt.toISOString()}`,
+      referenceKind: 'ORDER', referenceId: orderId, orderId, reasonCode: 'WITHDRAWN',
+    })
     return updated
   })
 }
@@ -250,6 +260,12 @@ export async function storeUpdateOrderStatus(
         orderId,
         audiences: ['CUSTOMER'],
         actorUserId: actorId,
+      })
+    }
+    if (to === 'READY' && rows[0]!.driverId) {
+      await enqueueOrderPushEvent(tx, {
+        kind: 'ORDER_READY_FOR_PICKUP', occurrenceId, orderId,
+        audiences: ['DRIVER'], actorUserId: actorId,
       })
     }
     if (to === 'DELIVERED') await recordOrderLedger(tx, orderId)

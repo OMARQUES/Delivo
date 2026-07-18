@@ -2,6 +2,7 @@ import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import { datedScheduleExpiry, saoPauloDate, schedulesConflict, type ScheduleItem } from '@delivery/shared'
 import type { Db } from '../db/client'
 import { driverShifts, shiftStartAuthorizations, storeDrivers, stores, users, type DriverSchedule } from '../db/schema'
+import { enqueueDriverPushEvent, enqueueStorePushEvent } from '../push/enqueue.service'
 
 export type StoreDriverTerms = {
   dailyRateCents: number
@@ -74,6 +75,10 @@ export async function inviteDriver(db: Db, storeId: string, email: string, terms
     const [link] = await tx.insert(storeDrivers).values({ storeId, driverUserId: driver.id, ...terms,
       expiresAt: datedScheduleExpiry(terms.schedule),
     }).returning()
+    await enqueueDriverPushEvent(tx, {
+      kind: 'STORE_INVITATION_RECEIVED', occurrenceId: `${link!.id}:invited`, driverUserId: driver.id,
+      referenceKind: 'LINK', referenceId: link!.id,
+    })
     return link!
   })
 }
@@ -91,6 +96,10 @@ export async function confirmLink(db: Db, driverUserId: string, linkId: string) 
     const [confirmed] = await tx.update(storeDrivers).set({ status: 'CONFIRMED', updatedAt: new Date() })
       .where(and(eq(storeDrivers.id, linkId), eq(storeDrivers.status, 'INVITED'))).returning()
     if (!confirmed) throw new StoreDriverError('Convite mudou — recarregue', 409)
+    await enqueueStorePushEvent(tx, {
+      kind: 'DRIVER_LINK_CONFIRMED', occurrenceId: `${confirmed.id}:confirmed`, storeId: confirmed.storeId,
+      referenceKind: 'LINK', referenceId: confirmed.id,
+    })
     return confirmed
   })
 }
@@ -109,6 +118,10 @@ export async function removeLink(db: Db, storeId: string, linkId: string) {
     })
     .where(and(eq(storeDrivers.id, linkId), eq(storeDrivers.storeId, storeId)))
     .returning()
+    await enqueueDriverPushEvent(tx, {
+      kind: 'DRIVER_LINK_REMOVED', occurrenceId: `${link!.id}:removed`, driverUserId: link!.driverUserId,
+      referenceKind: 'LINK', referenceId: link!.id,
+    })
     return link!
   })
 }
@@ -135,6 +148,10 @@ export async function proposeLinkTerms(
       updatedAt: new Date(),
     }).where(and(eq(storeDrivers.id, linkId), eq(storeDrivers.status, 'CONFIRMED'))).returning()
     if (!proposed) throw new StoreDriverError('Vínculo mudou — recarregue', 409)
+    await enqueueDriverPushEvent(tx, {
+      kind: 'LINK_TERMS_PROPOSED', occurrenceId: `${proposed.id}:terms:${proposed.pendingProposedAt!.toISOString()}`,
+      driverUserId: proposed.driverUserId, referenceKind: 'LINK', referenceId: proposed.id,
+    })
     return proposed
   })
 }
@@ -167,6 +184,10 @@ export async function confirmLinkTermsChange(db: Db, driverUserId: string, linkI
       updatedAt: new Date(),
     }).where(and(eq(storeDrivers.id, linkId), eq(storeDrivers.status, 'CONFIRMED'))).returning()
     if (!confirmed) throw new StoreDriverError('Vínculo mudou — recarregue', 409)
+    await enqueueStorePushEvent(tx, {
+      kind: 'LINK_TERMS_ACCEPTED', occurrenceId: `${confirmed.id}:terms:${link.pendingProposedAt.toISOString()}:accepted`,
+      storeId: confirmed.storeId, referenceKind: 'LINK', referenceId: confirmed.id,
+    })
     return confirmed
   })
 }
@@ -186,6 +207,10 @@ export async function rejectLinkTermsChange(db: Db, driverUserId: string, linkId
       updatedAt: new Date(),
     }).where(and(eq(storeDrivers.id, linkId), eq(storeDrivers.status, 'CONFIRMED'))).returning()
     if (!rejected) throw new StoreDriverError('Vínculo mudou — recarregue', 409)
+    await enqueueStorePushEvent(tx, {
+      kind: 'LINK_TERMS_REJECTED', occurrenceId: `${rejected.id}:terms:${link.pendingProposedAt.toISOString()}:rejected`,
+      storeId: rejected.storeId, referenceKind: 'LINK', referenceId: rejected.id,
+    })
     return rejected
   })
 }

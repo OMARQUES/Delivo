@@ -155,7 +155,11 @@ export async function approveAmendment(db: Db, customerId: string, orderId: stri
         await addEvent(tx, orderId, order.status, 'SYSTEM', null, `estorno parcial de ${formatBRL(pending.refundCents)}`)
       }
     }
-    await addEvent(tx, orderId, order.status, 'CUSTOMER', customerId, `pedido ajustado (-${formatBRL(pending.refundCents)})`)
+    const occurrenceId = await addEvent(tx, orderId, order.status, 'CUSTOMER', customerId, `pedido ajustado (-${formatBRL(pending.refundCents)})`)
+    await enqueueOrderPushEvent(tx, {
+      kind: 'AMENDMENT_CUSTOMER_APPROVED', occurrenceId, orderId, audiences: ['STORE'], actorUserId: customerId,
+      referenceKind: 'AMENDMENT', referenceId: pending.id,
+    })
     return pending
   })
   return { ...pending, status: 'APPROVED' as const }

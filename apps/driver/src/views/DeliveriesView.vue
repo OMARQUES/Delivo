@@ -51,9 +51,13 @@ const failReason = ref<DeliveryFailReason>('NO_ANSWER')
 const failNote = ref('')
 const uploadingReturnFor = ref<string | null>(null)
 let timer: ReturnType<typeof setInterval> | undefined
+let loadInFlight: Promise<void> | null = null
+let trailingLoad = false
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 
-async function load() {
+function load(): Promise<void> {
+  if (loadInFlight) { trailingLoad = true; return loadInFlight }
+  loadInFlight = (async () => {
   try {
     const [a, d, returns] = await Promise.all([
       api<Delivery[]>('/driver/deliveries?scope=active'),
@@ -65,17 +69,27 @@ async function load() {
     returnList.value = returns
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
+  } finally {
+    loadInFlight = null
+    if (trailingLoad) { trailingLoad = false; void load() }
   }
+  })()
+  return loadInFlight
+}
+
+function onPush(event: Event) {
+  const detail = (event as CustomEvent<{ topic?: string }>).detail
+  if (detail?.topic === 'driver-deliveries') void load()
 }
 
 onMounted(() => {
   void load()
-  window.addEventListener('delivery:order-cancelled', load)
+  window.addEventListener('delivery:push', onPush)
   if (pollingEnabled) timer = setInterval(load, 1_000)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
-  window.removeEventListener('delivery:order-cancelled', load)
+  window.removeEventListener('delivery:push', onPush)
 })
 
 async function act(o: Delivery, action: 'collect' | 'deliver' | 'release') {

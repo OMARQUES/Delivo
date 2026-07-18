@@ -4,6 +4,7 @@ import type { Db } from '../db/client'
 import { driverShifts, orders, shiftStartAuthorizations, shiftTermProposals, storeDrivers, users } from '../db/schema'
 import { recordPerDeliveryAdjustment } from './finance.service'
 import { driverActiveSchedule, isLinkExpired } from './store-driver.service'
+import { enqueueDriverPushEvent, enqueueStorePushEvent } from '../push/enqueue.service'
 
 export class ShiftProposalError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 400) { super(message) }
@@ -67,6 +68,10 @@ export async function createShiftAuthorization(db: Db, storeId: string, input: {
         perDeliveryCents: input.perDeliveryCents ?? link.perDeliveryCents,
         note: input.note,
       }).returning()
+      await enqueueDriverPushEvent(tx, {
+        kind: 'SHIFT_START_AUTH_REQUESTED', occurrenceId: `${created!.id}:requested`,
+        driverUserId: link.driverUserId, referenceKind: 'SHIFT_AUTH', referenceId: created!.id,
+      })
       return created!
     } catch (error) {
       if (isUniqueViolation(error)) throw new ShiftProposalError('Já existe uma autorização aberta para esta ocorrência', 409)
@@ -106,6 +111,13 @@ export async function decideShiftAuthorization(db: Db, driverUserId: string, aut
     const [updated] = await tx.update(shiftStartAuthorizations).set({
       status: accept ? 'ACCEPTED' : 'REJECTED', decidedAt: new Date(), updatedAt: new Date(),
     }).where(and(eq(shiftStartAuthorizations.id, authorizationId), eq(shiftStartAuthorizations.status, 'PENDING'))).returning()
+    await enqueueStorePushEvent(tx, {
+      kind: accept ? 'SHIFT_START_AUTH_ACCEPTED' : 'SHIFT_START_AUTH_REJECTED',
+      occurrenceId: `${updated!.id}:${accept ? 'accepted' : 'rejected'}`,
+      storeId: (await tx.select({ storeId: storeDrivers.storeId }).from(storeDrivers)
+        .where(eq(storeDrivers.id, updated!.storeDriverId)).limit(1))[0]!.storeId,
+      referenceKind: 'SHIFT_AUTH', referenceId: updated!.id,
+    })
     return updated!
   })
 }
@@ -120,6 +132,10 @@ export async function cancelShiftAuthorization(db: Db, storeId: string, authoriz
     if (!row) throw new ShiftProposalError('Autorização aberta não encontrada', 404)
     const [updated] = await tx.update(shiftStartAuthorizations).set({ status: 'CANCELLED', decidedAt: new Date(), updatedAt: new Date() })
       .where(eq(shiftStartAuthorizations.id, authorizationId)).returning()
+    await enqueueDriverPushEvent(tx, {
+      kind: 'SHIFT_START_AUTH_INVALIDATED', occurrenceId: `${updated!.id}:cancelled`,
+      driverUserId: row.link.driverUserId, referenceKind: 'SHIFT_AUTH', referenceId: updated!.id,
+    })
     const accepted = await tx.select({ end: shiftStartAuthorizations.scheduledEndAt }).from(shiftStartAuthorizations).where(and(
       eq(shiftStartAuthorizations.storeDriverId, row.link.id), eq(shiftStartAuthorizations.status, 'ACCEPTED'),
     ))
@@ -154,6 +170,10 @@ export async function proposeActiveShiftTerms(db: Db, storeId: string, shiftId: 
     }
     try {
       const [proposal] = await tx.insert(shiftTermProposals).values({ shiftId, ...input, note: input.note || null }).returning()
+      await enqueueDriverPushEvent(tx, {
+        kind: 'ACTIVE_SHIFT_TERMS_PROPOSED', occurrenceId: `${proposal!.id}:proposed`,
+        driverUserId: shift.driverUserId, referenceKind: 'SHIFT_TERMS', referenceId: proposal!.id,
+      })
       return proposal!
     } catch (error) {
       if (isUniqueViolation(error)) throw new ShiftProposalError('Já existe uma proposta pendente neste turno', 409)
@@ -175,6 +195,10 @@ export async function decideActiveShiftTerms(db: Db, driverUserId: string, shift
     if (!accept) {
       const [rejected] = await tx.update(shiftTermProposals).set({ status: 'REJECTED', decidedAt: new Date() })
         .where(eq(shiftTermProposals.id, proposal.id)).returning()
+      await enqueueStorePushEvent(tx, {
+        kind: 'SHIFT_TERMS_REJECTED', occurrenceId: `${rejected!.id}:rejected`, storeId: shift.storeId,
+        referenceKind: 'SHIFT_TERMS', referenceId: rejected!.id,
+      })
       return { proposal: rejected!, shift }
     }
     const adjustmentSeq = shift.adjustmentSeq + 1
@@ -192,17 +216,30 @@ export async function decideActiveShiftTerms(db: Db, driverUserId: string, shift
     }
     const [accepted] = await tx.update(shiftTermProposals).set({ status: 'ACCEPTED', decidedAt: new Date() })
       .where(eq(shiftTermProposals.id, proposal.id)).returning()
+    await enqueueStorePushEvent(tx, {
+      kind: 'SHIFT_TERMS_ACCEPTED', occurrenceId: `${accepted!.id}:accepted`, storeId: shift.storeId,
+      referenceKind: 'SHIFT_TERMS', referenceId: accepted!.id,
+    })
     return { proposal: accepted!, shift: updatedShift }
   })
 }
 
 export async function cancelActiveShiftTerms(db: Db, storeId: string, shiftId: string, proposalId: string) {
-  const [proposal] = await db.update(shiftTermProposals).set({ status: 'CANCELLED', decidedAt: new Date() })
-    .from(driverShifts).where(and(eq(shiftTermProposals.id, proposalId), eq(shiftTermProposals.shiftId, shiftId),
-      eq(shiftTermProposals.status, 'PENDING'), eq(driverShifts.id, shiftId), eq(driverShifts.storeId, storeId),
-    )).returning()
-  if (!proposal) throw new ShiftProposalError('Proposta pendente não encontrada', 404)
-  return proposal
+  return db.transaction(async (tx) => {
+    const [shift] = await tx.select().from(driverShifts).where(and(
+      eq(driverShifts.id, shiftId), eq(driverShifts.storeId, storeId),
+    )).for('update')
+    if (!shift) throw new ShiftProposalError('Turno não encontrado', 404)
+    const [proposal] = await tx.update(shiftTermProposals).set({ status: 'CANCELLED', decidedAt: new Date() })
+      .where(and(eq(shiftTermProposals.id, proposalId), eq(shiftTermProposals.shiftId, shiftId),
+        eq(shiftTermProposals.status, 'PENDING'))).returning()
+    if (!proposal) throw new ShiftProposalError('Proposta pendente não encontrada', 404)
+    await enqueueDriverPushEvent(tx, {
+      kind: 'ACTIVE_SHIFT_TERMS_INVALIDATED', occurrenceId: `${proposal.id}:cancelled`,
+      driverUserId: shift.driverUserId, referenceKind: 'SHIFT_TERMS', referenceId: proposal.id,
+    })
+    return proposal
+  })
 }
 
 export async function pendingTermsForShift(db: ShiftReader, shiftId: string) {

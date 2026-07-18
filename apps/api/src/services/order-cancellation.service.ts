@@ -8,7 +8,7 @@ import { expirePendingAmendment } from './amendment.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { resolveCancelledDriverDisposition } from './driver-cancellation-disposition.service'
-import { enqueueOrderPushEvent } from '../push/enqueue.service'
+import { enqueueDriverOfferInvalidation, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export type CancellationActor =
   | { role: 'CUSTOMER'; id: string }
@@ -133,6 +133,10 @@ async function cancelWithCanonicalLocks(
     actorUserId: input.actor.id, reasonCode: input.reasonCode,
     requiresReturn: driverDisposition.returnRequired,
   })
+  pushOutboxIds.push(...await enqueueDriverOfferInvalidation(tx, {
+    occurrenceId: `${occurrenceId}:offer-cancelled`, referenceKind: 'ORDER', referenceId: order.id,
+    orderId: order.id, reasonCode: 'ORDER_CANCELLED',
+  }))
   await expirePendingAmendment(tx, order.id)
   const disposition = await enqueueOrderPaymentDisposition(tx, order.id, input.now)
   return {

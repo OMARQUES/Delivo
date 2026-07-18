@@ -3,6 +3,7 @@ import { datedScheduleExpiry, offerScheduleItems, saoPauloDate, type OfferCreate
 import type { Db } from '../db/client'
 import { driverOffers, offerAcceptances, storeDrivers, stores, users } from '../db/schema'
 import { assertNoScheduleConflict, StoreDriverError } from './store-driver.service'
+import { enqueueStorePushEvent } from '../push/enqueue.service'
 
 export class OfferError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 400) { super(message) }
@@ -85,6 +86,10 @@ export async function acceptOffer(db: Db, driverUserId: string, offerId: string)
         pendingProposedAt: null, updatedAt: new Date(),
       }
       const [link] = await tx.insert(storeDrivers).values({ storeId: offer.storeId, driverUserId, ...terms }).returning()
+      await enqueueStorePushEvent(tx, {
+        kind: 'DRIVER_LINK_CONFIRMED', occurrenceId: `${link!.id}:confirmed`, storeId: offer.storeId,
+        referenceKind: 'LINK', referenceId: link!.id,
+      })
       return { offer: claimed, link: link! }
     })
   } catch (error) {

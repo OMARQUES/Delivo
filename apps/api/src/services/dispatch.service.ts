@@ -8,7 +8,7 @@ import { recordHalfFee, recordOrderLedger } from './finance.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery } from './driver-delivery.dto'
 import { createReturnObligation } from './return-obligation.service'
-import { enqueueOrderPushEvent } from '../push/enqueue.service'
+import { enqueueDriverOfferInvalidation, enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class DispatchError extends Error {
   constructor(
@@ -138,26 +138,34 @@ export async function acceptDelivery(db: Db, driverUserId: string, orderId: stri
     if (!accepted) throw new DispatchError('Pedido já foi pego ou não está disponível', 409)
     const occurrenceId = await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador aceitou a entrega')
     await enqueueOrderPushEvent(tx, {
-      kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+      kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
+    })
+    await enqueueDriverOfferInvalidation(tx, {
+      occurrenceId: `${orderId}:accepted:${occurrenceId}`, referenceKind: 'ORDER', referenceId: orderId,
+      orderId, reasonCode: 'ACCEPTED',
     })
   })
   return driverOrderDetail(db, driverUserId, orderId)
 }
 
 export async function releaseDelivery(db: Db, driverUserId: string, orderId: string) {
-  const rows = await db
-    .update(orders)
-    .set({ driverId: null, driverAssignedAt: null, shiftId: null, driverArrivedAt: null, driverAssignmentMode: null, driverAssignmentPayCents: null })
-    .where(and(
-      eq(orders.id, orderId),
-      eq(orders.driverId, driverUserId),
-      isNull(orders.batchId),
-      inArray(orders.status, ACCEPTABLE),
-    ))
-    .returning({ id: orders.id, status: orders.status })
-  if (rows.length === 0) throw new DispatchError('Não é possível liberar esta entrega', 409)
-  await addEvent(db, orderId, rows[0]!.status, 'DRIVER', driverUserId, 'entregador liberou a entrega')
-  return rows[0]!
+  return db.transaction(async (tx) => {
+    const rows = await tx.update(orders)
+      .set({ driverId: null, driverAssignedAt: null, shiftId: null, driverArrivedAt: null, driverAssignmentMode: null, driverAssignmentPayCents: null })
+      .where(and(
+        eq(orders.id, orderId),
+        eq(orders.driverId, driverUserId),
+        isNull(orders.batchId),
+        inArray(orders.status, ACCEPTABLE),
+      ))
+      .returning({ id: orders.id, status: orders.status })
+    if (rows.length === 0) throw new DispatchError('Não é possível liberar esta entrega', 409)
+    const occurrenceId = await addEvent(tx, orderId, rows[0]!.status, 'DRIVER', driverUserId, 'entregador liberou a entrega')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'DRIVER_RELEASED_ASSIGNMENT', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
+    })
+    return rows[0]!
+  })
 }
 
 export async function listShiftDeliveries(db: Db, driverUserId: string) {
@@ -228,7 +236,11 @@ export async function acceptShiftDelivery(db: Db, driverUserId: string, orderId:
     if (!accepted) throw new DispatchError('Pedido já foi pego ou não está disponível para este turno', 409)
     const occurrenceId = await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador próprio aceitou a entrega')
     await enqueueOrderPushEvent(tx, {
-      kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+      kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
+    })
+    await enqueueDriverOfferInvalidation(tx, {
+      occurrenceId: `${orderId}:accepted:${occurrenceId}`, referenceKind: 'ORDER', referenceId: orderId,
+      orderId, reasonCode: 'ACCEPTED',
     })
   })
   return driverOrderDetail(db, driverUserId, orderId)
@@ -245,7 +257,14 @@ export async function refuseDirectDelivery(db: Db, driverUserId: string, orderId
       isNull(orders.driverRequestRefusedAt),
     )).returning({ id: orders.id, status: orders.status, driverRequestRefusedAt: orders.driverRequestRefusedAt })
     if (!refused) throw new DispatchError('Pedido não está direcionado a você', 409)
-    await addEvent(tx, orderId, refused.status, 'DRIVER', driverUserId, 'entregador recusou o direcionamento')
+    const occurrenceId = await addEvent(tx, orderId, refused.status, 'DRIVER', driverUserId, 'entregador recusou o direcionamento')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'SPECIFIC_DRIVER_REFUSED', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
+    })
+    await enqueueDriverOfferInvalidation(tx, {
+      occurrenceId: `${orderId}:refused:${occurrenceId}`, referenceKind: 'ORDER', referenceId: orderId,
+      orderId, reasonCode: 'REFUSED',
+    })
     return refused
   })
 }
@@ -267,6 +286,9 @@ export async function collectDelivery(db: Db, driverUserId: string, orderId: str
     await enqueueOrderPushEvent(tx, {
       kind: 'ORDER_OUT_FOR_DELIVERY', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
     })
+    await enqueueOrderPushEvent(tx, {
+      kind: 'ORDER_COLLECTED', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
+    })
     return rows[0]!
   })
 }
@@ -282,7 +304,10 @@ export async function confirmArrival(db: Db, driverUserId: string, orderId: stri
     )).returning()
     if (!arrived) throw new DispatchError('Não é possível confirmar chegada para este pedido', 409)
     const coords = gps.lat != null && gps.lng != null ? ` (${gps.lat.toFixed(6)},${gps.lng.toFixed(6)})` : ''
-    await addEvent(tx, orderId, arrived.status, 'DRIVER', driverUserId, `chegou na loja${coords}`)
+    const occurrenceId = await addEvent(tx, orderId, arrived.status, 'DRIVER', driverUserId, `chegou na loja${coords}`)
+    await enqueueOrderPushEvent(tx, {
+      kind: 'DRIVER_ARRIVED_STORE', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
+    })
     return arrived
   })
 }
@@ -315,10 +340,14 @@ export async function storeReleaseDriver(db: Db, storeId: string, orderId: strin
     )).returning()
     if (!released) throw new DispatchError('Pedido mudou — recarregue', 409)
     await recordHalfFee(tx, { orderId, storeId, driverUserId: releasedDriverId, amountCents: halfFee })
-    await addEvent(
+    const occurrenceId = await addEvent(
       tx, orderId, nextStatus, 'STORE', actorId,
       halfFee > 0 ? 'entregador desvinculado após chegada (meia-taxa)' : 'entregador desvinculado',
     )
+    await enqueueDriverPushEvent(tx, {
+      kind: 'ASSIGNMENT_RELEASED', occurrenceId, driverUserId: releasedDriverId,
+      referenceKind: 'ORDER', referenceId: orderId, orderId,
+    })
     return released
   })
 }
@@ -345,7 +374,7 @@ export async function completeDelivery(db: Db, driverUserId: string, orderId: st
     if (!delivered) throw new DispatchError('Pedido não está em rota', 409)
     const occurrenceId = await addEvent(tx, orderId, 'DELIVERED', 'DRIVER', driverUserId)
     await enqueueOrderPushEvent(tx, {
-      kind: 'ORDER_DELIVERED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+      kind: 'ORDER_DELIVERED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
     })
     await recordOrderLedger(tx, orderId)
     return delivered
@@ -378,7 +407,7 @@ export async function failDelivery(
     await createReturnObligation(tx, { order: updated, reason: 'DELIVERY_FAILED', now })
     const occurrenceId = await addEvent(tx, orderId, 'DELIVERY_FAILED', 'DRIVER', driverUserId, input.note ?? input.reason)
     await enqueueOrderPushEvent(tx, {
-      kind: 'DELIVERY_FAILED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+      kind: 'DELIVERY_FAILED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
     })
     await enqueueOrderPaymentDisposition(tx, orderId, now)
     const [final] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1)

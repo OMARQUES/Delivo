@@ -167,21 +167,20 @@ describe('driver push adapter', () => {
     await expect(push.disablePushRegistration()).resolves.toBeUndefined()
   })
 
-  it('routes driver offers and cancellations to matching views', async () => {
-    const offerListener = vi.fn()
-    const cancellationListener = vi.fn()
-    window.addEventListener('delivery:driver-offer', offerListener)
-    window.addEventListener('delivery:order-cancelled', cancellationListener)
+  it('routes valid Driver events through one generic browser event and rejects malformed data', async () => {
+    const listener = vi.fn()
+    window.addEventListener('delivery:push', listener)
     const push = await load()
     await push.refreshPushRegistration()
-
-    mocks.message?.({ data: { kind: 'DRIVER_OFFER', orderId: 'order-1' } })
-    expect(offerListener).toHaveBeenCalledTimes(1)
-    expect(cancellationListener).not.toHaveBeenCalled()
-    mocks.message?.({ data: { kind: 'ORDER_CANCELLED', orderId: 'order-1' } })
-    expect(cancellationListener).toHaveBeenCalledTimes(1)
-
-    window.removeEventListener('delivery:driver-offer', offerListener)
-    window.removeEventListener('delivery:order-cancelled', cancellationListener)
+    const orderId = '123e4567-e89b-42d3-a456-426614174000'
+    mocks.message?.({ data: {
+      version: '1', kind: 'DRIVER_OFFER', mode: 'VISIBLE', urgency: 'high', topic: 'driver-offers',
+      referenceKind: 'ORDER', referenceId: orderId, orderId, reasonCode: 'GENERAL',
+      requiresReturn: 'false', path: '/', tag: `driver-offer:ORDER:${orderId}`,
+    } })
+    expect(listener).toHaveBeenCalledTimes(1)
+    mocks.message?.({ data: { kind: 'ORDER_CANCELLED', orderId } })
+    expect(listener).toHaveBeenCalledTimes(1)
+    window.removeEventListener('delivery:push', listener)
   })
 })

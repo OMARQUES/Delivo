@@ -1,9 +1,11 @@
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { DriverRequestTarget, OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
-import { deliveryBatches, driverShifts, orderEvents, orders, storeDrivers, stores, users } from '../db/schema'
+import { deliveryBatches, driverShifts, orders, storeDrivers, stores, users } from '../db/schema'
 import { ensureDriverProfile } from './dispatch.service'
 import { getActiveShift } from './shift.service'
+import { addEvent } from './order-events'
+import { enqueueDriverOfferInvalidation, enqueueDriverOfferPush, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class BatchError extends Error {
   constructor(
@@ -93,6 +95,10 @@ export async function broadcastBatch(
       requestedDriverId: null,
       driverRequestRefusedAt: null,
     }).where(eq(orders.batchId, batchId))
+    await enqueueDriverOfferPush(tx, {
+      storeId, target: opts.target, driverUserId: opts.requestedDriverId, batchId,
+      occurrenceId: `${batchId}:offer:${now.toISOString()}:${opts.target}`,
+    })
     return updated
   })
 }
@@ -118,6 +124,10 @@ export async function cancelBatch(db: Db, storeId: string, batchId: string) {
       .where(and(eq(deliveryBatches.id, batchId), inArray(deliveryBatches.status, ['OPEN', 'PENDING'])))
       .returning()
     if (!updated) throw new BatchError('Pacote mudou — recarregue', 409)
+    await enqueueDriverOfferInvalidation(tx, {
+      occurrenceId: `${batchId}:cancelled:${updated.updatedAt.toISOString()}`,
+      referenceKind: 'BATCH', referenceId: batchId, reasonCode: 'BATCH_CANCELLED',
+    })
     return updated
   })
 }
@@ -262,13 +272,17 @@ export async function acceptBatch(db: Db, driverUserId: string, batchId: string)
       .where(eq(orders.batchId, batchId))
       .returning({ id: orders.id, status: orders.status })
     if (assigned.length === 0) throw new BatchError('Pacote sem pedidos ativos', 409)
-    await tx.insert(orderEvents).values(assigned.map((order) => ({
-      orderId: order.id,
-      status: order.status,
-      actorRole: 'DRIVER',
-      actorId: driverUserId,
-      note: 'entregador aceitou o pacote',
-    })))
+    for (const order of assigned) {
+      const occurrenceId = await addEvent(tx, order.id, order.status, 'DRIVER', driverUserId, 'entregador aceitou o pacote')
+      await enqueueOrderPushEvent(tx, {
+        kind: 'DRIVER_ASSIGNED', occurrenceId, orderId: order.id,
+        audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
+      })
+    }
+    await enqueueDriverOfferInvalidation(tx, {
+      occurrenceId: `${batchId}:accepted:${now.toISOString()}`,
+      referenceKind: 'BATCH', referenceId: batchId, reasonCode: 'ACCEPTED',
+    })
     return claimed
   })
 }
@@ -293,30 +307,38 @@ export async function releaseBatch(db: Db, driverUserId: string, batchId: string
       .where(and(eq(deliveryBatches.id, batchId), eq(deliveryBatches.status, 'ACCEPTED')))
       .returning()
     if (!updated) throw new BatchError('Pacote mudou — recarregue', 409)
-    if (released.length > 0) {
-      await tx.insert(orderEvents).values(released.map((order) => ({
-        orderId: order.id,
-        status: order.status,
-        actorRole: 'DRIVER',
-        actorId: driverUserId,
-        note: 'entregador liberou o pacote',
-      })))
+    for (const order of released) {
+      const occurrenceId = await addEvent(tx, order.id, order.status, 'DRIVER', driverUserId, 'entregador liberou o pacote')
+      await enqueueOrderPushEvent(tx, {
+        kind: 'DRIVER_RELEASED_ASSIGNMENT', occurrenceId, orderId: order.id,
+        audiences: ['STORE'], actorUserId: driverUserId,
+      })
     }
+    await enqueueDriverOfferPush(tx, {
+      storeId: updated.storeId, target: updated.target, driverUserId: updated.requestedDriverId ?? undefined,
+      batchId, occurrenceId: `${batchId}:offer:${updated.updatedAt.toISOString()}:${updated.target}`,
+    })
     return updated
   })
 }
 
 export async function refuseBatch(db: Db, driverUserId: string, batchId: string) {
-  const [refused] = await db.update(deliveryBatches).set({ refusedAt: new Date(), updatedAt: new Date() }).where(and(
-    eq(deliveryBatches.id, batchId),
-    eq(deliveryBatches.status, 'PENDING'),
-    eq(deliveryBatches.target, 'SPECIFIC'),
-    eq(deliveryBatches.requestedDriverId, driverUserId),
-    isNull(deliveryBatches.driverId),
-    isNull(deliveryBatches.refusedAt),
-  )).returning()
-  if (!refused) throw new BatchError('Pacote não está direcionado a você', 409)
-  return refused
+  return db.transaction(async (tx) => {
+    const [refused] = await tx.update(deliveryBatches).set({ refusedAt: new Date(), updatedAt: new Date() }).where(and(
+      eq(deliveryBatches.id, batchId),
+      eq(deliveryBatches.status, 'PENDING'),
+      eq(deliveryBatches.target, 'SPECIFIC'),
+      eq(deliveryBatches.requestedDriverId, driverUserId),
+      isNull(deliveryBatches.driverId),
+      isNull(deliveryBatches.refusedAt),
+    )).returning()
+    if (!refused) throw new BatchError('Pacote não está direcionado a você', 409)
+    await enqueueDriverOfferInvalidation(tx, {
+      occurrenceId: `${batchId}:refused:${refused.updatedAt.toISOString()}`,
+      referenceKind: 'BATCH', referenceId: batchId, reasonCode: 'REFUSED',
+    })
+    return refused
+  })
 }
 
 export async function collectBatch(db: Db, driverUserId: string, batchId: string) {
@@ -344,13 +366,17 @@ export async function collectBatch(db: Db, driverUserId: string, batchId: string
       .where(and(eq(orders.batchId, batchId), eq(orders.status, 'READY')))
       .returning({ id: orders.id })
     if (collected.length !== batchOrders.length) throw new BatchError('Pedidos mudaram — recarregue', 409)
-    await tx.insert(orderEvents).values(collected.map((order) => ({
-      orderId: order.id,
-      status: 'OUT_FOR_DELIVERY' as const,
-      actorRole: 'DRIVER',
-      actorId: driverUserId,
-      note: 'coletado (pacote)',
-    })))
+    for (const order of collected) {
+      const occurrenceId = await addEvent(tx, order.id, 'OUT_FOR_DELIVERY', 'DRIVER', driverUserId, 'coletado (pacote)')
+      await enqueueOrderPushEvent(tx, {
+        kind: 'ORDER_OUT_FOR_DELIVERY', occurrenceId, orderId: order.id,
+        audiences: ['CUSTOMER'], actorUserId: driverUserId,
+      })
+      await enqueueOrderPushEvent(tx, {
+        kind: 'ORDER_COLLECTED', occurrenceId, orderId: order.id,
+        audiences: ['STORE'], actorUserId: driverUserId,
+      })
+    }
     const [updated] = await tx.update(deliveryBatches)
       .set({ status: 'COLLECTED', updatedAt: new Date() })
       .where(and(eq(deliveryBatches.id, batchId), eq(deliveryBatches.status, 'ACCEPTED')))

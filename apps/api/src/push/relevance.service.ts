@@ -141,12 +141,12 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
     if (row.referenceKind === 'ORDER') {
       const order = await orderRow(tx, row.referenceId)
       return !!order && !!order.driverRequestedAt && !order.driverId && !order.batchId && !order.refusedAt
-        && ['ACCEPTED', 'PREPARING', 'READY'].includes(order.status)
+        && ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER'].includes(order.status)
         && await driverMatchesTarget(tx, row.recipientUserId, order.storeId, order.target, order.requestedDriverId)
     }
     if (row.referenceKind === 'BATCH') {
       const [batch] = await tx.select().from(deliveryBatches).where(eq(deliveryBatches.id, row.referenceId)).limit(1)
-      return !!batch && batch.status === 'OPEN' && !batch.driverId && !batch.refusedAt
+      return !!batch && batch.status === 'PENDING' && !batch.driverId && !batch.refusedAt
         && await driverMatchesTarget(tx, row.recipientUserId, batch.storeId, batch.target, batch.requestedDriverId)
     }
     return false
@@ -162,10 +162,16 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
       : !!link.pendingProposedAt)
   }
   if (kind === 'SHIFT_START_AUTH_REQUESTED') {
-    const [auth] = await tx.select({ status: shiftStartAuthorizations.status, driverId: storeDrivers.driverUserId })
+    const [auth] = await tx.select({
+      status: shiftStartAuthorizations.status,
+      driverId: storeDrivers.driverUserId,
+      authorizedUntil: shiftStartAuthorizations.authorizedUntil,
+      scheduledEndAt: shiftStartAuthorizations.scheduledEndAt,
+    })
       .from(shiftStartAuthorizations).innerJoin(storeDrivers, eq(storeDrivers.id, shiftStartAuthorizations.storeDriverId))
       .where(eq(shiftStartAuthorizations.id, row.referenceId)).limit(1)
     return auth?.status === 'PENDING' && auth.driverId === row.recipientUserId
+      && auth.authorizedUntil > now && auth.scheduledEndAt > now
   }
   if (kind === 'ACTIVE_SHIFT_TERMS_PROPOSED') {
     const [proposal] = await tx.select({ status: shiftTermProposals.status, driverId: driverShifts.driverUserId })
@@ -179,9 +185,14 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
     return shift?.ownerId === row.recipientUserId && shift.status === 'PENDING_DAILY' && shift.dailyDecision === 'PENDING'
   }
   if (kind === 'SHIFT_REACTIVATION_AVAILABLE') {
-    const [shift] = await tx.select({ status: driverShifts.status, driverId: driverShifts.driverUserId })
+    const [shift] = await tx.select({
+      status: driverShifts.status,
+      driverId: driverShifts.driverUserId,
+      reopenUntil: driverShifts.reopenUntil,
+    })
       .from(driverShifts).where(eq(driverShifts.id, row.referenceId)).limit(1)
     return shift?.driverId === row.recipientUserId && shift.status === 'REOPEN_ALLOWED'
+      && !!shift.reopenUntil && shift.reopenUntil > now
   }
   return referenceRelationship(tx, row)
 }
@@ -192,6 +203,23 @@ export async function isPushStillRelevant(
   now = new Date(),
 ): Promise<boolean> {
   if (!knownKind(row.kind) || !row.referenceId || !row.referenceKind) return false
+  if (row.kind === 'DRIVER_OFFER_INVALIDATED') {
+    if (row.referenceKind === 'ORDER') {
+      const [order] = await tx.select({ id: orders.id }).from(orders)
+        .where(eq(orders.id, row.referenceId)).limit(1)
+      return Boolean(order)
+    }
+    if (row.referenceKind === 'BATCH') {
+      const [batch] = await tx.select({ id: deliveryBatches.id }).from(deliveryBatches)
+        .where(eq(deliveryBatches.id, row.referenceId)).limit(1)
+      return Boolean(batch)
+    }
+    return false
+  }
+  if (row.kind === 'ASSIGNMENT_RELEASED' && row.referenceKind === 'ORDER') {
+    const [order] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, row.referenceId)).limit(1)
+    return Boolean(order)
+  }
   return PUSH_EVENT_CATALOG[row.kind].relevance === 'CURRENT'
     ? currentStateRelevant(tx, row, row.kind, now)
     : referenceRelationship(tx, row)

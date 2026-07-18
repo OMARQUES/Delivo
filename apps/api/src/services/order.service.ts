@@ -27,6 +27,8 @@ import { createOnlinePayment, createPaymentAttempt, CheckoutError } from '../pay
 import { ONLINE_PAYMENT_EXPIRATION_MS } from '../payments/constants'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
+import { addEvent } from './order-events'
+import { enqueueStoreOrderAvailable } from '../push/enqueue.service'
 
 export class OrderError extends Error {
   constructor(
@@ -263,12 +265,12 @@ export async function createOrder(
         }
       }
 
-      await tx.insert(orderEvents).values({
-        orderId: order.id,
-        status: initialStatus,
-        actorRole: 'CUSTOMER',
-        actorId: customerId,
-      })
+      const occurrenceId = await addEvent(tx, order.id, initialStatus, 'CUSTOMER', customerId)
+      if (!isOnline && order.storeAcceptanceDeadlineAt) {
+        await enqueueStoreOrderAvailable(tx, {
+          orderId: order.id, occurrenceId, visibleAt: now, deadlineAt: order.storeAcceptanceDeadlineAt,
+        })
+      }
       if (isOnline) {
         const paymentNow = new Date()
         paymentAttempt = await createPaymentAttempt(tx, {

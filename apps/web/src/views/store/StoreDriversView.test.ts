@@ -33,6 +33,21 @@ afterEach(() => {
 })
 
 describe('StoreDriversView', () => {
+  it('refreshes only for the store-drivers generic topic', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(response([]))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('VITE_DISABLE_POLLING', 'true')
+    wrapper = mount(StoreDriversView)
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'store-drivers' } }))
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'store-orders' } }))
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
   it('invites by email while preserving the driver contact phone display', async () => {
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(response([link]))

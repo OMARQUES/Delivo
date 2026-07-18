@@ -582,20 +582,31 @@ machines, configured local Firebase values for manual smoke.
       invalidating event for each audience with background tabs, plus Firebase
       unavailable convergence through API state/production polling.
 
-**Implementation evidence to date (2026-07-18):** Tasks 1–2 of the approved plan
+**Implementation evidence to date (2026-07-18):** Tasks 1–4 of the approved plan
 are implemented on the isolated branch. The closed shared catalog, logical
 Customer client, generic transactional enqueue/relevance/dispatch foundation,
-Customer Web lifecycle, safe service-worker rendering, and authoritative
-Customer payment/order/amendment/cancellation/refund/delivery producers have
-focused RED/GREEN coverage. Task 2 focused evidence: API `7 files / 125 tests`
-and Web `6 files / 40 tests` passed; API and Web typechecks passed. No provider
-state, deployment, database reset, ignored environment file, or secret changed.
+Customer Web lifecycle, safe service-worker rendering, and Customer/Store/Driver
+order, dispatch, return, staffing, and shift producers are present. Focused
+post-review evidence: API Push/producer/relevance suites `3 files / 21 tests`,
+Web `23 files / 102 tests`, Driver `12 files / 42 tests`, repository typecheck,
+lint, production build, and `git diff --check` passed. A serial API gate before
+the final relevance fixes passed `91 files / 938 tests`; the changed relevance
+paths then passed their focused suite. A separate disposable database migrated
+from zero through 34 migrations and exposed exactly
+`CUSTOMER_WEB,STORE_WEB,DRIVER_WEB`; it was destroyed afterward. Review found
+and fixed stale batch-offer and general-offer-invalidation relevance gaps. No
+provider state, deployment, user database reset, ignored environment file, or
+secret changed.
 
-**Verification still required:** Store and Driver producer tasks, final service
-worker matrices, generated migration-from-zero verification, full repository
-typecheck/lint/test/build gate, and sanitized Customer/Store/Driver manual browser
-smoke. The task remains `IN_PROGRESS`; automated completion does not authorize
-provider mutation, deployment, database reset, or native application work.
+**Verification still required:** rerun the complete serial API and final root
+gate after the last relevance changes; configured staging builds/dry-runs;
+sanitized Customer/Store/Driver manual browser smoke. The approved catalog also
+contains `ORDER_AMENDMENT_EXPIRED`, but the current product has no amendment TTL,
+persisted expiry, or cron transition. A product decision for that TTL is required
+before adding the domain transition and its Customer/Store producer; cancellation
+must not be mislabeled as amendment expiry. The task remains `IN_PROGRESS`;
+automated completion does not authorize provider mutation, deployment, database
+reset, or native application work.
 
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening
 

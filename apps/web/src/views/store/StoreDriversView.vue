@@ -25,6 +25,8 @@ const shifts = ref<Shift[]>([])
 const error = ref('')
 const saving = ref(false)
 let refreshTimer: ReturnType<typeof setInterval> | undefined
+let loadInFlight: Promise<void> | null = null
+let trailingLoad = false
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 
 // convite (novo entregador) — agenda multi-dia: dias marcados usam o mesmo horário
@@ -51,12 +53,28 @@ function daysLabel(schedule: ScheduleItem[]) {
   return `${schedule.map((s) => 'date' in s ? s.date.split('-').reverse().slice(0, 2).join('/') : DOW[s.dow]).join(', ')} · ${first.start}–${first.end}`
 }
 
-async function load() {
+function load(): Promise<void> {
+  if (loadInFlight) {
+    trailingLoad = true
+    return loadInFlight
+  }
+  loadInFlight = (async () => {
   try {
     ;[links.value, shifts.value] = await Promise.all([
       api<Link[]>('/store/me/drivers'), api<Shift[]>('/store/me/shifts'),
     ])
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
+  finally {
+    loadInFlight = null
+    if (trailingLoad) { trailingLoad = false; void load() }
+  }
+  })()
+  return loadInFlight
+}
+
+function onStorePush(event: Event) {
+  const detail = (event as CustomEvent<{ topic?: string }>).detail
+  if (detail?.topic === 'store-drivers') void load()
 }
 
 async function invite() {
@@ -162,9 +180,13 @@ async function allowReactivation(id: string) {
 }
 onMounted(() => {
   void load()
+  window.addEventListener('delivery:push', onStorePush)
   if (pollingEnabled) refreshTimer = setInterval(() => { void load() }, 15_000)
 })
-onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
+onBeforeUnmount(() => {
+  if (refreshTimer) clearInterval(refreshTimer)
+  window.removeEventListener('delivery:push', onStorePush)
+})
 </script>
 
 <template>

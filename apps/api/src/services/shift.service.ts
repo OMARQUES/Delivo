@@ -6,6 +6,7 @@ import { driverShifts, orders, shiftStartAuthorizations, shiftTermProposals, sto
 import { recordShiftDaily } from './finance.service'
 import { isLinkExpired } from './store-driver.service'
 import { pendingTermsForShift } from './shift-proposal.service'
+import { enqueueDriverPushEvent, enqueueStorePushEvent } from '../push/enqueue.service'
 
 export class ShiftError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 409) {
@@ -126,6 +127,12 @@ async function closeShift(db: Db, shiftId: string, owner: { driverUserId?: strin
       eq(shiftTermProposals.shiftId, shiftId), eq(shiftTermProposals.status, 'PENDING'),
     ))
     await recordShiftDaily(tx, closed)
+    if (closedBy === 'STORE') {
+      await enqueueDriverPushEvent(tx, {
+        kind: 'SHIFT_RELEASED_BY_STORE', occurrenceId: `${closed.id}:released:${endedAt.toISOString()}`,
+        driverUserId: closed.driverUserId, referenceKind: 'SHIFT', referenceId: closed.id,
+      })
+    }
     return closed
   })
 }
@@ -156,6 +163,10 @@ export async function endShift(db: Db, driverUserId: string, shiftId: string) {
     await tx.update(shiftTermProposals).set({ status: 'CANCELLED', decidedAt: endedAt }).where(and(
       eq(shiftTermProposals.shiftId, shiftId), eq(shiftTermProposals.status, 'PENDING'),
     ))
+    await enqueueStorePushEvent(tx, {
+      kind: 'SHIFT_ENDED_AWAITING_DECISION', occurrenceId: `${pending.id}:pending-daily:${endedAt.toISOString()}`,
+      storeId: pending.storeId, referenceKind: 'SHIFT', referenceId: pending.id,
+    })
     return pending
   })
 }
@@ -181,6 +192,11 @@ export async function decideShiftDaily(db: Db, storeId: string, actorId: string,
     }).where(and(eq(driverShifts.id, shiftId), inArray(driverShifts.status, ['PENDING_DAILY', 'REOPEN_ALLOWED']))).returning()
     if (!closed) throw new ShiftError('Turno mudou — recarregue', 409)
     if (approve) await recordShiftDaily(tx, closed)
+    await enqueueDriverPushEvent(tx, {
+      kind: approve ? 'SHIFT_DAILY_APPROVED' : 'SHIFT_DAILY_REJECTED',
+      occurrenceId: `${closed.id}:daily:${decidedAt.toISOString()}:${approve ? 'approved' : 'rejected'}`,
+      driverUserId: closed.driverUserId, referenceKind: 'SHIFT', referenceId: closed.id,
+    })
     return closed
   })
 }
@@ -200,6 +216,10 @@ export async function offerShiftReactivation(db: Db, storeId: string, shiftId: s
     const reopenUntil = new Date(Math.min(now.getTime() + 30 * 60_000, shift.scheduledEndAt.getTime()))
     const [offered] = await tx.update(driverShifts).set({ status: 'REOPEN_ALLOWED', reopenUntil })
       .where(and(eq(driverShifts.id, shiftId), eq(driverShifts.status, 'PENDING_DAILY'))).returning()
+    await enqueueDriverPushEvent(tx, {
+      kind: 'SHIFT_REACTIVATION_AVAILABLE', occurrenceId: `${offered!.id}:reactivation:${offered!.reopenCount + 1}`,
+      driverUserId: offered!.driverUserId, referenceKind: 'SHIFT', referenceId: offered!.id,
+    })
     return offered!
   })
 }
@@ -224,6 +244,10 @@ export async function reactivateShift(db: Db, driverUserId: string, shiftId: str
         autoApproveAt: null, reopenUntil: null, reopenCount: shift.reopenCount + 1,
       }).where(and(eq(driverShifts.id, shiftId), eq(driverShifts.status, 'REOPEN_ALLOWED'))).returning()
       if (!active) throw new ShiftError('Turno mudou — recarregue', 409)
+      await enqueueStorePushEvent(tx, {
+        kind: 'SHIFT_REACTIVATED', occurrenceId: `${active.id}:reactivated:${active.reopenCount}`,
+        storeId: active.storeId, referenceKind: 'SHIFT', referenceId: active.id,
+      })
       return active
     })
     if (!result) throw new ShiftError('O prazo de 30 minutos para reativar terminou', 409)
@@ -255,6 +279,10 @@ export async function autoApproveStaleShiftDailies(db: Db, now = new Date()) {
       )).returning()
       if (!shift) return
       await recordShiftDaily(tx, shift)
+      await enqueueDriverPushEvent(tx, {
+        kind: 'SHIFT_DAILY_APPROVED', occurrenceId: `${shift.id}:daily:${now.toISOString()}:approved`,
+        driverUserId: shift.driverUserId, referenceKind: 'SHIFT', referenceId: shift.id,
+      })
       approved += 1
     })
   }
