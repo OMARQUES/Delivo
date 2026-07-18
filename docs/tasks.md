@@ -302,6 +302,9 @@ in staging
 **Detailed spec:**
 [`2026-07-17-cancellation-push-production-hardening-design.md`](superpowers/specs/2026-07-17-cancellation-push-production-hardening-design.md)
 
+**Implementation plan:**
+[`2026-07-17-cancellation-push-production-hardening-implementation.md`](superpowers/plans/2026-07-17-cancellation-push-production-hardening-implementation.md)
+
 **Objective:** correct the ten review findings in cancellation concurrency,
 database migration metadata, push identity, revocation, delivery, browser
 lifecycle, and FCM error handling without adding Queue or making push a source of
