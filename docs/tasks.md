@@ -354,15 +354,16 @@ periodic operational requests. Keep `PARTIAL` until that evidence is recorded.
 
 ### NOT-PUSH-COR-02 — Repair Store/Driver push registration boundary
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Implementation branch:** `fix/store-driver-push-registration`
-**Automated progress (2026-07-18):** Tasks 1–4 implemented. API mounted-route
-tests (4 files/17 tests), shared lifecycle/presentation/polling tests (3 files/17
-tests), Store controller/layout/profile/adapter tests (4 files/19 tests),
-Driver layout/adapter tests (2 files/14 tests), full Store suite (20 files/87
-tests), and full Driver suite (9 files/37 tests) pass. Web and Driver
-typechecks and `git diff --check` pass. Manual browser smoke and the remaining
-Tasks 5–6 are still required.
+**Automated progress (2026-07-18):** Tasks 1–4 implemented, including the
+permission-gesture race correction in `0652fba`. Full suites pass: shared 22
+files/161 tests, API 87 files/914 tests, Web 20 files/88 tests, and Driver 9
+files/38 tests. Workspace typecheck, lint, production build, and `git diff
+--check` pass. The focused mounted-route, lifecycle, presentation, Store, and
+Driver contracts also pass. No provider mutation, deploy, database reset, or
+external Firebase call was performed. Manual browser smoke and final review
+remain required.
 **Priority:** P0; blocks completion of `NOT-PUSH-UI-01`, `NOT-CAN-01`, and the
 configured local Firebase smoke
 **Detailed spec:**

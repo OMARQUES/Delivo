@@ -1478,7 +1478,7 @@ git commit -m "feat(push): activate alerts from availability"
 - Produces: reviewable branch with sanitized automated evidence and exact manual
   completion boundary.
 
-- [ ] **Step 1: Run focused regression gate**
+- [x] **Step 1: Run focused regression gate**
 
 ```bash
 pnpm --filter @delivery/api test -- push-devices.routes.test.ts addresses.routes.test.ts push.service.test.ts authorization-boundary.routes.test.ts
@@ -1489,7 +1489,7 @@ pnpm --filter @delivery/driver test -- src/lib/push.test.ts src/components/Drive
 
 Expected: all focused files pass.
 
-- [ ] **Step 2: Run repository gate**
+- [x] **Step 2: Run repository gate**
 
 ```bash
 pnpm typecheck
@@ -1502,7 +1502,7 @@ git diff --check
 Expected: every command exits 0. Do not run staging builds that require ignored
 local secrets/configuration; this task changes no Wrangler or staging binding.
 
-- [ ] **Step 3: Run privacy and lifecycle searches**
+- [x] **Step 3: Run privacy and lifecycle searches**
 
 ```bash
 rg -n "console\.(log|error)|fid|PushSubscription|endpoint|authorization" apps/web/src/lib/push.ts apps/driver/src/lib/push.ts packages/shared/src/push-lifecycle.ts apps/web/src/views/store/StoreLayout.vue apps/driver/src/components/DriverLayout.vue
@@ -1513,7 +1513,7 @@ Review every match. Allowed: typed/internal symbol names and explicitly handled
 cleanup. Forbidden: raw values in UI/logs, swallowed registration POST, or
 unhandled mount/click calls.
 
-- [ ] **Step 4: Request code review and correct only verified findings**
+- [x] **Step 4: Request code review and correct only verified findings**
 
 Use `superpowers:requesting-code-review`. Review against the governing spec and
 `NOT-PUSH-COR-02`, emphasizing:
@@ -1528,7 +1528,11 @@ Use `superpowers:requesting-code-review`. Review against the governing spec and
 
 Correct verified findings with focused RED/GREEN evidence, then rerun Steps 1–3.
 
-- [ ] **Step 5: Record sanitized automated evidence and keep manual gate open**
+Implementation was reviewed inline against the governing spec because the user
+explicitly prohibited subagents. The review found one verified gesture-timing
+race; commit `0652fba` corrected it and the focused/full gates were rerun.
+
+- [x] **Step 5: Record sanitized automated evidence and keep manual gate open**
 
 Update `NOT-PUSH-COR-02`:
 
@@ -1553,7 +1557,7 @@ Insert the actual UTC date and suite counts from command output, not estimates.
 Do not include FIDs, endpoints, tokens, emails, HAR contents, or provider
 responses.
 
-- [ ] **Step 6: Commit verification documentation**
+- [x] **Step 6: Commit verification documentation**
 
 ```bash
 git add docs/tasks.md docs/superpowers/plans/2026-07-18-store-driver-push-registration-implementation.md
@@ -1565,7 +1569,7 @@ Expected status: only known user-owned env/HAR changes outside the isolated
 worktree context, or clean implementation worktree. No secret/config file is
 staged.
 
-- [ ] **Step 7: Stop before merge and provide the manual script**
+- [x] **Step 7: Stop before merge and provide the manual script**
 
 Use `superpowers:verification-before-completion`, report exact automated results,
 and give the user this manual sequence:
