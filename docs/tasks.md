@@ -363,7 +363,10 @@ and expose equivalent outcomes, while keeping their distinct Firebase app IDs,
 client types, foreground events, and service-worker routes. When the explicit
 local `VITE_DISABLE_POLLING=true` smoke switch is active, a push failure must not
 silently re-enable polling; production must keep polling enabled as convergence
-when push is delayed or unavailable.
+when push is delayed or unavailable. The approved implementation approach is a
+single dependency-injected lifecycle core in `packages/shared`; Store and Driver
+retain thin adapters for Firebase SDK loading, API transport, identity/client
+configuration, foreground events, and optional Driver sound.
 
 **Objective:** make Store and Driver Web Push activation truthful, consistent,
 race-safe, and diagnosable from browser permission through durable backend
