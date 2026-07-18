@@ -1,5 +1,7 @@
 import {
   createPushLifecycle,
+  parsePushEventData,
+  PUSH_EVENT_CATALOG,
   type PushLifecycle,
   type PushLifecycleDependencies,
   type PushLifecycleResult,
@@ -8,8 +10,7 @@ import {
 import { api } from './api'
 
 export type { PushLifecycleResult, PushReadiness }
-
-const INSTALLATION_KEY = 'delivery.push.installation.customer'
+export type WebPushAudience = 'CUSTOMER' | 'STORE'
 
 type Runtime = {
   messaging: import('firebase/messaging').Messaging
@@ -21,9 +22,29 @@ type Runtime = {
   onMessage: typeof import('firebase/messaging').onMessage
 }
 
+type WebPushController = {
+  prepare: () => Promise<PushReadiness>
+  enable: () => Promise<PushLifecycleResult>
+  refresh: () => Promise<PushLifecycleResult>
+  disable: () => Promise<void>
+  stopForeground: () => void
+}
+
+const AUDIENCE = {
+  CUSTOMER: {
+    client: 'CUSTOMER_WEB' as const,
+    installationKey: 'delivery.push.installation.web.customer',
+  },
+  STORE: {
+    client: 'STORE_WEB' as const,
+    installationKey: 'delivery.push.installation.web.store',
+  },
+}
+
 let runtimePromise: Promise<Runtime> | null = null
-let lifecycleInstance: PushLifecycle | null = null
-let lifecyclePromise: Promise<PushLifecycle> | null = null
+const lifecycleInstances = new Map<WebPushAudience, PushLifecycle>()
+const lifecyclePromises = new Map<WebPushAudience, Promise<PushLifecycle>>()
+let activeAudience: WebPushAudience | null = null
 
 const values = () => ({
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() ?? '',
@@ -44,11 +65,12 @@ function supported(): boolean {
     && 'serviceWorker' in navigator
 }
 
-function installationId(create = true): string | null {
-  const current = localStorage.getItem(INSTALLATION_KEY)
+function installationId(audience: WebPushAudience, create = true): string | null {
+  const key = AUDIENCE[audience].installationKey
+  const current = localStorage.getItem(key)
   if (current || !create) return current
   const created = crypto.randomUUID()
-  localStorage.setItem(INSTALLATION_KEY, created)
+  localStorage.setItem(key, created)
   return created
 }
 
@@ -87,12 +109,13 @@ async function runtime(): Promise<Runtime> {
   return runtimePromise
 }
 
-async function createDependencies(): Promise<PushLifecycleDependencies<
+async function createDependencies(audience: WebPushAudience): Promise<PushLifecycleDependencies<
   ServiceWorkerRegistration,
   import('firebase/messaging').MessagePayload
 >> {
   const config = values()
   const current = await runtime()
+  const registration = AUDIENCE[audience]
   return {
     configured: pushConfigured,
     browserSupported: supported,
@@ -100,8 +123,8 @@ async function createDependencies(): Promise<PushLifecycleDependencies<
     permission: () => Notification.permission,
     requestPermission: () => Notification.requestPermission(),
     registerWorker: () => navigator.serviceWorker.register(workerUrl(config)),
-    getSubscription: async (registration) => {
-      const subscription = await registration.pushManager.getSubscription()
+    getSubscription: async (workerRegistration) => {
+      const subscription = await workerRegistration.pushManager.getSubscription()
       if (!subscription) return null
       const key = subscription.options.applicationServerKey
       return {
@@ -110,74 +133,108 @@ async function createDependencies(): Promise<PushLifecycleDependencies<
       }
     },
     vapidKey: () => decodeVapidKey(config.vapidKey),
-    firebaseRegister: (registration) => current.register(current.messaging, {
+    firebaseRegister: (workerRegistration) => current.register(current.messaging, {
       vapidKey: config.vapidKey,
-      serviceWorkerRegistration: registration,
+      serviceWorkerRegistration: workerRegistration,
     }),
     firebaseUnregister: () => current.unregister(current.messaging),
     onRegistered: (callback) => current.onRegistered(current.messaging, callback),
     onUnregistered: (callback) => current.onUnregistered(current.messaging, callback),
     onForeground: (callback) => current.onMessage(current.messaging, callback),
     registerBackend: async (fid) => {
-      const id = installationId()
+      const id = installationId(audience)
       if (!id) throw new Error('installation unavailable')
       await api('/me/push-devices', {
         method: 'POST',
-        body: JSON.stringify({ installationId: id, client: 'STORE_WEB', fid }),
+        body: JSON.stringify({ installationId: id, client: registration.client, fid }),
       })
     },
     unregisterBackend: async () => {
-      const id = installationId(false)
+      const id = installationId(audience, false)
       if (id) await api(`/me/push-devices/${encodeURIComponent(id)}`, { method: 'DELETE' })
     },
     handleForeground: (message) => {
-      if (message.data?.kind === 'ORDER_CANCELLED') {
-        window.dispatchEvent(new CustomEvent('delivery:order-cancelled', { detail: message.data }))
-      }
+      const parsed = parsePushEventData(message.data)
+      if (!parsed || !PUSH_EVENT_CATALOG[parsed.kind].policies[registration.client]) return
+      window.dispatchEvent(new CustomEvent('delivery:push', { detail: parsed }))
     },
   }
 }
 
-async function preparedLifecycle(): Promise<PushLifecycle> {
-  if (lifecycleInstance) return lifecycleInstance
-  if (!lifecyclePromise) {
-    lifecyclePromise = createDependencies().then((dependencies) => {
-      lifecycleInstance = createPushLifecycle(dependencies)
-      return lifecycleInstance
+async function lifecycle(audience: WebPushAudience): Promise<PushLifecycle> {
+  const existing = lifecycleInstances.get(audience)
+  if (existing) return existing
+  let pending = lifecyclePromises.get(audience)
+  if (!pending) {
+    pending = createDependencies(audience).then((dependencies) => {
+      const created = createPushLifecycle(dependencies)
+      lifecycleInstances.set(audience, created)
+      return created
     })
+    lifecyclePromises.set(audience, pending)
   }
-  return lifecyclePromise
+  return pending
 }
 
-export async function preparePush(): Promise<PushReadiness> {
-  if (!pushConfigured()) return 'off'
-  return (await preparedLifecycle()).prepare()
+function activateAudience(audience: WebPushAudience): void {
+  if (activeAudience && activeAudience !== audience) lifecycleInstances.get(activeAudience)?.stopForeground()
+  activeAudience = audience
 }
 
-export function enablePush(): Promise<PushLifecycleResult> {
-  if (!pushConfigured()) return Promise.resolve('off')
-  if (!supported()) return Promise.resolve('unsupported')
-  const permission = Notification.permission
-  let permissionPromise: Promise<NotificationPermission>
-  try {
-    permissionPromise = permission === 'default'
-      ? Notification.requestPermission()
-      : Promise.resolve(permission)
-  } catch {
-    return Promise.resolve('registration-failed')
+const controllers = new Map<WebPushAudience, WebPushController>()
+
+export function webPushFor(audience: WebPushAudience): WebPushController {
+  const existing = controllers.get(audience)
+  if (existing) return existing
+  const controller: WebPushController = {
+    prepare: async () => {
+      if (!pushConfigured()) return 'off'
+      activateAudience(audience)
+      return (await lifecycle(audience)).prepare()
+    },
+    enable: () => {
+      if (!pushConfigured()) return Promise.resolve('off')
+      if (!supported()) return Promise.resolve('unsupported')
+      activateAudience(audience)
+      const permission = Notification.permission
+      let permissionPromise: Promise<NotificationPermission>
+      try {
+        permissionPromise = permission === 'default'
+          ? Notification.requestPermission()
+          : Promise.resolve(permission)
+      } catch {
+        return Promise.resolve('registration-failed')
+      }
+      return lifecycle(audience).then((instance) => instance.activateFromGesture(permissionPromise))
+    },
+    refresh: async () => {
+      if (!pushConfigured()) return 'off'
+      activateAudience(audience)
+      return (await lifecycle(audience)).refreshGranted()
+    },
+    disable: async () => {
+      const instance = await lifecycle(audience)
+      await instance.disable()
+      if (activeAudience === audience) activeAudience = null
+    },
+    stopForeground: () => {
+      lifecycleInstances.get(audience)?.stopForeground()
+      if (activeAudience === audience) activeAudience = null
+    },
   }
-  return preparedLifecycle().then((lifecycle) => lifecycle.activateFromGesture(permissionPromise))
+  controllers.set(audience, controller)
+  return controller
 }
 
-export async function refreshPushRegistration(): Promise<PushLifecycleResult> {
-  if (!pushConfigured()) return 'off'
-  return (await preparedLifecycle()).refreshGranted()
+export async function disableAllWebPushRegistrations(): Promise<void> {
+  await Promise.allSettled([
+    webPushFor('CUSTOMER').disable(),
+    webPushFor('STORE').disable(),
+  ])
 }
 
-export async function disablePushRegistration(): Promise<void> {
-  if (lifecycleInstance) await lifecycleInstance.disable()
-}
-
-export function stopPushForegroundListener(): void {
-  lifecycleInstance?.stopForeground()
-}
+export const preparePush = () => webPushFor('STORE').prepare()
+export const enablePush = () => webPushFor('STORE').enable()
+export const refreshPushRegistration = () => webPushFor('STORE').refresh()
+export const disablePushRegistration = () => webPushFor('STORE').disable()
+export const stopPushForegroundListener = () => webPushFor('STORE').stopForeground()

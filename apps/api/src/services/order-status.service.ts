@@ -9,6 +9,7 @@ import { getPendingAmendment } from './amendment.service'
 import { recordOrderLedger } from './finance.service'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
+import { enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export { addEvent } from './order-events'
 
@@ -234,7 +235,23 @@ export async function storeUpdateOrderStatus(
     const rows = await tx.update(orders).set({ status: to, updatedAt: now, ...acceptance })
       .where(and(eq(orders.id, orderId), eq(orders.status, order.status))).returning()
     if (rows.length === 0) throw new OrderError('Pedido mudou de status — recarregue', 409)
-    await addEvent(tx, orderId, to, 'STORE', actorId, reason)
+    const occurrenceId = await addEvent(tx, orderId, to, 'STORE', actorId, reason)
+    const customerKind = to === 'ACCEPTED'
+      ? 'ORDER_ACCEPTED' as const
+      : to === 'PREPARING'
+        ? 'ORDER_PREPARING' as const
+        : to === 'READY' && order.fulfillment === 'PICKUP'
+          ? 'ORDER_READY_FOR_PICKUP' as const
+          : null
+    if (customerKind) {
+      await enqueueOrderPushEvent(tx, {
+        kind: customerKind,
+        occurrenceId,
+        orderId,
+        audiences: ['CUSTOMER'],
+        actorUserId: actorId,
+      })
+    }
     if (to === 'DELIVERED') await recordOrderLedger(tx, orderId)
     let final = rows[0]!
   if (to === 'READY' && final.driverRequestedAt && !final.driverId && !final.batchId) {
@@ -303,8 +320,11 @@ export async function storeResolveCancelRequestCommand(
     .set({ cancelRequestedAt: null, cancelRequestNote: null })
     .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId)))
     .returning()
-  await addEvent(tx, orderId, order.status, 'STORE', actorId, 'solicitação de cancelamento negada')
-  return { order: rows[0]!, operationId: null, pushOutboxIds: [] as string[] }
+  const occurrenceId = await addEvent(tx, orderId, order.status, 'STORE', actorId, 'solicitação de cancelamento negada')
+  const pushOutboxIds = await enqueueOrderPushEvent(tx, {
+    kind: 'CANCEL_REQUEST_DENIED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: actorId,
+  })
+  return { order: rows[0]!, operationId: null, pushOutboxIds }
   })
 }
 

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { api, setTokenProvider } from '../lib/api'
-import { disablePushRegistration } from '../lib/push'
+import { disableAllWebPushRegistrations } from '../lib/push'
 
 export type SessionUser = {
   id: string
@@ -174,6 +174,13 @@ export const useAuthStore = defineStore('auth', {
       this.refreshToken = r.refreshToken
       this.persist()
     },
+    async replaceSession(r: AuthResponse) {
+      if (this.user && (this.user.id !== r.user.id || this.user.role !== r.user.role)) {
+        await disableAllWebPushRegistrations().catch(() => undefined)
+        this.clear()
+      }
+      this.setSession(r)
+    },
     clear() {
       this.user = null
       this.accessToken = null
@@ -187,7 +194,7 @@ export const useAuthStore = defineStore('auth', {
     },
     async login(email: string, password: string, turnstileToken?: string) {
       const r = await api<AuthResponse>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, turnstileToken }) })
-      this.setSession(r)
+      await this.replaceSession(r)
     },
     async registerCustomer(input: { name: string; phone?: string; email: string; password: string; acceptedTerms: boolean; turnstileToken: string }) {
       const flow = await api<VerificationFlow>('/auth/register', {
@@ -206,7 +213,7 @@ export const useAuthStore = defineStore('auth', {
         if (result.user.role !== 'CUSTOMER') {
           throw new Error('Resposta de autenticação inválida')
         }
-        this.setSession(result)
+        await this.replaceSession(result)
       } else if (result.kind === 'PASSWORD_SETUP_REQUIRED') {
         this.passwordSetupTicket = result.passwordSetupTicket
         this.passwordSetupExpiresAt = result.expiresAt
@@ -277,7 +284,7 @@ export const useAuthStore = defineStore('auth', {
     },
     async logout() {
       const rt = this.refreshToken
-      await disablePushRegistration().catch(() => undefined)
+      await disableAllWebPushRegistrations().catch(() => undefined)
       if (rt) await api('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken: rt }) }).catch(() => {})
       this.clear()
     },

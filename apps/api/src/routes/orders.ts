@@ -8,7 +8,7 @@ import type { AppContext } from '../env'
 import { users } from '../db/schema'
 import { CheckoutError } from '../payments/checkout.service'
 import { processPaymentOperationInBackground } from '../payments/operation-background.service'
-import { processPushOutboxInBackground } from '../push/background.service'
+import { scheduleDuePush } from '../push/schedule'
 import { createPaymentProvider as createOrdersPaymentProvider } from '../payments/mercadopago'
 import { PaymentProviderError as OrdersProviderError } from '../payments/provider'
 import { logPaymentProviderFailure } from '../payments/provider-diagnostics'
@@ -106,6 +106,7 @@ orderRoutes.openapi(
       accountId: c.env.MP_ACCOUNT_ID ?? '',
       liveMode: c.env.MP_LIVE_MODE === 'true',
     }).catch((error) => rethrow(error, paymentMethod ? { paymentMethod, requestId: c.get('requestId') } : undefined))
+    scheduleDuePush(c)
     return c.json(result, 201)
   },
 )
@@ -140,11 +141,11 @@ orderRoutes.openapi(
     request: { params: IdParam },
     responses: { 200: { description: 'Alteração aprovada', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) =>
-    c.json(
-      await approveAmendment(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow),
-      200,
-    ),
+  async (c) => {
+    const result = await approveAmendment(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow)
+    scheduleDuePush(c)
+    return c.json(result, 200)
+  },
 )
 
 orderRoutes.openapi(
@@ -154,11 +155,11 @@ orderRoutes.openapi(
     request: { params: IdParam },
     responses: { 200: { description: 'Alteração recusada', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) =>
-    c.json(
-      await rejectAmendment(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow),
-      200,
-    ),
+  async (c) => {
+    const result = await rejectAmendment(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow)
+    scheduleDuePush(c)
+    return c.json(result, 200)
+  },
 )
 
 orderRoutes.openapi(
@@ -185,15 +186,9 @@ orderRoutes.openapi(
         // Hono's request adapter has no ExecutionContext; cron remains durable fallback.
       }
     }
-    if (result.pushOutboxIds.length > 0) {
-      try {
-        c.executionCtx.waitUntil(processPushOutboxInBackground(c.env, result.pushOutboxIds, new Date()).catch(() => undefined))
-      } catch {
-        // Cron remains the durable fallback outside a Worker ExecutionContext.
-      }
-    }
     const order = await getCustomerOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id)
     if (!order) throw new HTTPException(404, { message: 'Pedido não encontrado' })
+    scheduleDuePush(c)
     return c.json(order, 200)
   },
 )
@@ -205,9 +200,9 @@ orderRoutes.openapi(
     request: { params: IdParam, body: { content: { 'application/json': { schema: CancelRequestSchema } } } },
     responses: { 200: { description: 'Solicitado', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) =>
-    c.json(
-      await customerRequestCancel(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json').note).catch(rethrow),
-      200,
-    ),
+  async (c) => {
+    const result = await customerRequestCancel(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json').note).catch(rethrow)
+    scheduleDuePush(c)
+    return c.json(result, 200)
+  },
 )

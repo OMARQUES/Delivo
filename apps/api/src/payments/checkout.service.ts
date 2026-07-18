@@ -69,7 +69,9 @@ export async function createOnlinePayment(db: Db, provider: PaymentProvider, inp
     const snapshot = await provider.createOrder(payment.method === 'PIX'
       ? { method: 'PIX', orderId: payment.orderId, amountCents: payment.expectedAmountCents, payerEmail: input.payerEmail, idempotencyKey: payment.createIdempotencyKey, expiresAt: payment.expiresAt ?? new Date(Date.now() + ONLINE_PAYMENT_EXPIRATION_MS) }
       : { method: 'CARD', orderId: payment.orderId, amountCents: payment.expectedAmountCents, payerEmail: input.payerEmail, idempotencyKey: payment.createIdempotencyKey, cardToken: input.card?.token ?? '', cardPaymentMethodId: input.card?.methodId ?? '', installments: 1 })
-    const persisted = await whileStillUncertain(db, payment.id, (tx) => applyProviderSnapshotInTransaction(tx, payment.id, snapshot, new Date()))
+    const persisted = await whileStillUncertain(db, payment.id, (tx) => applyProviderSnapshotInTransaction(tx, payment.id, snapshot, new Date(), {
+      notifyInitiatingCustomer: false,
+    }))
     if (!persisted.applied) {
       const [current] = await db.select().from(payments).where(eq(payments.id, payment.id)).limit(1)
       if (!current || current.reconciliationState === 'REVIEW_REQUIRED') throw new CheckoutError('PAYMENT_REVIEW_REQUIRED', 503)
@@ -249,7 +251,9 @@ export async function recoverUncertainCreate(
         const accountId = await provider.getAccountId()
         if (accountId !== current.expectedAccountId) throw new PaymentProviderError('CREDENTIAL_OR_CONFIG')
         const snapshot = await provider.createOrder({ method: 'PIX', orderId: current.orderId, amountCents: current.expectedAmountCents, payerEmail: resolvePayerEmail(identity.email, identity.userId), idempotencyKey: current.createIdempotencyKey, expiresAt: current.expiresAt ?? new Date(now.getTime() + ONLINE_PAYMENT_EXPIRATION_MS) })
-        const persisted = await applyProviderSnapshotInTransaction(tx, current.id, snapshot, now)
+        const persisted = await applyProviderSnapshotInTransaction(tx, current.id, snapshot, now, {
+          notifyInitiatingCustomer: false,
+        })
         return persisted.decision === 'REVIEW_REQUIRED' ? 'REVIEW_REQUIRED' : 'RECOVERED'
       } catch (error) {
         if (requiresCreateRecovery(error)) {

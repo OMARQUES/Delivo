@@ -8,7 +8,7 @@ import { expirePendingAmendment } from './amendment.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { resolveCancelledDriverDisposition } from './driver-cancellation-disposition.service'
-import { enqueueOrderCancellationPush } from '../push/outbox.service'
+import { enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export type CancellationActor =
   | { role: 'CUSTOMER'; id: string }
@@ -118,10 +118,20 @@ async function cancelWithCanonicalLocks(
     const [remaining] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.batchId, expectedBatchId)).limit(1)
     if (!remaining) await tx.update(deliveryBatches).set({ status: 'CANCELLED', updatedAt: input.now }).where(eq(deliveryBatches.id, expectedBatchId))
   }
-  await addEvent(tx, order.id, 'CANCELLED', input.actor.role, input.actor.id, input.reasonCode)
-  const pushOutboxIds = await enqueueOrderCancellationPush(tx, {
-    orderId: order.id, storeOwnerId: recipient.storeOwnerId, driverId: recipient.driverId,
-    reasonCode: input.reasonCode, requiresReturn: driverDisposition.returnRequired,
+  const occurrenceId = await addEvent(tx, order.id, 'CANCELLED', input.actor.role, input.actor.id, input.reasonCode)
+  const audiences = input.expectedPolicy === 'PAYMENT'
+    ? ['CUSTOMER'] as const
+    : input.expectedPolicy === 'AMENDMENT'
+      ? ['DRIVER'] as const
+      : input.actor.role === 'CUSTOMER'
+        ? ['STORE', 'DRIVER'] as const
+        : input.actor.role === 'STORE'
+          ? ['CUSTOMER', 'DRIVER'] as const
+          : ['CUSTOMER', 'STORE', 'DRIVER'] as const
+  const pushOutboxIds = await enqueueOrderPushEvent(tx, {
+    kind: 'ORDER_CANCELLED', occurrenceId, orderId: order.id, audiences,
+    actorUserId: input.actor.id, reasonCode: input.reasonCode,
+    requiresReturn: driverDisposition.returnRequired,
   })
   await expirePendingAmendment(tx, order.id)
   const disposition = await enqueueOrderPaymentDisposition(tx, order.id, input.now)

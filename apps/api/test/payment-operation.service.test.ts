@@ -3,12 +3,13 @@ import { eq, inArray } from 'drizzle-orm'
 import { createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb, type StoreFixtureInput } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
-import { payments, paymentOperations, orders } from '../src/db/schema'
+import { payments, paymentOperations, orders, pushOutbox } from '../src/db/schema'
 import { updateStore } from '../src/services/store.service'
 import { claimDueOperations, claimPaymentOperationById, enqueuePaymentOperation, propagateReviewedDependencies } from '../src/payments/operation-queue.service'
 import { processPaymentOperation } from '../src/payments/operation.service'
 import type { PaymentProvider, ProviderOrderSnapshot } from '../src/payments/provider'
 import { PaymentProviderError } from '../src/payments/provider'
+import { registerPushDevice } from '../src/push/device.service'
 
 const storeInput: StoreFixtureInput = { name: 'Pizzaria', slug: 'pizzaria', category: 'PIZZARIA', phone: '4433334444', city: 'C', addressText: 'Rua A, 1', lat: -23.55, lng: -51.9, owner: { name: 'João', email: 'joao@email.com', password: 'senha123' } }
 let customerId: string
@@ -20,6 +21,9 @@ beforeEach(async () => {
   const store = await createActiveStoreTestFixture(storeInput)
   await updateStore(testDb, store.id, { openingHours: Array.from({ length: 7 }, (_, dow) => ({ dow, open: '00:00', close: '23:59' })), deliveryFeeMode: 'FIXED', deliveryFixedFeeCents: 0, minOrderCents: 1000 })
   customerId = (await createVerifiedTestAccount(testDb, { name: 'Ana', phone: '44999998888', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, 'test-secret')).user.id
+  await registerPushDevice(testDb, customerId, 'CUSTOMER', {
+    installationId: 'operation-customer-browser', client: 'CUSTOMER_WEB', fid: 'fid_operation_customer_abcdefgh',
+  })
   const category = await createCategory(testDb, store.id, { name: 'Pizzas' })
   productId = (await createProduct(testDb, store.id, { categoryId: category.id, name: 'Pizza', basePriceCents: 6000, isAvailable: true })).id
 })
@@ -115,6 +119,7 @@ describe('durable payment operations', () => {
     const refund = vi.fn(async (_id: string, key: string) => { expect(key).toBe(`idem:${row.id}`); return snapshot(row.providerOrderId!, row.expectedAmountCents, { providerTransactionId: row.providerTransactionId!, externalReference: row.orderId }) })
     await processPaymentOperation(testDb, provider({ refundOrder: refund }), operationId!, 'worker-a', now)
     expect((await testDb.select().from(paymentOperations).where(eq(paymentOperations.id, operationId!)))[0]).toMatchObject({ status: 'SUCCEEDED', resultCode: 'REFUNDED', expectedRefundedAmountCents: row.expectedAmountCents })
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, row.orderId))).filter((item) => item.kind === 'REFUND_COMPLETED')).toHaveLength(1)
   })
 
   it('does not complete full refund when provider remains APPROVED', async () => {
@@ -294,6 +299,22 @@ describe('durable payment operations', () => {
     expect((await testDb.select().from(paymentOperations).where(eq(paymentOperations.id, queued.id)))[0]).toMatchObject({
       status: 'REVIEW_REQUIRED', failureClass: 'PROVIDER_RESPONSE_INVALID',
     })
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, row.orderId))).filter((item) => item.kind === 'REFUND_REVIEW_REQUIRED')).toHaveLength(0)
+  })
+
+  it('notifies durable review for a refund on a cancelled order exactly once', async () => {
+    const row = await payment()
+    const now = new Date()
+    await enqueuePaymentOperation(testDb, {
+      paymentId: row.id, type: 'REFUND_FULL', amountCents: null,
+      businessKey: `refund-review:${row.id}`, idempotencyKey: `refund-review:${row.id}`,
+    }, now)
+    const [operationId] = await claimDueOperations(testDb, now, 1, 'worker-a')
+    const invalid = vi.fn(async () => { throw new PaymentProviderError('PROVIDER_RESPONSE_INVALID', 400) })
+    await processPaymentOperation(testDb, provider({ refundOrder: invalid }), operationId!, 'worker-a', now)
+    await processPaymentOperation(testDb, provider({ refundOrder: invalid }), operationId!, 'worker-a', now)
+    const rows = await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, row.orderId))
+    expect(rows.filter((item) => item.kind === 'REFUND_REVIEW_REQUIRED')).toHaveLength(1)
   })
 
   it('serializes dependent operations and releases only after predecessor success', async () => {

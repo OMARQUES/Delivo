@@ -1,11 +1,13 @@
 import { and, eq, ne, or } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { orderEvents, orders, payments } from '../db/schema'
+import { orders, payments } from '../db/schema'
 import { type ProviderOrderSnapshot } from './provider'
 import { validateSnapshot, type SnapshotDecision } from './snapshot-validation'
 import { ensureCancelledOrderPaymentDisposition } from '../services/payment.service'
 import { getPlatformSettings } from '../services/platform-settings.service'
 import { cancelLockedOrder } from '../services/order-cancellation.service'
+import { addEvent } from '../services/order-events'
+import { enqueueOrderPushEvent } from '../push/enqueue.service'
 
 type DbTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
 
@@ -18,6 +20,7 @@ export type TransitionResult = {
 export type SnapshotTransitionOptions = {
   ensureCancelledDisposition?: boolean
   releaseOrderOnApproval?: boolean
+  notifyInitiatingCustomer?: boolean
 }
 
 function expectedFrom(payment: typeof payments.$inferSelect) {
@@ -35,7 +38,7 @@ function expectedFrom(payment: typeof payments.$inferSelect) {
 }
 
 async function event(tx: Parameters<Parameters<Db['transaction']>[0]>[0], orderId: string, status: typeof orders.$inferSelect.status, note: string) {
-  await tx.insert(orderEvents).values({ orderId, status, actorRole: 'SYSTEM', actorId: null, note })
+  return addEvent(tx, orderId, status, 'SYSTEM', null, note)
 }
 
 export async function applyProviderSnapshotInTransaction(tx: DbTransaction, paymentId: string, snapshot: ProviderOrderSnapshot, now: Date, options: SnapshotTransitionOptions = {}): Promise<TransitionResult> {
@@ -109,6 +112,7 @@ export async function applyProviderSnapshotInTransaction(tx: DbTransaction, paym
         return { changed: !alreadyApproved || disposition.inserted, decision: decision.kind, operationEnqueued: disposition.inserted }
       }
       if (alreadyApproved) return { changed: false, decision: decision.kind, operationEnqueued: false }
+      let occurrenceId: string
       if (order.status === 'AWAITING_PAYMENT' && options.releaseOrderOnApproval !== false) {
         const settings = await getPlatformSettings(tx)
         await tx.update(orders).set({
@@ -116,7 +120,17 @@ export async function applyProviderSnapshotInTransaction(tx: DbTransaction, paym
           storeAcceptanceDeadlineAt: new Date(now.getTime() + settings.storeAcceptanceTimeoutMinutes * 60_000),
           updatedAt: now,
         }).where(and(eq(orders.id, order.id), eq(orders.status, 'AWAITING_PAYMENT')))
-        await event(tx, order.id, 'PENDING', 'pagamento confirmado')
+        occurrenceId = await event(tx, order.id, 'PENDING', 'pagamento confirmado')
+        await enqueueOrderPushEvent(tx, {
+          kind: 'STORE_ORDER_AVAILABLE', occurrenceId, orderId: order.id, audiences: ['STORE'],
+        })
+      } else {
+        occurrenceId = await event(tx, order.id, order.status, 'pagamento confirmado')
+      }
+      if (options.notifyInitiatingCustomer !== false) {
+        await enqueueOrderPushEvent(tx, {
+          kind: 'PAYMENT_APPROVED', occurrenceId, orderId: order.id, audiences: ['CUSTOMER'],
+        })
       }
       return { changed: true, decision: decision.kind, operationEnqueued: false }
     }

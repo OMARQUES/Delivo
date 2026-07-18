@@ -1,19 +1,37 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatBRL, ORDER_STATUS_LABELS, type OrderStatus } from '@delivery/shared/constants'
 import { api } from '../lib/api'
+import CustomerPushControl from '../components/CustomerPushControl.vue'
 
 type Order = { id: string; status: OrderStatus; totalCents: number; createdAt: string; fulfillment: string }
 const orders = ref<Order[]>([])
 const loading = ref(true)
+let loadInFlight: Promise<void> | null = null
 
-onMounted(async () => {
-  try {
-    orders.value = await api<Order[]>('/orders')
-  } finally {
-    loading.value = false
-  }
+function load(): Promise<void> {
+  if (loadInFlight) return loadInFlight
+  loadInFlight = (async () => {
+    try {
+      orders.value = await api<Order[]>('/orders')
+    } finally {
+      loading.value = false
+      loadInFlight = null
+    }
+  })()
+  return loadInFlight
+}
+
+function onPush(event: Event) {
+  const detail = (event as CustomEvent<{ topic?: string }>).detail
+  if (detail?.topic === 'customer-orders') void load()
+}
+
+onMounted(() => {
+  void load()
+  window.addEventListener('delivery:push', onPush)
 })
+onBeforeUnmount(() => window.removeEventListener('delivery:push', onPush))
 
 const dt = (iso: string) =>
   new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -22,6 +40,7 @@ const dt = (iso: string) =>
 <template>
   <main class="mx-auto max-w-lg p-4">
     <h1 class="text-xl font-bold">Meus pedidos</h1>
+    <CustomerPushControl class="mt-4" />
     <p v-if="loading" class="mt-4 text-gray-500">Carregando…</p>
     <p v-else-if="orders.length === 0" class="mt-4 text-gray-500">
       Nenhum pedido ainda. <RouterLink to="/" class="underline">Ver lojas</RouterLink>

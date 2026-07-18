@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { formatBRL, ORDER_STATUS_LABELS, type OrderStatus } from '@delivery/shared/constants'
 import { api } from '../lib/api'
+import CustomerPushControl from '../components/CustomerPushControl.vue'
 
 type Item = {
   id: string
@@ -57,27 +58,40 @@ const delayedPrimary = ref<HTMLButtonElement | null>(null)
 const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
+let loadInFlight: Promise<void> | null = null
 
 const STEPS: OrderStatus[] = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'DELIVERED']
 
-async function load() {
-  try {
-    order.value = await api<Order>(`/orders/${route.params.orderId as string}`)
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Erro'
-  }
+function load(): Promise<void> {
+  if (loadInFlight) return loadInFlight
+  loadInFlight = (async () => {
+    try {
+      order.value = await api<Order>(`/orders/${route.params.orderId as string}`)
+      error.value = ''
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : 'Erro'
+    } finally {
+      loadInFlight = null
+    }
+  })()
+  return loadInFlight
+}
+
+function onCustomerPush(event: Event) {
+  const detail = (event as CustomEvent<{ topic?: string; orderId?: string }>).detail
+  if (detail?.topic === 'customer-orders' && detail.orderId === route.params.orderId) void load()
 }
 
 onMounted(() => {
   load()
-  window.addEventListener('delivery:order-cancelled', load)
+  window.addEventListener('delivery:push', onCustomerPush)
   timer = setInterval(load, 1_000)
   clockTimer = setInterval(() => (now.value = Date.now()), 1000)
 })
 onBeforeUnmount(() => {
   clearInterval(timer)
   clearInterval(clockTimer)
-  window.removeEventListener('delivery:order-cancelled', load)
+  window.removeEventListener('delivery:push', onCustomerPush)
 })
 
 const stepIndex = computed(() => (order.value ? STEPS.indexOf(order.value.status) : -1))
@@ -162,6 +176,7 @@ async function resolveAmendment(action: 'approve' | 'reject') {
 
 <template>
   <main class="mx-auto max-w-lg space-y-4 p-4">
+    <CustomerPushControl />
     <p v-if="error" class="text-red-600">{{ error }}</p>
     <template v-if="order">
       <h1 class="text-xl font-bold">Pedido — {{ order.storeName }}</h1>

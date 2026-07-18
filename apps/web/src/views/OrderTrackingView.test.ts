@@ -23,6 +23,33 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('OrderTrackingView online cancellation', () => {
+  it('reloads only matching customer push events and coalesces concurrent refreshes', async () => {
+    let release!: (value: typeof baseOrder) => void
+    mocks.api
+      .mockResolvedValueOnce(baseOrder)
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    const wrapper = mount(OrderTrackingView, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, CustomerPushControl: true } },
+    })
+    await flushPromises()
+
+    window.dispatchEvent(new CustomEvent('delivery:push', {
+      detail: { topic: 'customer-orders', orderId: 'another-order' },
+    }))
+    expect(mocks.api).toHaveBeenCalledTimes(1)
+
+    window.dispatchEvent(new CustomEvent('delivery:push', {
+      detail: { topic: 'customer-orders', orderId: 'order-1' },
+    }))
+    window.dispatchEvent(new CustomEvent('delivery:push', {
+      detail: { topic: 'customer-orders', orderId: 'order-1' },
+    }))
+    expect(mocks.api).toHaveBeenCalledTimes(2)
+    release(baseOrder)
+    await flushPromises()
+    wrapper.unmount()
+  })
+
   it('explains automatic refund while canceled payment remains under analysis', async () => {
     mocks.api.mockResolvedValueOnce({ ...baseOrder, status: 'CANCELLED', paymentResolution: 'PROCESSING' })
     const wrapper = mount(OrderTrackingView, {

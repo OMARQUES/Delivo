@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm'
-import type { Db } from '../db/client'
+import type { Db, DbTransaction } from '../db/client'
 import { orders, paymentOperations, payments } from '../db/schema'
 import { PaymentProviderError, type PaymentProvider, type ProviderFailureKind } from './provider'
 import { applyProviderSnapshotInTransaction } from './transition.service'
@@ -7,9 +7,27 @@ import { retryDisposition } from './retry'
 import type { PaymentOperationResultCode } from './operation-queue.service'
 import { cancelLockedOrder } from '../services/order-cancellation.service'
 import { ensureCancelledOrderPaymentDisposition } from '../services/payment.service'
+import { addEvent } from '../services/order-events'
+import { enqueueOrderPushEvent } from '../push/enqueue.service'
+
+async function markReviewInTransaction(tx: DbTransaction, operationId: string, failureClass: string, now: Date, observedProviderStatus?: string | null) {
+  const [operation] = await tx.select().from(paymentOperations).where(eq(paymentOperations.id, operationId)).for('update')
+  if (!operation || operation.status === 'REVIEW_REQUIRED') return
+  await tx.update(paymentOperations).set({ status: 'REVIEW_REQUIRED', failureClass, observedProviderStatus: observedProviderStatus ?? null, leaseOwner: null, leasedUntil: null, updatedAt: now }).where(eq(paymentOperations.id, operationId))
+  if (operation.type !== 'REFUND_FULL' && operation.type !== 'REFUND_PARTIAL') return
+  const [payment] = await tx.select().from(payments).where(eq(payments.id, operation.paymentId)).limit(1)
+  if (!payment) return
+  const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).limit(1)
+  if (!order || order.status !== 'CANCELLED') return
+  const occurrenceId = await addEvent(tx, order.id, order.status, 'SYSTEM', null, 'estorno requer revisão')
+  await enqueueOrderPushEvent(tx, {
+    kind: 'REFUND_REVIEW_REQUIRED', occurrenceId, orderId: order.id, audiences: ['CUSTOMER'],
+    referenceKind: 'PAYMENT_OPERATION', referenceId: operation.id, reasonCode: failureClass,
+  })
+}
 
 async function markReview(db: Db, operationId: string, failureClass: string, now: Date, observedProviderStatus?: string | null) {
-  await db.update(paymentOperations).set({ status: 'REVIEW_REQUIRED', failureClass, observedProviderStatus: observedProviderStatus ?? null, leaseOwner: null, leasedUntil: null, updatedAt: now }).where(eq(paymentOperations.id, operationId))
+  await db.transaction((tx) => markReviewInTransaction(tx, operationId, failureClass, now, observedProviderStatus))
 }
 
 const OPERATION_RETRYABLE_KINDS: ReadonlySet<ProviderFailureKind> = new Set([
@@ -73,11 +91,11 @@ async function settleSnapshot(
       ? { kind: 'REVIEW_REQUIRED' as const, failureClass: 'SNAPSHOT_REVIEW_REQUIRED' }
       : evaluateOperation(operation, result.decision, snapshot.refundedAmountCents, payment.expectedAmountCents)
     if (outcome.kind === 'REVIEW_REQUIRED') {
-      await tx.update(paymentOperations).set({ status: 'REVIEW_REQUIRED', failureClass: outcome.failureClass, observedProviderStatus: snapshot.orderStatus, leaseOwner: null, leasedUntil: null, updatedAt: now }).where(eq(paymentOperations.id, operation.id))
+      await markReviewInTransaction(tx, operation.id, outcome.failureClass, now, snapshot.orderStatus)
     } else if (outcome.kind === 'RETRY') {
       const disposition = retryDisposition(now, operation.attemptCount, 0.1)
       if (disposition.kind === 'REVIEW_REQUIRED') {
-        await tx.update(paymentOperations).set({ status: 'REVIEW_REQUIRED', failureClass: 'RETRY_EXHAUSTED', observedProviderStatus: snapshot.orderStatus, leaseOwner: null, leasedUntil: null, updatedAt: now }).where(eq(paymentOperations.id, operation.id))
+        await markReviewInTransaction(tx, operation.id, 'RETRY_EXHAUSTED', now, snapshot.orderStatus)
         return { kind: 'REVIEW_REQUIRED', failureClass: 'RETRY_EXHAUSTED' }
       }
       await tx.update(paymentOperations).set({ status: 'PENDING', nextAttemptAt: disposition.nextAttemptAt, failureClass: outcome.failureClass, leaseOwner: null, leasedUntil: null, updatedAt: now }).where(eq(paymentOperations.id, operation.id))
@@ -99,6 +117,16 @@ async function settleSnapshot(
         }
       }
       await tx.update(paymentOperations).set({ status: 'SUCCEEDED', resultCode: outcome.kind === 'ESCALATE_TO_REFUND' ? 'ESCALATED_TO_REFUND' : outcome.resultCode, completedAt: now, observedProviderStatus: snapshot.orderStatus, leaseOwner: null, leasedUntil: null, failureClass: null, updatedAt: now }).where(eq(paymentOperations.id, operation.id))
+      if ((operation.type === 'REFUND_FULL' || operation.type === 'REFUND_PARTIAL') && outcome.kind === 'SUCCEEDED') {
+        const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).limit(1)
+        if (order) {
+          const occurrenceId = await addEvent(tx, order.id, order.status, 'SYSTEM', null, 'estorno concluído')
+          await enqueueOrderPushEvent(tx, {
+            kind: 'REFUND_COMPLETED', occurrenceId, orderId: order.id, audiences: ['CUSTOMER'],
+            referenceKind: 'PAYMENT_OPERATION', referenceId: operation.id,
+          })
+        }
+      }
     }
     return outcome
   })

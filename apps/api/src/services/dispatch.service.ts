@@ -8,6 +8,7 @@ import { recordHalfFee, recordOrderLedger } from './finance.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery } from './driver-delivery.dto'
 import { createReturnObligation } from './return-obligation.service'
+import { enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class DispatchError extends Error {
   constructor(
@@ -135,7 +136,10 @@ export async function acceptDelivery(db: Db, driverUserId: string, orderId: stri
       inArray(orders.status, ACCEPTABLE),
     )).returning({ id: orders.id, status: orders.status })
     if (!accepted) throw new DispatchError('Pedido já foi pego ou não está disponível', 409)
-    await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador aceitou a entrega')
+    const occurrenceId = await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador aceitou a entrega')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+    })
   })
   return driverOrderDetail(db, driverUserId, orderId)
 }
@@ -222,7 +226,10 @@ export async function acceptShiftDelivery(db: Db, driverUserId: string, orderId:
       inArray(orders.status, ACCEPTABLE),
     )).returning({ id: orders.id, status: orders.status })
     if (!accepted) throw new DispatchError('Pedido já foi pego ou não está disponível para este turno', 409)
-    await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador próprio aceitou a entrega')
+    const occurrenceId = await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador próprio aceitou a entrega')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+    })
   })
   return driverOrderDetail(db, driverUserId, orderId)
 }
@@ -244,19 +251,24 @@ export async function refuseDirectDelivery(db: Db, driverUserId: string, orderId
 }
 
 export async function collectDelivery(db: Db, driverUserId: string, orderId: string) {
-  const rows = await db
-    .update(orders)
-    .set({ status: 'OUT_FOR_DELIVERY' })
-    .where(and(
-      eq(orders.id, orderId),
-      eq(orders.driverId, driverUserId),
-      isNull(orders.batchId),
-      inArray(orders.status, COLLECTIBLE),
-    ))
-    .returning()
-  if (rows.length === 0) throw new DispatchError('Pedido ainda não está pronto para coleta', 409)
-  await addEvent(db, orderId, 'OUT_FOR_DELIVERY', 'DRIVER', driverUserId, 'coletado na loja')
-  return rows[0]!
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(orders)
+      .set({ status: 'OUT_FOR_DELIVERY' })
+      .where(and(
+        eq(orders.id, orderId),
+        eq(orders.driverId, driverUserId),
+        isNull(orders.batchId),
+        inArray(orders.status, COLLECTIBLE),
+      ))
+      .returning()
+    if (rows.length === 0) throw new DispatchError('Pedido ainda não está pronto para coleta', 409)
+    const occurrenceId = await addEvent(tx, orderId, 'OUT_FOR_DELIVERY', 'DRIVER', driverUserId, 'coletado na loja')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'ORDER_OUT_FOR_DELIVERY', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+    })
+    return rows[0]!
+  })
 }
 
 export async function confirmArrival(db: Db, driverUserId: string, orderId: string, gps: DriverArrivalInput) {
@@ -331,7 +343,10 @@ export async function completeDelivery(db: Db, driverUserId: string, orderId: st
       eq(orders.status, 'OUT_FOR_DELIVERY'),
     )).returning()
     if (!delivered) throw new DispatchError('Pedido não está em rota', 409)
-    await addEvent(tx, orderId, 'DELIVERED', 'DRIVER', driverUserId)
+    const occurrenceId = await addEvent(tx, orderId, 'DELIVERED', 'DRIVER', driverUserId)
+    await enqueueOrderPushEvent(tx, {
+      kind: 'ORDER_DELIVERED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+    })
     await recordOrderLedger(tx, orderId)
     return delivered
   })
@@ -361,8 +376,11 @@ export async function failDelivery(
     )).returning()
     if (!updated) throw new DispatchError('Pedido não está em rota', 409)
     await createReturnObligation(tx, { order: updated, reason: 'DELIVERY_FAILED', now })
-    await addEvent(tx, orderId, 'DELIVERY_FAILED', 'DRIVER', driverUserId, input.note ?? input.reason)
-      await enqueueOrderPaymentDisposition(tx, orderId, now)
+    const occurrenceId = await addEvent(tx, orderId, 'DELIVERY_FAILED', 'DRIVER', driverUserId, input.note ?? input.reason)
+    await enqueueOrderPushEvent(tx, {
+      kind: 'DELIVERY_FAILED', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
+    })
+    await enqueueOrderPaymentDisposition(tx, orderId, now)
     const [final] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1)
     return final ?? updated
   })

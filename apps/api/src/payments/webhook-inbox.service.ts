@@ -6,6 +6,7 @@ import { createPaymentProvider } from './mercadopago'
 import { PaymentProviderError, type PaymentProvider } from './provider'
 import { retryDisposition } from './retry'
 import { applyProviderSnapshot } from './transition.service'
+import { dispatchDuePushOutbox } from '../push/outbox.service'
 
 export async function enqueueWebhook(db: Db, input: {
   topic: 'order'
@@ -89,6 +90,9 @@ export async function processWebhookInBackground(env: Env, inboxId: string, now:
   try {
     const provider = createPaymentProvider(env)
     if (provider) await processWebhookInboxItem(db, provider, inboxId, crypto.randomUUID(), now)
+    await dispatchDuePushOutbox(db, env, {
+      limit: 10, externalRequestBudget: 11, concurrency: 3, now: new Date(),
+    })
   } finally {
     await client.end()
   }

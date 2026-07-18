@@ -4,11 +4,13 @@ import { createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb,
 import { createCategory, createProduct } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
 import { updateStore } from '../src/services/store.service'
-import { orderEvents, orders, paymentOperations, paymentWebhookInbox, payments } from '../src/db/schema'
+import { orderEvents, orders, paymentOperations, paymentWebhookInbox, payments, pushOutbox } from '../src/db/schema'
 import { enqueueWebhook } from '../src/payments/webhook-inbox.service'
 import { runPaymentReconciliation, type ReconciliationOptions, type ReconciliationStage } from '../src/payments/reconciliation.service'
 import { PaymentProviderError, type PaymentProvider, type ProviderOrderSnapshot } from '../src/payments/provider'
 import { enqueuePaymentOperation } from '../src/payments/operation-queue.service'
+import { registerPushDevice } from '../src/push/device.service'
+import { applyProviderSnapshot } from '../src/payments/transition.service'
 
 const storeInput: StoreFixtureInput = { name: 'Pizzaria', slug: 'pizzaria', category: 'PIZZARIA', phone: '4433334444', city: 'C', addressText: 'Rua A, 1', lat: -23.55, lng: -51.9, owner: { name: 'João', email: 'recon-store@test.local', password: 'senha123' } }
 let customerId: string
@@ -20,6 +22,9 @@ beforeEach(async () => {
   const store = await createActiveStoreTestFixture(storeInput)
   await updateStore(testDb, store.id, { openingHours: Array.from({ length: 7 }, (_, dow) => ({ dow, open: '00:00', close: '23:59' })), deliveryFeeMode: 'FIXED', deliveryFixedFeeCents: 0, minOrderCents: 1000 })
   customerId = (await createVerifiedTestAccount(testDb, { name: 'Recon', phone: '44999998888', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, 'test-secret')).user.id
+  await registerPushDevice(testDb, customerId, 'CUSTOMER', {
+    installationId: 'recon-customer-browser', client: 'CUSTOMER_WEB', fid: 'fid_recon_customer_abcdefgh',
+  })
   const category = await createCategory(testDb, store.id, { name: 'Pizzas' })
   productId = (await createProduct(testDb, store.id, { categoryId: category.id, name: 'Pizza', basePriceCents: 6000, isAvailable: true })).id
 })
@@ -55,6 +60,28 @@ async function configureFastRefreshCandidate(paymentId: string, createdAt: Date,
 }
 
 describe('bounded local PIX APRO eager reconciliation', () => {
+  it('suppresses the synchronous initiating result but not a later authoritative approval', async () => {
+    const sync = await pendingPayment(null, 'PIX', 'AWAITING_PAYMENT')
+    const approvedSync = snapshot(sync, { orderStatus: 'processed', orderStatusDetail: 'accredited', transactionStatus: 'processed' })
+    await applyProviderSnapshot(testDb, sync.id, approvedSync, new Date(), { notifyInitiatingCustomer: false })
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, sync.orderId))).filter((row) => row.kind === 'PAYMENT_APPROVED')).toHaveLength(0)
+
+    const authoritative = await pendingPayment(null, 'PIX', 'AWAITING_PAYMENT')
+    const approved = snapshot(authoritative, { orderStatus: 'processed', orderStatusDetail: 'accredited', transactionStatus: 'processed' })
+    await applyProviderSnapshot(testDb, authoritative.id, approved, new Date())
+    await applyProviderSnapshot(testDb, authoritative.id, approved, new Date())
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, authoritative.orderId))).filter((row) => row.kind === 'PAYMENT_APPROVED')).toHaveLength(1)
+  })
+
+  it('uses one reason-specific cancellation event for rejected payment', async () => {
+    const payment = await pendingPayment(null, 'CARD', 'AWAITING_PAYMENT')
+    const rejected = snapshot(payment, { orderStatus: 'failed', orderStatusDetail: 'cc_rejected_other_reason', transactionStatus: 'failed' })
+    await applyProviderSnapshot(testDb, payment.id, rejected, new Date())
+    const rows = await testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, payment.orderId))
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ kind: 'ORDER_CANCELLED', reasonCode: 'PAYMENT_REJECTED' })
+  })
+
   it('eagerly refreshes a recent identified pending PIX and releases it once', async () => {
     const createdAt = new Date('2026-07-17T12:00:00.000Z')
     const now = new Date(createdAt.getTime() + 10_000)

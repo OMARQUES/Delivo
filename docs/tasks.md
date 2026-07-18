@@ -582,9 +582,19 @@ machines, configured local Firebase values for manual smoke.
       invalidating event for each audience with background tabs, plus Firebase
       unavailable convergence through API state/production polling.
 
-**Verification still required:** all RED/green implementation evidence, generated
-migration verification, full repository gate, and sanitized Customer/Store/Driver
-manual browser smoke. This READY entry and its plan authorize no implementation,
+**Implementation evidence to date (2026-07-18):** Tasks 1–2 of the approved plan
+are implemented on the isolated branch. The closed shared catalog, logical
+Customer client, generic transactional enqueue/relevance/dispatch foundation,
+Customer Web lifecycle, safe service-worker rendering, and authoritative
+Customer payment/order/amendment/cancellation/refund/delivery producers have
+focused RED/GREEN coverage. Task 2 focused evidence: API `7 files / 125 tests`
+and Web `6 files / 40 tests` passed; API and Web typechecks passed. No provider
+state, deployment, database reset, ignored environment file, or secret changed.
+
+**Verification still required:** Store and Driver producer tasks, final service
+worker matrices, generated migration-from-zero verification, full repository
+typecheck/lint/test/build gate, and sanitized Customer/Store/Driver manual browser
+smoke. The task remains `IN_PROGRESS`; automated completion does not authorize
 provider mutation, deployment, database reset, or native application work.
 
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening

@@ -114,7 +114,25 @@ describe('store push adapter', () => {
       body: expect.stringContaining('"client":"STORE_WEB"'),
     }))
     expect(String(mocks.api.mock.calls[0]?.[1]?.body)).toContain('"fid":"fid_abcdefghijk"')
-    expect(localStorage.getItem('delivery.push.installation.customer')).toBeTruthy()
+    expect(localStorage.getItem('delivery.push.installation.web.store')).toBeTruthy()
+  })
+
+  it('creates isolated Customer and Store controllers with matching backend clients', async () => {
+    const push = await load()
+    await expect(push.webPushFor('CUSTOMER').refresh()).resolves.toBe('ok')
+    expect(String(mocks.api.mock.calls.at(-1)?.[1]?.body)).toContain('"client":"CUSTOMER_WEB"')
+    expect(localStorage.getItem('delivery.push.installation.web.customer')).toBeTruthy()
+
+    await expect(push.webPushFor('STORE').refresh()).resolves.toBe('ok')
+    expect(String(mocks.api.mock.calls.at(-1)?.[1]?.body)).toContain('"client":"STORE_WEB"')
+    expect(localStorage.getItem('delivery.push.installation.web.store')).toBeTruthy()
+  })
+
+  it('does not prompt when a Customer refreshes with default permission', async () => {
+    stubBrowser('default')
+    const push = await load()
+    await expect(push.webPushFor('CUSTOMER').refresh()).resolves.toBe('off')
+    expect(Notification.requestPermission).not.toHaveBeenCalled()
   })
 
   it('keeps the browser gesture path synchronous after preparation', async () => {
@@ -167,15 +185,21 @@ describe('store push adapter', () => {
     await expect(push.disablePushRegistration()).resolves.toBeUndefined()
   })
 
-  it('routes Store foreground cancellation only', async () => {
+  it('dispatches one parsed generic foreground event and rejects malformed data', async () => {
     const listener = vi.fn()
-    window.addEventListener('delivery:order-cancelled', listener)
+    window.addEventListener('delivery:push', listener)
     const push = await load()
     await push.refreshPushRegistration()
     mocks.message?.({ data: { kind: 'DRIVER_OFFER' } })
     expect(listener).not.toHaveBeenCalled()
-    mocks.message?.({ data: { kind: 'ORDER_CANCELLED', orderId: 'order-1' } })
+    const orderId = crypto.randomUUID()
+    mocks.message?.({ data: {
+      version: '1', kind: 'ORDER_CANCELLED', mode: 'VISIBLE', urgency: 'high',
+      topic: 'store-orders', referenceKind: 'ORDER', referenceId: orderId,
+      orderId, reasonCode: 'CUSTOMER_FAST', requiresReturn: 'false',
+      path: '/loja/pedidos', tag: `store-order:ORDER:${orderId}`,
+    } })
     expect(listener).toHaveBeenCalledTimes(1)
-    window.removeEventListener('delivery:order-cancelled', listener)
+    window.removeEventListener('delivery:push', listener)
   })
 })

@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from './auth'
 
+const pushMocks = vi.hoisted(() => ({ disableAll: vi.fn(async () => undefined) }))
+vi.mock('../lib/push', () => ({ disableAllWebPushRegistrations: pushMocks.disableAll }))
+
 const tokens = { accessToken: 'acc-1', refreshToken: 'ref-1' }
 const user = { id: 'u1', name: 'Ana', role: 'CUSTOMER', status: 'ACTIVE', phone: '44', email: 'ana@example.test' }
 const verificationId = '123e4567-e89b-42d3-a456-426614174000'
@@ -22,6 +25,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   vi.restoreAllMocks()
+  pushMocks.disableAll.mockClear()
 })
 
 describe('auth store', () => {
@@ -71,8 +75,19 @@ describe('auth store', () => {
     mockFetchOnce(204, null)
     const store = useAuthStore()
     await store.logout()
+    expect(pushMocks.disableAll).toHaveBeenCalledOnce()
     expect(store.isAuthenticated).toBe(false)
     expect(localStorage.getItem('delivery.auth')).toBeNull()
+  })
+
+  it('does not block logout when push cleanup fails', async () => {
+    localStorage.setItem('delivery.auth', JSON.stringify({ ...tokens, user }))
+    pushMocks.disableAll.mockRejectedValueOnce(new Error('push unavailable'))
+    mockFetchOnce(204, null)
+    const store = useAuthStore()
+
+    await expect(store.logout()).resolves.toBeUndefined()
+    expect(store.isAuthenticated).toBe(false)
   })
 
   it('coalesces concurrent refreshes into a single call', async () => {

@@ -7,6 +7,7 @@ import { addEvent } from './order-events'
 import { enqueuePaymentOperation } from '../payments/operation-queue.service'
 import { providerIdempotencyKey } from '../payments/provider'
 import { cancelLockedOrder } from './order-cancellation.service'
+import { enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class AmendmentError extends Error {
   constructor(
@@ -85,21 +86,33 @@ export async function proposeAmendment(
         unitPriceCents: item.unitPriceCents,
       })
     }
+    const occurrenceId = await addEvent(tx, orderId, order.status, 'STORE', proposedByUserId, 'alteração proposta')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'ORDER_AMENDMENT_PROPOSED', occurrenceId, orderId, audiences: ['CUSTOMER'],
+      actorUserId: proposedByUserId, referenceKind: 'AMENDMENT', referenceId: amendment!.id,
+    })
     return amendment!
   })
   return (await getPendingAmendment(db, amendment.orderId)) ?? { ...amendment, items: [] }
 }
 
 export async function withdrawAmendment(db: Db, storeId: string, orderId: string) {
-  const [order] = await db.select({ id: orders.id }).from(orders)
-    .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId)))
-  if (!order) throw new AmendmentError('Pedido não encontrado', 404)
-  const rows = await db.update(orderAmendments)
-    .set({ status: 'EXPIRED', resolvedAt: new Date() })
-    .where(and(eq(orderAmendments.orderId, orderId), eq(orderAmendments.status, 'PROPOSED')))
-    .returning()
-  if (rows.length === 0) throw new AmendmentError('Sem alteração pendente', 409)
-  return rows[0]!
+  return db.transaction(async (tx) => {
+    const [order] = await tx.select().from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId))).for('update')
+    if (!order) throw new AmendmentError('Pedido não encontrado', 404)
+    const rows = await tx.update(orderAmendments)
+      .set({ status: 'EXPIRED', resolvedAt: new Date() })
+      .where(and(eq(orderAmendments.orderId, orderId), eq(orderAmendments.status, 'PROPOSED')))
+      .returning()
+    if (rows.length === 0) throw new AmendmentError('Sem alteração pendente', 409)
+    const occurrenceId = await addEvent(tx, orderId, order.status, 'STORE', null, 'alteração retirada')
+    await enqueueOrderPushEvent(tx, {
+      kind: 'ORDER_AMENDMENT_WITHDRAWN', occurrenceId, orderId, audiences: ['CUSTOMER'],
+      referenceKind: 'AMENDMENT', referenceId: rows[0]!.id,
+    })
+    return rows[0]!
+  })
 }
 
 /** Chamado pelos fluxos de cancelamento — expira proposta pendente sem erro se não houver. */
@@ -175,6 +188,11 @@ export async function rejectAmendment(db: Db, customerId: string, orderId: strin
       expectedPolicy: 'AMENDMENT',
       requestId: crypto.randomUUID(),
       now: new Date(),
+    })
+    await enqueueOrderPushEvent(tx, {
+      kind: 'AMENDMENT_CUSTOMER_REJECTED', occurrenceId: claimed[0]!.id,
+      orderId, audiences: ['STORE'], actorUserId: customerId,
+      referenceKind: 'AMENDMENT', referenceId: pending.id,
     })
     return pending
   })
