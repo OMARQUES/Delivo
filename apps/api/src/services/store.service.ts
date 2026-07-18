@@ -3,6 +3,7 @@ import type { StoreUpdateInput } from '@delivery/shared/schemas'
 import { isOpenNow } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
 import { authChallenges, emailOutbox, stores, users, refreshTokens } from '../db/schema'
+import { disablePushDevicesForPrincipal } from '../push/device.service'
 
 export class StoreError extends Error {
   constructor(
@@ -125,6 +126,13 @@ export async function setStoreSecurityStatus(
         .update(refreshTokens)
         .set({ revokedAt: now })
         .where(eq(refreshTokens.userId, store.ownerUserId))
+      await disablePushDevicesForPrincipal(
+        tx,
+        store.ownerUserId,
+        'STORE_WEB',
+        securityStatus === 'SUSPENDED' ? 'STORE_SUSPENDED' : 'STORE_CLOSED',
+        now,
+      )
     }
     return store
   })

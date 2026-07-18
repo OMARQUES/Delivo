@@ -295,7 +295,7 @@ validation against the configured provider.
 
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening
 
-**Status:** `READY`
+**Status:** `PARTIAL`
 **Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P0 before merging the cancellation program or configuring Firebase
 in staging
@@ -304,6 +304,10 @@ in staging
 
 **Implementation plan:**
 [`2026-07-17-cancellation-push-production-hardening-implementation.md`](superpowers/plans/2026-07-17-cancellation-push-production-hardening-implementation.md)
+
+**Execution:** implemented inline in the isolated
+`.worktrees/order-cancellation-returns` worktree; no subagents, database reset,
+provider mutation, deploy, Queue, or Firebase provisioning was performed.
 
 **Objective:** correct the ten review findings in cancellation concurrency,
 database migration metadata, push identity, revocation, delivery, browser
@@ -356,46 +360,46 @@ truth.
 
 **Acceptance criteria:**
 
-- [ ] Same installation refresh, FID rotation, same FID on a new installation,
+- [x] Same installation refresh, FID rotation, same FID on a new installation,
       account switch, and concurrent registration finish without unique-key
       errors or more than one active owner of a FID.
-- [ ] An outbox row created for user A is never sent after its device/FID is
+- [x] An outbox row created for user A is never sent after its device/FID is
       associated with user B.
-- [ ] Logout, driver block, store suspension, and store closure disable affected
+- [x] Logout, driver block, store suspension, and store closure disable affected
       devices and pending deliveries; the dispatcher performs no FCM call for
       them after revalidation.
-- [ ] Claim requires enabled device, non-null FID, matching recipient/user,
+- [x] Claim requires enabled device, non-null FID, matching recipient/user,
       compatible role/client, active user, and active store for `STORE_WEB`.
-- [ ] Exactly one background notification is displayed; foreground delivery
+- [x] Exactly one background notification is displayed; foreground delivery
       emits one application event; notification clicks only focus/open
       `/loja/pedidos` or `/entregas` on the same origin.
-- [ ] FCM `2xx` is sent; provider-confirmed `UNREGISTERED` or FCM-specific invalid
+- [x] FCM `2xx` is sent; provider-confirmed `UNREGISTERED` or FCM-specific invalid
       target disables; payload/config `400`, `401`, and `403` do not destroy a
       valid device; network, timeout, `408`, `409`, `429`, and `5xx` retry.
-- [ ] OAuth transient/config failures are distinguished, response bodies stay out
+- [x] OAuth transient/config failures are distinguished, response bodies stay out
       of logs, `Retry-After` is bounded, and every external fetch has a timeout.
-- [ ] Each dispatch batch obtains at most one OAuth bearer, respects its explicit
+- [x] Each dispatch batch obtains at most one OAuth bearer, respects its explicit
       external-subrequest budget, and recovers expired leases without duplicate
       terminal delivery.
-- [ ] Successful HTTP cancellation schedules a bounded independent `waitUntil`
+- [x] Successful HTTP cancellation schedules a bounded independent `waitUntil`
       kick; failure or interruption converges through the minute cron and polling.
-- [ ] Previously granted permission refreshes registration on mount without a
+- [x] Previously granted permission refreshes registration on mount without a
       prompt; denied permission disables locally known installation; logout tries
       backend DELETE and Firebase unregister before ending the session regardless
       of cleanup outcome.
-- [ ] Partial Firebase public configuration is reported as `off`; all five public
+- [x] Partial Firebase public configuration is reported as `off`; all five public
       values are required before registration starts; service-worker SDK version
       drift fails an automated test.
-- [ ] Batch membership change rolls back and retries once in canonical lock order;
+- [x] Batch membership change rolls back and retries once in canonical lock order;
       no caller enters cancellation holding a conflicting order/payment lock.
-- [ ] Concurrent timeout workers claim different due `PENDING` orders using
+- [x] Concurrent timeout workers claim different due `PENDING` orders using
       `FOR UPDATE SKIP LOCKED`; acceptance races are skipped idempotently.
-- [ ] Drizzle journal and snapshots end at one coherent `0032`; migrations
+- [x] Drizzle journal and snapshots end at one coherent `0032`; migrations
       `0000` through `0032` pass from zero and a second `db:generate` reports no
       schema changes.
-- [ ] Focused API/web/driver/service-worker tests, full tests, typecheck, lint,
+- [x] Focused API/web/driver/service-worker tests, full tests, typecheck, lint,
       build, `git diff --check`, and all three Wrangler staging dry-runs pass.
-- [ ] `ORD-CAN-01`, `DSP-RET-01`, `NOT-CAN-01`, and this task remain `PARTIAL`
+- [x] `ORD-CAN-01`, `DSP-RET-01`, `NOT-CAN-01`, and this task remain `PARTIAL`
       until the separate reset/manual matrix and configured Firebase smoke are
       recorded with sanitized evidence.
 
@@ -403,6 +407,19 @@ truth.
 clean migration-from-zero; complete repository gate; manual local multi-session
 smoke after explicit reset; configured staging Firebase smoke remains tracked by
 `PUSH-STAGING-01` and is not authorized by this task.
+
+**Automated evidence (2026-07-17):** migration `0000`–`0032` passed from an
+isolated disposable database and a second generation found no schema changes;
+focused race/provider/background/browser suites passed; complete API/shared/web/
+driver suites, typecheck, lint, build, both staging frontend builds, diff check,
+and all three Wrangler staging dry-runs passed. Payload/log searches found no
+PII or secret output. The isolated verification databases were not application
+or staging databases.
+
+**Still pending:** explicit reset confirmation followed by the local
+multi-session cancellation/return matrix, plus configured Firebase staging
+delivery/failure smoke under `PUSH-STAGING-01`. These manual gates keep all four
+program tasks `PARTIAL`.
 
 ---
 

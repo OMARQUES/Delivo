@@ -8,6 +8,7 @@ import type { AppContext } from '../env'
 import { users } from '../db/schema'
 import { CheckoutError } from '../payments/checkout.service'
 import { processPaymentOperationInBackground } from '../payments/operation-background.service'
+import { processPushOutboxInBackground } from '../push/background.service'
 import { createPaymentProvider as createOrdersPaymentProvider } from '../payments/mercadopago'
 import { PaymentProviderError as OrdersProviderError } from '../payments/provider'
 import { logPaymentProviderFailure } from '../payments/provider-diagnostics'
@@ -182,6 +183,13 @@ orderRoutes.openapi(
         c.executionCtx.waitUntil(processPaymentOperationInBackground(c.env, result.operationId, new Date()).catch(() => undefined))
       } catch {
         // Hono's request adapter has no ExecutionContext; cron remains durable fallback.
+      }
+    }
+    if (result.pushOutboxIds.length > 0) {
+      try {
+        c.executionCtx.waitUntil(processPushOutboxInBackground(c.env, result.pushOutboxIds, new Date()).catch(() => undefined))
+      } catch {
+        // Cron remains the durable fallback outside a Worker ExecutionContext.
       }
     }
     const order = await getCustomerOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id)

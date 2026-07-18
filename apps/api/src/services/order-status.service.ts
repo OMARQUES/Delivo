@@ -1,10 +1,10 @@
-import { and, eq, inArray, isNotNull, isNull, lte, lt } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lte, notInArray } from 'drizzle-orm'
 import { canTransition, type DriverRequestTarget, type OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
 import { driverShifts, orders, storeDrivers } from '../db/schema'
 import { OrderError } from './order.service'
 import { addEvent } from './order-events'
-import { cancelCustomerOrderCanonical, cancelLockedOrder } from './order-cancellation.service'
+import { cancelCustomerOrderCanonical, cancelLockedOrder, cancelOrder } from './order-cancellation.service'
 import { getPendingAmendment } from './amendment.service'
 import { recordOrderLedger } from './finance.service'
 import { getPlatformSettings } from './platform-settings.service'
@@ -43,11 +43,8 @@ export async function customerRequestCancel(db: Db, customerId: string, orderId:
 /** Cron: PENDING velho -> CANCELLED. Retorna quantos. */
 export async function cancelStalePendingOrders(db: Db, olderThanMinutes = 30, limit = 100) {
   const now = new Date()
-  const cutoff = new Date(now.getTime() - olderThanMinutes * 60_000)
-  // Compatibilidade apenas para fixtures antigas sem snapshot; novas ordens sempre persistem deadline.
-  await db.update(orders).set({ storeAcceptanceDeadlineAt: cutoff })
-    .where(and(eq(orders.status, 'PENDING'), lt(orders.createdAt, cutoff)))
-  const summary = await cancelDueStoreAcceptanceOrders(db, cutoff, limit)
+  void olderThanMinutes
+  const summary = await cancelDueStoreAcceptanceOrders(db, now, limit)
   return summary.cancelled
 }
 
@@ -55,23 +52,36 @@ export type AcceptanceTimeoutSummary = { cancelled: number; skipped: number; fai
 
 export async function cancelDueStoreAcceptanceOrders(db: Db, now: Date, limit = 100): Promise<AcceptanceTimeoutSummary> {
   const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)))
-  const candidates = await db.select({ id: orders.id }).from(orders)
-      .where(and(eq(orders.status, 'PENDING'), isNotNull(orders.storeAcceptanceDeadlineAt), lte(orders.storeAcceptanceDeadlineAt, now)))
-      .orderBy(orders.createdAt)
-      .limit(boundedLimit)
   let cancelled = 0
   let skipped = 0
   let failed = 0
-  for (const candidate of candidates) {
+  const processedIds: string[] = []
+  for (let index = 0; index < boundedLimit; index++) {
     try {
-      const row = await db.transaction(async (tx) => cancelLockedOrder(tx, {
-        orderId: candidate.id,
-        actor: { role: 'SYSTEM', id: null },
-        reasonCode: 'STORE_ACCEPT_TIMEOUT',
-        expectedPolicy: 'SYSTEM_TIMEOUT',
-        requestId: crypto.randomUUID(),
-        now,
-      }))
+      const row = await db.transaction(async (tx) => {
+        const conditions = [
+          eq(orders.status, 'PENDING'),
+          isNull(orders.batchId),
+          isNotNull(orders.storeAcceptanceDeadlineAt),
+          lte(orders.storeAcceptanceDeadlineAt, now),
+        ]
+        if (processedIds.length > 0) conditions.push(notInArray(orders.id, processedIds))
+        const [candidate] = await tx.select({ id: orders.id }).from(orders)
+          .where(and(...conditions))
+          .orderBy(orders.storeAcceptanceDeadlineAt, orders.createdAt, orders.id)
+          .for('update', { skipLocked: true }).limit(1)
+        if (!candidate) return null
+        processedIds.push(candidate.id)
+        return cancelLockedOrder(tx, {
+          orderId: candidate.id,
+          actor: { role: 'SYSTEM', id: null },
+          reasonCode: 'STORE_ACCEPT_TIMEOUT',
+          expectedPolicy: 'SYSTEM_TIMEOUT',
+          requestId: crypto.randomUUID(),
+          now,
+        })
+      })
+      if (!row) break
       if (row.changed) cancelled++
       else skipped++
     } catch (error) {
@@ -80,7 +90,10 @@ export async function cancelDueStoreAcceptanceOrders(db: Db, now: Date, limit = 
     }
   }
   const [next] = await db.select({ id: orders.id }).from(orders)
-    .where(and(eq(orders.status, 'PENDING'), isNotNull(orders.storeAcceptanceDeadlineAt), lte(orders.storeAcceptanceDeadlineAt, now)))
+    .where(and(
+      eq(orders.status, 'PENDING'), isNull(orders.batchId),
+      isNotNull(orders.storeAcceptanceDeadlineAt), lte(orders.storeAcceptanceDeadlineAt, now),
+    ))
     .limit(1)
   return { cancelled, skipped, failed, backlog: Boolean(next) }
 }
@@ -239,7 +252,26 @@ export async function storeUpdateOrderStatus(
   })
 }
 
-export async function storeResolveCancelRequest(
+export async function storeCancelOrderCommand(
+  db: Db,
+  storeId: string,
+  orderId: string,
+  actorId: string,
+) {
+  const [owned] = await db.select({ id: orders.id }).from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId))).limit(1)
+  if (!owned) throw new OrderError('Pedido não encontrado', 404)
+  return cancelOrder(db, {
+    orderId,
+    actor: { role: 'STORE', id: actorId },
+    reasonCode: 'STORE_DECISION',
+    expectedPolicy: 'STORE_DECISION',
+    requestId: crypto.randomUUID(),
+    now: new Date(),
+  })
+}
+
+export async function storeResolveCancelRequestCommand(
   db: Db,
   storeId: string,
   orderId: string,
@@ -264,7 +296,7 @@ export async function storeResolveCancelRequest(
       requestId: crypto.randomUUID(),
       now: new Date(),
     })
-    return result.order
+    return { order: result.order, operationId: result.operationId, pushOutboxIds: result.pushOutboxIds }
   }
   const rows = await tx
     .update(orders)
@@ -272,6 +304,16 @@ export async function storeResolveCancelRequest(
     .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId)))
     .returning()
   await addEvent(tx, orderId, order.status, 'STORE', actorId, 'solicitação de cancelamento negada')
-  return rows[0]!
+  return { order: rows[0]!, operationId: null, pushOutboxIds: [] as string[] }
   })
+}
+
+export async function storeResolveCancelRequest(
+  db: Db,
+  storeId: string,
+  orderId: string,
+  approve: boolean,
+  actorId: string,
+) {
+  return (await storeResolveCancelRequestCommand(db, storeId, orderId, approve, actorId)).order
 }

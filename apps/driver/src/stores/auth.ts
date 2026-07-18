@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { api, setTokenProvider } from '../lib/api'
+import { disablePushRegistration } from '../lib/push'
 
 export type SessionUser = {
   id: string
@@ -186,8 +187,9 @@ export const useAuthStore = defineStore('auth', {
     },
     async logout() {
       const rt = this.refreshToken
-      this.clear()
+      await disablePushRegistration().catch(() => undefined)
       if (rt) await api('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken: rt }) }).catch(() => {})
+      this.clear()
     },
   },
 })

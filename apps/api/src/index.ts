@@ -63,7 +63,12 @@ export default {
       const scheduledNow = Number.isFinite(event.scheduledTime) ? new Date(event.scheduledTime) : new Date()
       const acceptance = await cancelDueStoreAcceptanceOrders(db, scheduledNow)
       if (acceptance.cancelled > 0 || acceptance.failed > 0) console.log('cron: aceite de pedidos processado', acceptance)
-      const push = await dispatchDuePushOutbox(db, env, now, 50)
+      const push = await dispatchDuePushOutbox(db, env, {
+        limit: 10,
+        externalRequestBudget: 11,
+        concurrency: 3,
+        now,
+      })
       if (push.claimed > 0) console.log('cron: push outbox processado', push)
       const provider = createPaymentProvider(env)
       if (provider) {
@@ -72,6 +77,13 @@ export default {
         }, { eagerPendingPix: shouldEagerlyRefreshPendingPix(env) })
         if (Object.values(reconciliation).some((count) => count > 0)) console.log('cron: pagamentos reconciliados', reconciliation)
       }
+      const recoveredPush = await dispatchDuePushOutbox(db, env, {
+        limit: 10,
+        externalRequestBudget: 11,
+        concurrency: 3,
+        now: new Date(),
+      })
+      if (recoveredPush.claimed > 0) console.log('cron: push outbox recuperado', recoveredPush)
       const dailies = await autoApproveStaleShiftDailies(db)
       if (dailies > 0) console.log(`cron: ${dailies} diárias de turno aprovadas automaticamente`)
       const buckets = await deleteExpiredRateLimitBuckets(db)

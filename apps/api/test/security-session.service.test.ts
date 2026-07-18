@@ -1,13 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { and, eq } from 'drizzle-orm'
 import { signAccessToken } from '../src/lib/tokens'
-import { refreshTokens, users } from '../src/db/schema'
+import { pushDevices, pushOutbox, refreshTokens, users } from '../src/db/schema'
+import { registerPushDevice } from '../src/push/device.service'
 import {
   resolveLivePrincipal,
   revokeAllSessions,
   revokeAllSessionsInTx,
+  setDriverAccountStatus,
 } from '../src/services/security-session.service'
-import { closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
+import { closeTestDb, createVerifiedTestAccount, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
 
 const secret = 'test-secret'
 const now = new Date()
@@ -137,5 +139,43 @@ describe('session revocation', () => {
     expect(updated?.tokenVersion).toBe(1)
     const tokens = await testDb.select().from(refreshTokens).where(eq(refreshTokens.userId, user.id))
     expect(tokens.every((token) => token.revokedAt?.getTime() === now.getTime())).toBe(true)
+  })
+
+  it('blocking a driver releases FID ownership and disables claimed push work', async () => {
+    const driver = await createVerifiedTestAccount(testDb, {
+      name: 'Driver',
+      email: `driver-${crypto.randomUUID()}@test.local`,
+      phone: '44999999999',
+      password: 'senha123',
+      role: 'DRIVER',
+      acceptedTerms: true,
+    }, secret)
+    const device = await registerPushDevice(testDb, driver.user.id, 'DRIVER', {
+      installationId: 'blocked-driver-device',
+      client: 'DRIVER_WEB',
+      fid: 'fid_blocked_driver_01',
+    })
+    await testDb.insert(pushOutbox).values({
+      eventKey: 'blocked-driver-work',
+      recipientUserId: driver.user.id,
+      deviceId: device.id,
+      kind: 'ORDER_CANCELLED',
+      reasonCode: 'CUSTOMER_DELAYED',
+      status: 'PROCESSING',
+      leasedUntil: new Date(now.getTime() + 60_000),
+    })
+
+    await setDriverAccountStatus(testDb, driver.user.id, 'BLOCKED', now)
+
+    expect((await testDb.select().from(pushDevices).where(eq(pushDevices.id, device.id)))[0]).toMatchObject({
+      enabled: false,
+      targetId: null,
+      lastFailureClass: 'ACCOUNT_BLOCKED',
+    })
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.deviceId, device.id)))[0]).toMatchObject({
+      status: 'DISABLED',
+      leasedUntil: null,
+      failureClass: 'ACCOUNT_BLOCKED',
+    })
   })
 })

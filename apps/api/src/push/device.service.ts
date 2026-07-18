@@ -1,8 +1,17 @@
-import { and, eq, ne } from 'drizzle-orm'
-import type { Db } from '../db/client'
-import { pushDevices } from '../db/schema'
+import { and, eq, inArray, or, sql } from 'drizzle-orm'
+import type { Db, DbTransaction } from '../db/client'
+import { pushDevices, pushOutbox } from '../db/schema'
 
 export type PushClient = 'STORE_WEB' | 'DRIVER_WEB'
+export type RegisterPushDeviceInput = {
+  installationId: string
+  client: PushClient
+  fid: string
+}
+
+const INSTALLATION_ID = /^[A-Z0-9._:-]{8,160}$/i
+const FID = /^[A-Z0-9_-]{8,256}$/i
+const NON_TERMINAL_DELIVERIES = ['PENDING', 'PROCESSING'] as const
 
 export class PushDeviceError extends Error {
   constructor(message: string, public status: 400 | 403 | 404 = 400) {
@@ -10,39 +19,93 @@ export class PushDeviceError extends Error {
   }
 }
 
-function validate(input: { installationId: string; client: PushClient; token: string }, role: string) {
-  if (!/^[A-Z0-9._:-]{8,160}$/i.test(input.installationId)) throw new PushDeviceError('Instalação inválida')
-  if (input.token.trim().length < 20 || input.token.length > 4096) throw new PushDeviceError('Token inválido')
+function validate(input: RegisterPushDeviceInput, role: string): RegisterPushDeviceInput {
+  const installationId = input.installationId.trim()
+  const fid = input.fid.trim()
+  if (!INSTALLATION_ID.test(installationId)) throw new PushDeviceError('Instalação inválida')
+  if (!FID.test(fid)) throw new PushDeviceError('FID inválido')
   if (input.client === 'STORE_WEB' && role !== 'STORE') throw new PushDeviceError('Cliente não permitido para este perfil', 403)
   if (input.client === 'DRIVER_WEB' && role !== 'DRIVER') throw new PushDeviceError('Cliente não permitido para este perfil', 403)
+  return { installationId, fid, client: input.client }
+}
+
+export async function disablePushDeviceTarget(
+  tx: DbTransaction,
+  deviceId: string,
+  failureClass: string,
+  now = new Date(),
+) {
+  await tx.update(pushDevices).set({
+    enabled: false,
+    targetId: null,
+    disabledAt: now,
+    lastFailureClass: failureClass,
+    updatedAt: now,
+  }).where(eq(pushDevices.id, deviceId))
+  await tx.update(pushOutbox).set({
+    status: 'DISABLED',
+    leasedUntil: null,
+    failureClass,
+    updatedAt: now,
+  }).where(and(
+    eq(pushOutbox.deviceId, deviceId),
+    inArray(pushOutbox.status, [...NON_TERMINAL_DELIVERIES]),
+  ))
+}
+
+export async function disablePushDevicesForPrincipal(
+  tx: DbTransaction,
+  userId: string,
+  client: PushClient,
+  failureClass: string,
+  now = new Date(),
+) {
+  const devices = await tx.select({ id: pushDevices.id }).from(pushDevices)
+    .where(and(eq(pushDevices.userId, userId), eq(pushDevices.client, client)))
+    .for('update')
+  for (const device of devices) await disablePushDeviceTarget(tx, device.id, failureClass, now)
 }
 
 export async function registerPushDevice(
   db: Db,
   userId: string,
   role: string,
-  input: { installationId: string; client: PushClient; token: string },
+  rawInput: RegisterPushDeviceInput,
 ) {
-  validate(input, role)
+  const input = validate(rawInput, role)
   const now = new Date()
   return db.transaction(async (tx) => {
-    await tx.update(pushDevices).set({
-      enabled: false,
-      disabledAt: now,
-      updatedAt: now,
-      lastFailureClass: 'TOKEN_REPLACED',
-    }).where(and(eq(pushDevices.token, input.token), eq(pushDevices.userId, userId)))
-    await tx.update(pushDevices).set({
-      enabled: false,
-      disabledAt: now,
-      updatedAt: now,
-      lastFailureClass: 'TOKEN_REASSIGNED',
-    }).where(and(eq(pushDevices.token, input.token), ne(pushDevices.userId, userId)))
+    const installationLabel = `push-installation:${userId}:${input.installationId}`
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${installationLabel}, 0))`)
+    const [knownInstallation] = await tx.select({ targetId: pushDevices.targetId }).from(pushDevices).where(and(
+      eq(pushDevices.userId, userId),
+      eq(pushDevices.installationId, input.installationId),
+    )).limit(1)
+    const targetLabels = [...new Set([
+      input.fid,
+      ...(knownInstallation?.targetId ? [knownInstallation.targetId] : []),
+    ])].sort().map((fid) => `push-fid:${fid}`)
+    for (const label of targetLabels) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${label}, 0))`)
+    }
+
+    const matching = await tx.select().from(pushDevices).where(or(
+      eq(pushDevices.targetId, input.fid),
+      and(eq(pushDevices.userId, userId), eq(pushDevices.installationId, input.installationId)),
+    )).for('update')
+    const current = matching.find((device) => device.userId === userId && device.installationId === input.installationId)
+    for (const device of matching) {
+      if (device.id !== current?.id && device.targetId === input.fid) {
+        await disablePushDeviceTarget(tx, device.id, 'TARGET_REASSIGNED', now)
+      }
+    }
+
     const [device] = await tx.insert(pushDevices).values({
       userId,
       client: input.client,
       installationId: input.installationId,
-      token: input.token,
+      targetKind: 'FCM_FID',
+      targetId: input.fid,
       enabled: true,
       lastSeenAt: now,
       disabledAt: null,
@@ -53,7 +116,8 @@ export async function registerPushDevice(
       target: [pushDevices.userId, pushDevices.installationId],
       set: {
         client: input.client,
-        token: input.token,
+        targetKind: 'FCM_FID',
+        targetId: input.fid,
         enabled: true,
         lastSeenAt: now,
         disabledAt: null,
@@ -62,18 +126,29 @@ export async function registerPushDevice(
         updatedAt: now,
       },
     }).returning({ id: pushDevices.id })
-    return { id: device!.id }
+    if (!device) throw new PushDeviceError('Dispositivo não registrado')
+    return { id: device.id }
   })
 }
 
-export async function unregisterPushDevice(db: Db, userId: string, installationId: string) {
-  if (!/^[A-Z0-9._:-]{8,160}$/i.test(installationId)) throw new PushDeviceError('Instalação inválida')
-  await db.update(pushDevices).set({ enabled: false, disabledAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(pushDevices.userId, userId), eq(pushDevices.installationId, installationId)))
+export async function unregisterPushDevice(
+  db: Db,
+  userId: string,
+  rawInstallationId: string,
+  failureClass = 'DEVICE_REVOKED',
+) {
+  const installationId = rawInstallationId.trim()
+  if (!INSTALLATION_ID.test(installationId)) throw new PushDeviceError('Instalação inválida')
+  await db.transaction(async (tx) => {
+    const devices = await tx.select({ id: pushDevices.id }).from(pushDevices).where(and(
+      eq(pushDevices.userId, userId),
+      eq(pushDevices.installationId, installationId),
+    )).for('update')
+    for (const device of devices) await disablePushDeviceTarget(tx, device.id, failureClass)
+  })
   return { ok: true as const }
 }
 
 export async function disablePushDevice(db: Db, deviceId: string, failureClass: string) {
-  await db.update(pushDevices).set({ enabled: false, disabledAt: new Date(), lastFailureClass: failureClass, updatedAt: new Date() })
-    .where(eq(pushDevices.id, deviceId))
+  await db.transaction((tx) => disablePushDeviceTarget(tx, deviceId, failureClass))
 }

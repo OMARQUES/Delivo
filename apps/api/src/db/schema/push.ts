@@ -1,16 +1,19 @@
-import { boolean, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import { boolean, check, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { orders } from './orders'
 import { users } from './users'
 
 export const pushClient = pgEnum('push_client', ['STORE_WEB', 'DRIVER_WEB'])
 export const pushDeliveryStatus = pgEnum('push_delivery_status', ['PENDING', 'PROCESSING', 'SENT', 'FAILED', 'DISABLED'])
+export const pushTargetKind = pgEnum('push_target_kind', ['FCM_FID'])
 
 export const pushDevices = pgTable('push_devices', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   client: pushClient('client').notNull(),
   installationId: text('installation_id').notNull(),
-  token: text('token').notNull(),
+  targetKind: pushTargetKind('target_kind').notNull().default('FCM_FID'),
+  targetId: text('target_id'),
   enabled: boolean('enabled').notNull().default(true),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
   disabledAt: timestamp('disabled_at', { withTimezone: true }),
@@ -20,7 +23,8 @@ export const pushDevices = pgTable('push_devices', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('push_devices_user_installation_unique').on(t.userId, t.installationId),
-  uniqueIndex('push_devices_token_unique').on(t.token),
+  uniqueIndex('push_devices_target_unique').on(t.targetId).where(sql`${t.targetId} is not null`),
+  check('push_devices_enabled_target_check', sql`not ${t.enabled} or ${t.targetId} is not null`),
 ])
 
 export const pushOutbox = pgTable('push_outbox', {

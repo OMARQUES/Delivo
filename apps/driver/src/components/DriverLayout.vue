@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../lib/api'
-import { enablePush, pushConfigured } from '../lib/push'
+import { enablePush, pushConfigured, refreshPushRegistration, stopPushForegroundListener } from '../lib/push'
 import { useAuthStore } from '../stores/auth'
 import { findStartOccurrence } from '@delivery/shared'
 import { formatBRL } from '@delivery/shared/constants'
@@ -113,6 +113,7 @@ const soon = computed(() => nextShift.value != null && nextShift.value.minutesUn
 provide('reloadDriverBar', loadShift)
 
 onMounted(async () => {
+  void refreshPushRegistration()
   try {
     const me = await api<{ isAvailable: boolean; pixKey?: string | null }>('/driver/me')
     isAvailable.value = me.isAvailable
@@ -124,7 +125,7 @@ onMounted(async () => {
   clock = setInterval(() => { now.value = Date.now() }, 1_000)
   syncClock = setInterval(() => { void loadShift() }, 15_000)
 })
-onBeforeUnmount(() => { clearInterval(clock); clearInterval(syncClock) })
+onBeforeUnmount(() => { clearInterval(clock); clearInterval(syncClock); stopPushForegroundListener() })
 
 async function toggle() {
   saving.value = true
@@ -227,10 +228,6 @@ async function savePixKey() {
 }
 
 async function logout() {
-  const installationId = localStorage.getItem('delivery.push.installation.driver')
-  if (installationId) {
-    await api(`/me/push-devices/${encodeURIComponent(installationId)}`, { method: 'DELETE' }).catch(() => undefined)
-  }
   await auth.logout()
   await router.replace('/login')
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { enablePush, pushConfigured } from '../../lib/push'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { enablePush, pushConfigured, refreshPushRegistration, stopPushForegroundListener } from '../../lib/push'
 
 const showPushButton = ref(pushConfigured())
 const pushMessage = ref('')
@@ -11,6 +11,8 @@ async function onEnablePush() {
   else if (result === 'unsupported') pushMessage.value = 'Este navegador não suporta alertas.'
   else pushMessage.value = 'Alertas ainda não configurados.'
 }
+onMounted(() => { void refreshPushRegistration() })
+onBeforeUnmount(stopPushForegroundListener)
 </script>
 
 <template>

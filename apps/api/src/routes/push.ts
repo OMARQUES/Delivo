@@ -9,7 +9,11 @@ export const pushRoutes = createRouter()
 pushRoutes.use('/me/push-devices', authMiddleware)
 pushRoutes.use('/me/push-devices/*', authMiddleware)
 
-const Installation = z.object({ installationId: z.string().trim().min(8).max(160), client: z.enum(['STORE_WEB', 'DRIVER_WEB']), token: z.string().min(20).max(4096) })
+const Installation = z.object({
+  installationId: z.string().trim().regex(/^[A-Z0-9._:-]{8,160}$/i),
+  client: z.enum(['STORE_WEB', 'DRIVER_WEB']),
+  fid: z.string().trim().regex(/^[A-Z0-9_-]{8,256}$/i),
+})
 const InstallationParam = z.object({ installationId: z.string().trim().min(8).max(160) })
 const Out = z.object({ id: z.string().uuid() }).or(z.object({ ok: z.literal(true) }))
 

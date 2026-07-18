@@ -1,8 +1,9 @@
 import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { drivers, pushDevices, refreshTokens, stores, users } from '../db/schema'
+import { drivers, refreshTokens, stores, users } from '../db/schema'
 import type { DbTx } from '../db/types'
 import type { AccessTokenPayload } from '../lib/tokens'
+import { disablePushDevicesForPrincipal } from '../push/device.service'
 
 export type LivePrincipal = {
   sub: string
@@ -142,10 +143,7 @@ export async function setDriverAccountStatus(
         .update(drivers)
         .set({ isAvailable: false })
         .where(eq(drivers.userId, userId))
-      await tx
-        .update(pushDevices)
-        .set({ enabled: false, disabledAt: now, lastFailureClass: 'ACCOUNT_BLOCKED', updatedAt: now })
-        .where(eq(pushDevices.userId, userId))
+      await disablePushDevicesForPrincipal(tx, userId, 'DRIVER_WEB', 'ACCOUNT_BLOCKED', now)
     }
     return updated ?? null
   })

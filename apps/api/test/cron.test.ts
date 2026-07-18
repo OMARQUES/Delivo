@@ -136,9 +136,9 @@ describe('cancelStalePendingOrders', () => {
   it('cancels only PENDING older than cutoff, adds SYSTEM event', async () => {
     const { order: fresh } = await createOrder(testDb, customerId, checkout())
     const { order: stale } = await createOrder(testDb, customerId, checkout())
-    await testDb.execute(sql`update orders set created_at = now() - interval '31 minutes' where id = ${stale.id}`)
+    await testDb.execute(sql`update orders set created_at = now() - interval '31 minutes', store_acceptance_deadline_at = now() - interval '1 minute' where id = ${stale.id}`)
     const { order: accepted } = await createOrder(testDb, customerId, checkout())
-    await testDb.execute(sql`update orders set created_at = now() - interval '31 minutes', status = 'ACCEPTED' where id = ${accepted.id}`)
+    await testDb.execute(sql`update orders set created_at = now() - interval '31 minutes', store_acceptance_deadline_at = now() - interval '1 minute', status = 'ACCEPTED' where id = ${accepted.id}`)
 
     const n = await cancelStalePendingOrders(testDb, 30)
     expect(n).toBe(1)
@@ -164,7 +164,7 @@ describe('cancelStalePendingOrders', () => {
   it('claims stale pending orders in bounded batches without duplicate dispositions', async () => {
     const stale = await Promise.all(Array.from({ length: 3 }, async () => {
       const { order } = await createOrder(testDb, customerId, checkout())
-      await testDb.execute(sql`update orders set created_at = now() - interval '31 minutes' where id = ${order.id}`)
+      await testDb.execute(sql`update orders set created_at = now() - interval '31 minutes', store_acceptance_deadline_at = now() - interval '1 minute' where id = ${order.id}`)
       return order
     }))
     expect(await cancelStalePendingOrders(testDb, 30, 2)).toBe(2)

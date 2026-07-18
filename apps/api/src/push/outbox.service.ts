@@ -1,12 +1,24 @@
-import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, lte, or } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
-import { driverShifts, drivers, pushDevices, pushOutbox, storeDrivers } from '../db/schema'
+import { driverShifts, drivers, pushDevices, pushOutbox, storeDrivers, stores, users } from '../db/schema'
 import type { Env } from '../env'
-import { disablePushDevice } from './device.service'
-import { sendPushToken } from './fcm-sender'
+import { disablePushDeviceTarget } from './device.service'
+import { getFcmAccessToken, sendFcmDataMessage, type AccessTokenOutcome, type FcmSendOutcome, type PushPayload } from './fcm-sender'
 
 const LEASE_MS = 2 * 60_000
-const RETRY_DELAYS_MS = [0, 60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const
+const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const
+const MAX_ATTEMPTS = 5
+
+export type PushDispatchOptions = {
+  ids?: readonly string[]
+  limit: number
+  externalRequestBudget: number
+  concurrency: number
+  now?: Date
+  random?: () => number
+  getAccessToken?: typeof getFcmAccessToken
+  sendMessage?: typeof sendFcmDataMessage
+}
 
 export type CancellationPushInput = {
   orderId: string | null
@@ -46,14 +58,19 @@ async function driverOfferRecipients(tx: Db | DbTransaction, input: DriverOfferP
   return rows.map((row) => row.userId)
 }
 
-export async function enqueueDriverOfferPush(tx: Db | DbTransaction, input: DriverOfferPushInput) {
+export async function enqueueDriverOfferPush(tx: Db | DbTransaction, input: DriverOfferPushInput): Promise<string[]> {
   const recipientIds = await driverOfferRecipients(tx, input)
-  if (recipientIds.length === 0) return
+  if (recipientIds.length === 0) return []
   const devices = await tx.select({ id: pushDevices.id, userId: pushDevices.userId }).from(pushDevices)
-    .where(and(inArray(pushDevices.userId, recipientIds), eq(pushDevices.enabled, true), eq(pushDevices.client, 'DRIVER_WEB')))
+    .where(and(
+      inArray(pushDevices.userId, recipientIds),
+      eq(pushDevices.enabled, true),
+      eq(pushDevices.client, 'DRIVER_WEB'),
+    ))
+  if (devices.length === 0) return []
   const referenceId = input.orderId ?? input.batchId ?? null
   const referenceKind = input.orderId ? 'ORDER' : input.batchId ? 'BATCH' : null
-  await tx.insert(pushOutbox).values(devices.map((device) => ({
+  const inserted = await tx.insert(pushOutbox).values(devices.map((device) => ({
     eventKey: `driver-offer:${input.target}:${referenceKind ?? 'UNKNOWN'}:${referenceId ?? 'none'}:${device.userId}`,
     recipientUserId: device.userId,
     deviceId: device.id,
@@ -63,20 +80,24 @@ export async function enqueueDriverOfferPush(tx: Db | DbTransaction, input: Driv
     orderId: input.orderId ?? null,
     reasonCode: 'DRIVER_OFFER',
     requiresReturn: false,
-  }))).onConflictDoNothing({ target: [pushOutbox.eventKey, pushOutbox.deviceId] })
+  }))).onConflictDoNothing({ target: [pushOutbox.eventKey, pushOutbox.deviceId] }).returning({ id: pushOutbox.id })
+  return inserted.map((row) => row.id)
 }
 
-export async function enqueueOrderCancellationPush(tx: DbTransaction, input: CancellationPushInput) {
+export async function enqueueOrderCancellationPush(tx: DbTransaction, input: CancellationPushInput): Promise<string[]> {
   const recipients = [
-    { userId: input.storeOwnerId, audience: 'store' },
-    ...(input.driverId ? [{ userId: input.driverId, audience: 'driver' }] : []),
+    { userId: input.storeOwnerId, audience: 'store', client: 'STORE_WEB' as const },
+    ...(input.driverId ? [{ userId: input.driverId, audience: 'driver', client: 'DRIVER_WEB' as const }] : []),
   ]
+  const ids: string[] = []
   for (const recipient of recipients) {
-    if (!recipient.userId) continue
-    const devices = await tx.select({ id: pushDevices.id }).from(pushDevices)
-      .where(and(eq(pushDevices.userId, recipient.userId), eq(pushDevices.enabled, true)))
+    const devices = await tx.select({ id: pushDevices.id }).from(pushDevices).where(and(
+      eq(pushDevices.userId, recipient.userId),
+      eq(pushDevices.client, recipient.client),
+      eq(pushDevices.enabled, true),
+    ))
     if (devices.length === 0) continue
-    await tx.insert(pushOutbox).values(devices.map((device) => ({
+    const inserted = await tx.insert(pushOutbox).values(devices.map((device) => ({
       eventKey: `order-cancelled:${input.orderId}:${recipient.audience}:${recipient.userId}`,
       recipientUserId: recipient.userId,
       deviceId: device.id,
@@ -84,90 +105,170 @@ export async function enqueueOrderCancellationPush(tx: DbTransaction, input: Can
       orderId: input.orderId,
       reasonCode: input.reasonCode,
       requiresReturn: input.requiresReturn,
-    }))).onConflictDoNothing({ target: [pushOutbox.eventKey, pushOutbox.deviceId] })
+    }))).onConflictDoNothing({ target: [pushOutbox.eventKey, pushOutbox.deviceId] }).returning({ id: pushOutbox.id })
+    ids.push(...inserted.map((row) => row.id))
   }
+  return ids
 }
 
-type Claimed = typeof pushOutbox.$inferSelect & { token: string; client: 'STORE_WEB' | 'DRIVER_WEB' }
+type OutboxRow = typeof pushOutbox.$inferSelect
+type Eligible = { targetId: string; client: 'STORE_WEB' | 'DRIVER_WEB' }
+type Claimed = { row: OutboxRow; targetId: string; client: Eligible['client']; leaseUntil: Date }
 
-async function claimPush(db: Db, id: string, now: Date): Promise<{ row: Claimed; leaseUntil: Date } | null> {
-  const leaseUntil = new Date(now.getTime() + LEASE_MS)
-  const nowIso = now.toISOString()
-  const result = await db.execute<{ id: string }>(sql`
-    WITH candidate AS (
-      SELECT id FROM push_outbox
-      WHERE id = ${id}
-        AND (
-          (status = 'PENDING' AND next_attempt_at <= ${nowIso}::timestamptz)
-          OR (status = 'PROCESSING' AND leased_until <= ${nowIso}::timestamptz)
-        )
-      FOR UPDATE SKIP LOCKED
-    )
-    UPDATE push_outbox AS item
-    SET status = 'PROCESSING', leased_until = ${leaseUntil.toISOString()}::timestamptz, updated_at = ${nowIso}::timestamptz
-    FROM candidate
-    WHERE item.id = candidate.id
-    RETURNING item.id
-  `)
-  if (!result[0]) return null
-  const [row] = await db.select({ outbox: pushOutbox, token: pushDevices.token, client: pushDevices.client })
-    .from(pushOutbox).innerJoin(pushDevices, eq(pushDevices.id, pushOutbox.deviceId))
-    .where(eq(pushOutbox.id, id)).limit(1)
-  return row ? { row: { ...row.outbox, token: row.token, client: row.client }, leaseUntil } : null
-}
-
-function ownsLease(row: Claimed, leaseUntil: Date) {
-  return and(eq(pushOutbox.id, row.id), eq(pushOutbox.status, 'PROCESSING'), eq(pushOutbox.leasedUntil, leaseUntil))
-}
-
-function payload(row: Claimed) {
-  const offer = row.kind === 'DRIVER_OFFER'
-  return {
-    title: offer ? 'Nova entrega disponível' : row.requiresReturn ? 'Cancelamento: devolução necessária' : 'Pedido cancelado',
-    body: offer ? 'Há uma nova entrega aguardando sua resposta.' : row.requiresReturn ? 'O pedido foi cancelado. Siga as instruções para devolver o pedido à loja.' : 'O pedido foi cancelado e não precisa de ação adicional.',
-    data: {
-      kind: row.kind,
-      orderId: row.orderId ?? (row.referenceKind === 'ORDER' ? row.referenceId ?? '' : ''),
-      batchId: row.referenceKind === 'BATCH' ? row.referenceId ?? '' : '',
-      status: offer ? 'OFFERED' : 'CANCELLED',
-      reasonCode: row.reasonCode,
-      requiresReturn: String(row.requiresReturn),
-      path: row.client === 'STORE_WEB' ? '/loja/pedidos' : '/entregas',
-      tag: `order-cancelled:${row.orderId ?? ''}`,
-    },
+async function eligibility(tx: Db | DbTransaction, row: OutboxRow): Promise<Eligible | null> {
+  const [candidate] = await tx.select({
+    targetId: pushDevices.targetId,
+    enabled: pushDevices.enabled,
+    deviceUserId: pushDevices.userId,
+    client: pushDevices.client,
+    role: users.role,
+    userStatus: users.status,
+    storeStatus: stores.securityStatus,
+  }).from(pushDevices)
+    .innerJoin(users, eq(users.id, pushDevices.userId))
+    .leftJoin(stores, eq(stores.ownerUserId, users.id))
+    .where(eq(pushDevices.id, row.deviceId))
+    .limit(1)
+  if (!candidate?.enabled || !candidate.targetId || candidate.deviceUserId !== row.recipientUserId || candidate.userStatus !== 'ACTIVE') return null
+  if (candidate.client === 'STORE_WEB') {
+    return candidate.role === 'STORE' && candidate.storeStatus === 'ACTIVE'
+      ? { targetId: candidate.targetId, client: candidate.client }
+      : null
   }
+  return candidate.client === 'DRIVER_WEB' && candidate.role === 'DRIVER'
+    ? { targetId: candidate.targetId, client: candidate.client }
+    : null
 }
 
-async function finish(db: Db, row: Claimed, leaseUntil: Date, now: Date, status: 'SENT' | 'FAILED' | 'DISABLED', failureClass: string | null, attemptCount: number) {
-  await db.update(pushOutbox).set({ status, failureClass, attemptCount, leasedUntil: null, sentAt: status === 'SENT' ? now : null, updatedAt: now })
-    .where(ownsLease(row, leaseUntil))
+async function claimPush(db: Db, id: string, now: Date): Promise<Claimed | null> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(pushOutbox).where(and(
+      eq(pushOutbox.id, id),
+      or(
+        and(eq(pushOutbox.status, 'PENDING'), lte(pushOutbox.nextAttemptAt, now)),
+        and(eq(pushOutbox.status, 'PROCESSING'), lte(pushOutbox.leasedUntil, now)),
+      ),
+    )).for('update', { skipLocked: true }).limit(1)
+    if (!row) return null
+    const allowed = await eligibility(tx, row)
+    if (!allowed) {
+      await tx.update(pushOutbox).set({ status: 'DISABLED', leasedUntil: null, failureClass: 'PRINCIPAL_INELIGIBLE', updatedAt: now })
+        .where(eq(pushOutbox.id, row.id))
+      return null
+    }
+    const leaseUntil = new Date(now.getTime() + LEASE_MS)
+    await tx.update(pushOutbox).set({ status: 'PROCESSING', leasedUntil: leaseUntil, updatedAt: now }).where(eq(pushOutbox.id, row.id))
+    return { row, ...allowed, leaseUntil }
+  })
 }
 
-async function dispatchOne(db: Db, env: Env, row: Claimed, leaseUntil: Date, now: Date) {
-  const result = await sendPushToken(env.FIREBASE_PROJECT_ID, env.FIREBASE_SERVICE_ACCOUNT, row.token, payload(row))
-  const attempts = row.attemptCount + 1
-  if (result === 'SENT') return finish(db, row, leaseUntil, now, 'SENT', null, attempts)
-  if (result === 'DISABLE') {
-    await finish(db, row, leaseUntil, now, 'DISABLED', 'TOKEN_INVALID', attempts)
-    return disablePushDevice(db, row.deviceId, 'TOKEN_INVALID')
-  }
-  if (result === 'CONFIG') return finish(db, row, leaseUntil, now, 'FAILED', 'CONFIG', attempts)
-  const nextDelay = RETRY_DELAYS_MS[Math.min(attempts, RETRY_DELAYS_MS.length - 1)]!
-  if (attempts >= RETRY_DELAYS_MS.length) return finish(db, row, leaseUntil, now, 'FAILED', 'RETRY_EXHAUSTED', attempts)
-  await db.update(pushOutbox).set({ status: 'PENDING', failureClass: 'TRANSIENT', attemptCount: attempts, nextAttemptAt: new Date(now.getTime() + nextDelay), leasedUntil: null, updatedAt: now }).where(ownsLease(row, leaseUntil))
+function ownsLease(claim: Claimed) {
+  return and(eq(pushOutbox.id, claim.row.id), eq(pushOutbox.status, 'PROCESSING'), eq(pushOutbox.leasedUntil, claim.leaseUntil))
 }
 
-export async function dispatchDuePushOutbox(db: Db, env: Env, now = new Date(), limit = 50) {
-  const due = await db.select({ id: pushOutbox.id }).from(pushOutbox).where(or(
+function payload(claim: Claimed): PushPayload {
+  const offer = claim.row.kind === 'DRIVER_OFFER'
+  return { data: {
+    kind: offer ? 'DRIVER_OFFER' : 'ORDER_CANCELLED',
+    orderId: claim.row.orderId ?? (claim.row.referenceKind === 'ORDER' ? claim.row.referenceId ?? '' : ''),
+    batchId: claim.row.referenceKind === 'BATCH' ? claim.row.referenceId ?? '' : '',
+    status: offer ? 'OFFERED' : 'CANCELLED',
+    reasonCode: claim.row.reasonCode,
+    requiresReturn: String(claim.row.requiresReturn),
+    path: claim.client === 'STORE_WEB' ? '/loja/pedidos' : '/entregas',
+    tag: offer ? `driver-offer:${claim.row.referenceId ?? ''}` : `order-cancelled:${claim.row.orderId ?? ''}`,
+  } }
+}
+
+async function terminal(db: Db, claim: Claimed, now: Date, status: 'SENT' | 'FAILED' | 'DISABLED', failureClass: string | null, attempts: number) {
+  await db.update(pushOutbox).set({
+    status, failureClass, attemptCount: attempts, leasedUntil: null,
+    sentAt: status === 'SENT' ? now : null, updatedAt: now,
+  }).where(ownsLease(claim))
+}
+
+async function retry(db: Db, claim: Claimed, outcome: Extract<FcmSendOutcome | AccessTokenOutcome, { kind: 'RETRY' }>, now: Date, random: () => number) {
+  const attempts = claim.row.attemptCount + 1
+  if (attempts >= MAX_ATTEMPTS) return terminal(db, claim, now, 'FAILED', 'RETRY_EXHAUSTED', attempts)
+  const floor = RETRY_DELAYS_MS[Math.min(attempts - 1, RETRY_DELAYS_MS.length - 1)]!
+  const base = Math.max(floor, outcome.retryAfterMs ?? 0)
+  const delay = Math.min(3_600_000, base + Math.floor(base * 0.2 * Math.max(0, Math.min(1, random()))))
+  await db.update(pushOutbox).set({
+    status: 'PENDING', failureClass: 'TRANSIENT', attemptCount: attempts,
+    nextAttemptAt: new Date(now.getTime() + delay), leasedUntil: null, updatedAt: now,
+  }).where(ownsLease(claim))
+}
+
+async function mapConcurrent<T>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<void>) {
+  let cursor = 0
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++]
+      if (item !== undefined) await fn(item)
+    }
+  }))
+}
+
+export async function dispatchDuePushOutbox(db: Db, env: Env, options: PushDispatchOptions) {
+  const now = options.now ?? new Date()
+  const maxTargets = Math.max(0, Math.min(options.limit, options.externalRequestBudget - 1, 100))
+  const ids = [...new Set(options.ids ?? [])]
+  const dueCondition = or(
     and(eq(pushOutbox.status, 'PENDING'), lte(pushOutbox.nextAttemptAt, now)),
     and(eq(pushOutbox.status, 'PROCESSING'), lte(pushOutbox.leasedUntil, now)),
-  )).orderBy(asc(pushOutbox.createdAt)).limit(Math.max(1, Math.min(limit, 100)))
-  let claimed = 0
+  )
+  const query = db.select({ id: pushOutbox.id }).from(pushOutbox)
+    .where(ids.length > 0 ? and(inArray(pushOutbox.id, ids), dueCondition) : dueCondition)
+    .orderBy(asc(pushOutbox.createdAt)).limit(maxTargets)
+  const due = maxTargets > 0 ? await query : []
+  const claims: Claimed[] = []
   for (const item of due) {
     const claim = await claimPush(db, item.id, now)
-    if (!claim) continue
-    claimed++
-    await dispatchOne(db, env, claim.row, claim.leaseUntil, now)
+    if (claim) claims.push(claim)
   }
-  return { claimed }
+  const summary = { claimed: claims.length, attempted: 0, sent: 0, retried: 0, disabled: 0, failed: 0 }
+  if (claims.length === 0) return summary
+
+  const auth = await (options.getAccessToken ?? getFcmAccessToken)(env.FIREBASE_SERVICE_ACCOUNT)
+  if (auth.kind !== 'READY') {
+    for (const claim of claims) {
+      if (auth.kind === 'RETRY') {
+        await retry(db, claim, auth, now, options.random ?? Math.random)
+        summary.retried++
+      } else {
+        await terminal(db, claim, now, 'FAILED', 'CONFIG', claim.row.attemptCount)
+        summary.failed++
+      }
+    }
+    return summary
+  }
+
+  await mapConcurrent(claims, Math.max(1, Math.min(options.concurrency, 5)), async (claim) => {
+    const current = await eligibility(db, claim.row)
+    if (!current || current.targetId !== claim.targetId) {
+      await terminal(db, claim, now, 'DISABLED', 'PRINCIPAL_INELIGIBLE', claim.row.attemptCount)
+      summary.disabled++
+      return
+    }
+    summary.attempted++
+    const result = await (options.sendMessage ?? sendFcmDataMessage)(env.FIREBASE_PROJECT_ID ?? '', auth.bearer, claim.targetId, payload(claim))
+    const attempts = claim.row.attemptCount + 1
+    if (result.kind === 'SENT') {
+      await terminal(db, claim, now, 'SENT', null, attempts)
+      summary.sent++
+    } else if (result.kind === 'DISABLE_TARGET') {
+      await db.transaction(async (tx) => {
+        await tx.update(pushOutbox).set({ status: 'DISABLED', failureClass: result.failureClass, attemptCount: attempts, leasedUntil: null, updatedAt: now }).where(ownsLease(claim))
+        await disablePushDeviceTarget(tx, claim.row.deviceId, result.failureClass, now)
+      })
+      summary.disabled++
+    } else if (result.kind === 'CONFIG') {
+      await terminal(db, claim, now, 'FAILED', 'CONFIG', attempts)
+      summary.failed++
+    } else {
+      await retry(db, claim, result, now, options.random ?? Math.random)
+      summary.retried++
+    }
+  })
+  return summary
 }
