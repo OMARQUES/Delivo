@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
   onMessage: vi.fn(),
   registered: undefined as ((fid: string) => void) | undefined,
   unregistered: undefined as ((fid: string) => void) | undefined,
+  message: undefined as ((message: { data?: Record<string, string> }) => void) | undefined,
+  getSubscription: vi.fn(),
+  unsubscribeSubscription: vi.fn(),
 }))
 
 vi.mock('./api', () => ({ api: mocks.api }))
@@ -34,7 +37,7 @@ function configure() {
   vi.stubEnv('VITE_FIREBASE_PROJECT_ID', 'project')
   vi.stubEnv('VITE_FIREBASE_SENDER_ID', 'sender')
   vi.stubEnv('VITE_FIREBASE_APP_ID', 'app')
-  vi.stubEnv('VITE_FIREBASE_VAPID_KEY', 'vapid')
+  vi.stubEnv('VITE_FIREBASE_VAPID_KEY', 'AQIDBA')
 }
 
 describe('push lifecycle', () => {
@@ -51,11 +54,16 @@ describe('push lifecycle', () => {
       mocks.unregistered = callback
       return vi.fn()
     })
-    mocks.onMessage.mockImplementation(() => vi.fn())
+    mocks.onMessage.mockImplementation((_messaging, callback) => {
+      mocks.message = callback
+      return vi.fn()
+    })
     mocks.register.mockImplementation(async () => { mocks.registered?.('fid_abcdefghijk') })
+    mocks.getSubscription.mockResolvedValue(null)
+    mocks.unsubscribeSubscription.mockResolvedValue(true)
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: { register: vi.fn(async () => ({})) },
+      value: { register: vi.fn(async () => ({ pushManager: { getSubscription: mocks.getSubscription } })) },
     })
     vi.stubGlobal('Notification', { permission: 'granted', requestPermission: vi.fn(async () => 'granted') })
   })
@@ -101,5 +109,44 @@ describe('push lifecycle', () => {
       push.stopPushForegroundListener()
       push.stopPushForegroundListener()
     }).not.toThrow()
+  })
+
+  it('removes a PushSubscription created with a rotated VAPID key before registration', async () => {
+    mocks.getSubscription.mockResolvedValue({
+      options: { applicationServerKey: new Uint8Array([9, 9, 9]).buffer },
+      unsubscribe: mocks.unsubscribeSubscription,
+    })
+
+    const push = await load()
+    await expect(push.enablePush()).resolves.toBe('ok')
+
+    expect(mocks.unsubscribeSubscription).toHaveBeenCalledTimes(1)
+    expect(mocks.unsubscribeSubscription.mock.invocationCallOrder[0]).toBeLessThan(mocks.register.mock.invocationCallOrder[0]!)
+  })
+
+  it('preserves a PushSubscription already using the configured VAPID key', async () => {
+    mocks.getSubscription.mockResolvedValue({
+      options: { applicationServerKey: new Uint8Array([1, 2, 3, 4]).buffer },
+      unsubscribe: mocks.unsubscribeSubscription,
+    })
+
+    const push = await load()
+    await expect(push.enablePush()).resolves.toBe('ok')
+
+    expect(mocks.unsubscribeSubscription).not.toHaveBeenCalled()
+  })
+
+  it('refreshes Store orders only for cancellation foreground messages', async () => {
+    const listener = vi.fn()
+    window.addEventListener('delivery:order-cancelled', listener)
+    const push = await load()
+    await push.enablePush()
+
+    mocks.message?.({ data: { kind: 'DRIVER_OFFER' } })
+    expect(listener).not.toHaveBeenCalled()
+    mocks.message?.({ data: { kind: 'ORDER_CANCELLED', orderId: 'order-1' } })
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    window.removeEventListener('delivery:order-cancelled', listener)
   })
 })

@@ -50,6 +50,35 @@ function workerUrl(config: ReturnType<typeof values>) {
   }).toString()}`
 }
 
+function decodeVapidKey(value: string): Uint8Array {
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/')
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=')
+  return Uint8Array.from(atob(padded), (character) => character.charCodeAt(0))
+}
+
+function matchesVapidKey(subscription: PushSubscription, configuredKey: string): boolean {
+  const current = subscription.options.applicationServerKey
+  if (!current) return false
+  const actual = new Uint8Array(current)
+  const expected = decodeVapidKey(configuredKey)
+  return actual.length === expected.length && actual.every((value, index) => value === expected[index])
+}
+
+async function removeSubscriptionFromPreviousVapid(
+  current: PushRuntime,
+  registration: ServiceWorkerRegistration,
+  configuredKey: string,
+) {
+  const subscription = await registration.pushManager?.getSubscription()
+  if (!subscription || matchesVapidKey(subscription, configuredKey)) return
+
+  // VAPID rotation leaves an origin-level PushSubscription bound to the old
+  // public key. FCM cannot reuse it with the new key, so remove both the
+  // best-effort FID registration and the stale browser subscription first.
+  await current.unregister(current.messaging).catch(() => undefined)
+  await subscription.unsubscribe()
+}
+
 async function runtime(): Promise<PushRuntime> {
   if (!runtimePromise) {
     runtimePromise = (async () => {
@@ -98,9 +127,12 @@ async function registerCurrent(): Promise<PushLifecycleResult> {
       void deleteBackendInstallation().catch(() => undefined)
     }),
     current.onMessage(current.messaging, (message) => {
-      window.dispatchEvent(new CustomEvent('delivery:order-cancelled', { detail: message.data }))
+      if (message.data?.kind === 'ORDER_CANCELLED') {
+        window.dispatchEvent(new CustomEvent('delivery:order-cancelled', { detail: message.data }))
+      }
     }),
   ]
+  await removeSubscriptionFromPreviousVapid(current, registration, config.vapidKey)
   await current.register(current.messaging, {
     vapidKey: config.vapidKey,
     serviceWorkerRegistration: registration,

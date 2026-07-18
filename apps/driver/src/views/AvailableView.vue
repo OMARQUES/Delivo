@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { operationalPollingEnabled } from '@delivery/shared'
 import { formatBRL } from '@delivery/shared/constants'
 import { api } from '../lib/api'
 
@@ -40,6 +41,7 @@ const inShift = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 let known = new Set<string>()
 let firstLoad = true
+const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 
 function beep() {
   try {
@@ -80,10 +82,14 @@ async function load() {
 }
 
 onMounted(() => {
-  load()
-  timer = setInterval(load, 1_000)
+  void load()
+  window.addEventListener('delivery:driver-offer', load)
+  if (pollingEnabled) timer = setInterval(load, 1_000)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+  window.removeEventListener('delivery:driver-offer', load)
+})
 
 async function accept(o: Available) {
   accepting.value = o.orderId

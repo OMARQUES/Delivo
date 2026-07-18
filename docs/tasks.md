@@ -304,9 +304,11 @@ of truth; this correction changes only Store activation feedback.
 unsupported, unconfigured, successful, and runtime-failure states instead of
 appearing inert.
 
-**Scope:** Store push activation state and focused component tests. Do not change
-Firebase credentials, provider state, API push contracts, polling cadence, or
-Driver behavior.
+**Scope:** Store push activation state, stale browser subscription recovery after
+VAPID rotation, focused web/driver push tests, and a local-only environment
+switch that disables operational Store/Driver polling during manual push smoke.
+Do not change Firebase credentials, provider state, API push contracts, or the
+production-default polling behavior.
 
 **Dependencies:** `NOT-CAN-01`, local Firebase public configuration, browser
 notification permission.
@@ -323,18 +325,32 @@ notification permission.
       alerts are active.
 - [ ] Unsupported and unconfigured states are visible and do not trigger API
       registration.
-- [ ] Polling behavior is unchanged.
+- [ ] Polling remains enabled by default and in production unless the explicit
+      local smoke-test switch is set.
+- [ ] A browser PushSubscription created with an old VAPID public key is
+      unsubscribed before registering with the configured key; current-key
+      subscriptions are preserved.
+- [ ] `VITE_DISABLE_POLLING=true` disables Store order/driver-link and Driver
+      availability/delivery/shift network timers after their initial load, while
+      the default and production behavior keep polling enabled.
 
 **Repository evidence (2026-07-18):** focused Store layout suite passed 6/6;
-web suite passed 18 files/78 tests; web typecheck and lint passed; diff check
-passed. The control now reconciles the permission state on mount, exposes
-blocked/unsupported/unconfigured/runtime-failure feedback, and preserves retry
-for transient registration failures.
+VAPID lifecycle and foreground-event suites passed in web (18 files/81 tests)
+and driver (8 files/30 tests); shared polling suite passed (20 files/146 tests).
+The full API suite also passed 86 files/912 tests. Shared, web, and driver
+typechecks, repository lint, production web/driver builds, and diff check passed.
+The control reconciles permission state on mount and preserves retry for
+transient failures. Registration now removes only origin subscriptions whose
+application server key differs from the configured VAPID key. Operational
+polling remains default-on, while the ignored local development files explicitly
+disable its Store/Driver network timers; initial loads and push-driven refreshes
+remain.
 
-**Verification still required:** manual Store browser smoke after changing the
-site notification permission from blocked to allowed, followed by one real
-background cancellation notification. Keep `PARTIAL` until that evidence is
-recorded.
+**Verification still required:** restart both Vite processes so they load the
+ignored local polling switch, then complete one successful Store registration,
+one background Store cancellation, and one Driver offer/cancellation smoke.
+Confirm the Network panel has initial loads and push-driven refreshes but no
+periodic operational requests. Keep `PARTIAL` until that evidence is recorded.
 
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening
 

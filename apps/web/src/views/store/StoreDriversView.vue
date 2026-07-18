@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { operationalPollingEnabled } from '@delivery/shared'
 import { formatBRL, parseBRLToCents } from '@delivery/shared/constants'
 import { api } from '../../lib/api'
 
@@ -24,6 +25,7 @@ const shifts = ref<Shift[]>([])
 const error = ref('')
 const saving = ref(false)
 let refreshTimer: ReturnType<typeof setInterval> | undefined
+const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 
 // convite (novo entregador) — agenda multi-dia: dias marcados usam o mesmo horário
 const form = reactive({ email: '', daily: '', extra: '', days: [1] as number[], start: '09:00', end: '18:00' })
@@ -158,8 +160,11 @@ async function allowReactivation(id: string) {
   try { await api(`/store/me/shifts/${id}/reactivation`, { method: 'POST' }); await load() }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
-onMounted(() => { void load(); refreshTimer = setInterval(() => { void load() }, 15_000) })
-onBeforeUnmount(() => clearInterval(refreshTimer))
+onMounted(() => {
+  void load()
+  if (pollingEnabled) refreshTimer = setInterval(() => { void load() }, 15_000)
+})
+onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
 </script>
 
 <template>

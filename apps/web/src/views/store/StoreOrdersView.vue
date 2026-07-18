@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { operationalPollingEnabled } from '@delivery/shared'
 import {
   BATCH_STATUS_LABELS,
   formatBRL,
@@ -78,6 +79,7 @@ const shifts = ref<ActiveShift[]>([])
 let timer: ReturnType<typeof setInterval> | undefined
 let knownPending = new Set<string>()
 let firstLoad = true
+const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
 
 function beep() {
@@ -129,12 +131,12 @@ async function load() {
 }
 
 onMounted(() => {
-  load()
+  void load()
   window.addEventListener('delivery:order-cancelled', load)
-  timer = setInterval(load, 1_000)
+  if (pollingEnabled) timer = setInterval(load, 1_000)
 })
 onBeforeUnmount(() => {
-  clearInterval(timer)
+  if (timer) clearInterval(timer)
   window.removeEventListener('delivery:order-cancelled', load)
 })
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { operationalPollingEnabled } from '@delivery/shared'
 import {
   DELIVERY_FAIL_REASONS,
   DELIVERY_FAIL_REASON_LABELS,
@@ -50,6 +51,7 @@ const failReason = ref<DeliveryFailReason>('NO_ANSWER')
 const failNote = ref('')
 const uploadingReturnFor = ref<string | null>(null)
 let timer: ReturnType<typeof setInterval> | undefined
+const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 
 async function load() {
   try {
@@ -67,12 +69,12 @@ async function load() {
 }
 
 onMounted(() => {
-  load()
+  void load()
   window.addEventListener('delivery:order-cancelled', load)
-  timer = setInterval(load, 1_000)
+  if (pollingEnabled) timer = setInterval(load, 1_000)
 })
 onBeforeUnmount(() => {
-  clearInterval(timer)
+  if (timer) clearInterval(timer)
   window.removeEventListener('delivery:order-cancelled', load)
 })
 
