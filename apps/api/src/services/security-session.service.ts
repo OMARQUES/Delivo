@@ -3,6 +3,7 @@ import type { Db } from '../db/client'
 import { drivers, refreshTokens, stores, users } from '../db/schema'
 import type { DbTx } from '../db/types'
 import type { AccessTokenPayload } from '../lib/tokens'
+import { disablePushDevicesForPrincipal } from '../push/device.service'
 
 export type LivePrincipal = {
   sub: string
@@ -140,8 +141,9 @@ export async function setDriverAccountStatus(
         .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)))
       await tx
         .update(drivers)
-        .set({ isAvailable: false, fcmToken: null })
+        .set({ isAvailable: false })
         .where(eq(drivers.userId, userId))
+      await disablePushDevicesForPrincipal(tx, userId, 'DRIVER_WEB', 'ACCOUNT_BLOCKED', now)
     }
     return updated ?? null
   })

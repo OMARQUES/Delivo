@@ -1,17 +1,17 @@
 import type { Context } from 'hono'
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
-import { eq } from 'drizzle-orm'
 import { AmendmentProposalSchema, BatchBroadcastSchema, SpecificDriverRequestSchema, StatusUpdateSchema } from '@delivery/shared/schemas'
 import { createRouter } from '../app-factory'
-import { stores } from '../db/schema'
 import type { AppContext } from '../env'
-import { sendPushToTokens } from '../lib/fcm'
+import { enqueueDriverOfferPush } from '../push/outbox.service'
+import { processPushOutboxInBackground } from '../push/background.service'
+import { processPaymentOperationInBackground } from '../payments/operation-background.service'
 import { authMiddleware, requireRole } from '../middleware/auth'
 import { getStoreOrder, listStoreOrders, OrderError } from '../services/order.service'
 import {
-  listAvailableDriverTokens, listShiftDriverTokens, requestDriver, requestDriverOwn,
-  requestDriverSpecific, storeResolveCancelRequest, storeUpdateOrderStatus, withdrawDriverRequest,
+  requestDriver, requestDriverOwn, requestDriverSpecific, storeCancelOrderCommand,
+  storeResolveCancelRequest, storeResolveCancelRequestCommand, storeUpdateOrderStatus, withdrawDriverRequest,
 } from '../services/order-status.service'
 import { getStoreByOwner } from '../services/store.service'
 import { AmendmentError, proposeAmendment, withdrawAmendment } from '../services/amendment.service'
@@ -49,16 +49,29 @@ async function pushForTarget(
   driverUserId: string | undefined,
   data: Record<string, string>,
 ) {
-  const db = c.get('db')
-  const [store] = await db.select({ name: stores.name }).from(stores).where(eq(stores.id, storeId))
-  const tokens = target === 'GENERAL'
-    ? await listAvailableDriverTokens(db)
-    : await listShiftDriverTokens(db, storeId, target === 'SPECIFIC' ? driverUserId : undefined)
-  const push = sendPushToTokens(
-    c.env.FIREBASE_PROJECT_ID, c.env.FIREBASE_SERVICE_ACCOUNT, tokens,
-    { title: target === 'SPECIFIC' ? 'Entrega direcionada a você 📍' : 'Nova entrega disponível! 🛵', body: store?.name ?? 'Uma loja', data },
-  )
-  try { c.executionCtx.waitUntil(push) } catch { await push }
+  await enqueueDriverOfferPush(c.get('db'), {
+    storeId,
+    target,
+    driverUserId,
+    orderId: data.orderId,
+    batchId: data.batchId,
+  })
+}
+
+function scheduleCancellationBackground(
+  c: Context<AppContext>,
+  result: { operationId: string | null; pushOutboxIds: string[] },
+) {
+  try {
+    if (result.operationId) {
+      c.executionCtx.waitUntil(processPaymentOperationInBackground(c.env, result.operationId, new Date()).catch(() => undefined))
+    }
+    if (result.pushOutboxIds.length > 0) {
+      c.executionCtx.waitUntil(processPushOutboxInBackground(c.env, result.pushOutboxIds, new Date()).catch(() => undefined))
+    }
+  } catch {
+    // Durable cron recovery handles adapters without ExecutionContext.
+  }
 }
 
 storeOrderRoutes.openapi(
@@ -239,6 +252,14 @@ storeOrderRoutes.openapi(
   }),
   async (c) => {
     const { to, reason } = c.req.valid('json')
+    if (to === 'CANCELLED') {
+      if (!reason) throw new HTTPException(400, { message: 'Cancelamento exige motivo' })
+      const result = await storeCancelOrderCommand(
+        c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
+      ).catch(rethrow)
+      scheduleCancellationBackground(c, result)
+      return c.json(result.order, 200)
+    }
     const order = await storeUpdateOrderStatus(
       c.get('db'),
       await ownStoreId(c),
@@ -273,17 +294,17 @@ storeOrderRoutes.openapi(
     request: { params: IdParam },
     responses: { 200: { description: 'Cancelado', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) =>
-    c.json(
-      await storeResolveCancelRequest(
+  async (c) => {
+    const result = await storeResolveCancelRequestCommand(
         c.get('db'),
         await ownStoreId(c),
         c.req.valid('param').id,
         true,
         c.get('auth')!.sub,
-      ).catch(rethrow),
-      200,
-    ),
+      ).catch(rethrow)
+    scheduleCancellationBackground(c, result)
+    return c.json(result.order, 200)
+  },
 )
 
 storeOrderRoutes.openapi(

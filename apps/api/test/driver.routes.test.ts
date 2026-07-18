@@ -165,7 +165,6 @@ describe('driver flow via HTTP', () => {
     expect(await ledgerSummary(order.id)).toEqual([])
     expect((await req('/driver/available', {}, customerToken)).status).toBe(403)
     expect((await app.request('/driver/available', {}, env)).status).toBe(401)
-    expect((await req('/driver/me/fcm-token', { method: 'POST', body: JSON.stringify({ token: 'tok-1234567890' }) }, driverToken)).status).toBe(200)
   })
 
   it('unavailable driver sees an empty pool', async () => {

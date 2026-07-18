@@ -70,7 +70,9 @@ async function failedOrder() {
   const [order] = await testDb.insert(orders).values({
     storeId, customerId, status: 'DELIVERY_FAILED', fulfillment: 'DELIVERY', paymentMethod: 'CASH',
     subtotalCents: 1_000, deliveryFeeCents: 500, totalCents: 1_500,
-    driverId, returnPendingAt: new Date(Date.now() - 90 * 60_000), returnDriverPayCents: 500,
+    driverId, driverAssignmentMode: 'GENERAL_POOL', driverAssignmentPayCents: 500,
+    returnPendingAt: new Date(Date.now() - 90 * 60_000), returnReason: 'DELIVERY_FAILED', returnCompensationMode: 'GENERAL_POOL',
+    returnBasePayCents: 500, returnBonusPercent: 50, returnBonusCents: 250, returnTotalPayCents: 750,
     idempotencyKey: crypto.randomUUID(),
   }).returning()
   return order!
@@ -112,7 +114,7 @@ describe('rotas de devolução', () => {
 
     const second = await failedOrder()
     expect((await req(`/admin/orders/${second.id}/confirm-return`, { method: 'POST' }, adminToken)).status).toBe(200)
-    expect(await testDb.select().from(ledgerEntries)).toHaveLength(2)
+    expect(await testDb.select().from(ledgerEntries)).toHaveLength(8)
   })
 
   it('permite só ao driver do pedido declarar a devolução uma vez', async () => {

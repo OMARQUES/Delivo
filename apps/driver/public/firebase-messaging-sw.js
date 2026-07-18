@@ -1,23 +1,60 @@
-/* global importScripts, firebase, self */
-// Service worker do FCM (background). Config duplicada por necessidade - SW não lê import.meta.env.
-// Os valores públicos do Firebase NÃO são segredos. Preencha ao configurar o Firebase (ver README).
-importScripts('https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js')
-importScripts('https://www.gstatic.com/firebasejs/10.13.0/firebase-messaging-compat.js')
+/* global importScripts, firebase, self, URLSearchParams, URL */
+const ALLOWED_PATH = '/entregas'
+const NOTIFICATIONS = {
+  ORDER_CANCELLED: {
+    title: 'Pedido cancelado',
+    body: 'O pedido foi cancelado.',
+    returnBody: 'O pedido foi cancelado. Faça a devolução à loja.',
+  },
+  DRIVER_OFFER: {
+    title: 'Nova entrega disponível',
+    body: 'Há uma nova entrega aguardando sua resposta.',
+  },
+}
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const path = event.notification.data?.path
+  if (path !== ALLOWED_PATH) return
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    const current = windows.find((client) => {
+      try { return new URL(client.url).origin === self.location.origin } catch { return false }
+    })
+    if (current) {
+      if (new URL(current.url).pathname !== path && typeof current.navigate === 'function') {
+        await current.navigate(self.location.origin + path)
+      }
+      await current.focus()
+      return
+    }
+    await self.clients.openWindow(self.location.origin + path)
+  })())
+})
 
+importScripts('https://www.gstatic.com/firebasejs/12.15.0/firebase-app-compat.js')
+importScripts('https://www.gstatic.com/firebasejs/12.15.0/firebase-messaging-compat.js')
+
+const params = new URLSearchParams(self.location.search)
 const config = {
-  apiKey: 'AIzaSyAf5ERsFAEFcDUeSS6CkTQlUi9L7MqXlYU',
-  projectId: 'delivery-573f0',
-  messagingSenderId: '396629807095',
-  appId: '1:396629807095:web:ede75da21b8c90103ea8f2',
+  apiKey: params.get('apiKey') || '',
+  projectId: params.get('projectId') || '',
+  messagingSenderId: params.get('messagingSenderId') || '',
+  appId: params.get('appId') || '',
 }
 
-if (config.apiKey !== 'FILL_ME') {
+if (Object.values(config).every(Boolean)) {
   firebase.initializeApp(config)
-  const messaging = firebase.messaging()
-  messaging.onBackgroundMessage((payload) => {
-    self.registration.showNotification(payload.notification?.title ?? 'Nova entrega!', {
-      body: payload.notification?.body ?? '',
-      data: payload.data,
+  firebase.messaging().onBackgroundMessage((payload) => {
+    const data = payload?.data ?? {}
+    const copy = NOTIFICATIONS[data.kind]
+    if (!copy) return
+    const body = data.kind === 'ORDER_CANCELLED' && data.requiresReturn === 'true'
+      ? copy.returnBody
+      : copy.body
+    self.registration.showNotification(copy.title || 'Nova entrega', {
+      body: body || '',
+      tag: typeof data.tag === 'string' ? data.tag : undefined,
+      data: { path: data.path === ALLOWED_PATH ? ALLOWED_PATH : '' },
     })
   })
 }

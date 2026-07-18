@@ -86,7 +86,7 @@ describe('devolução após falha', () => {
       orderId: order.id, providerOrderId: 'mp-return', method: 'PIX', expectedAmountCents: 5_501, expectedCurrency: 'BRL', expectedCountry: 'BR', expectedApplicationId: 'legacy', expectedAccountId: 'legacy', expectedLiveMode: false, createIdempotencyKey: crypto.randomUUID(), status: 'APPROVED',
     })
     const failed = await failDelivery(testDb, driverId, order.id, { reason: 'NO_ANSWER' })
-    expect(failed).toMatchObject({ status: 'DELIVERY_FAILED', returnDriverPayCents: 501, returnedAt: null })
+    expect(failed).toMatchObject({ status: 'DELIVERY_FAILED', returnReason: 'DELIVERY_FAILED', returnCompensationMode: 'GENERAL_POOL', returnBasePayCents: 501, returnBonusPercent: 50, returnBonusCents: 251, returnTotalPayCents: 752, returnedAt: null })
     expect(failed.returnPendingAt).toBeInstanceOf(Date)
     expect((await testDb.select().from(paymentOperations).where(eq(paymentOperations.type, 'REFUND_FULL'))).length).toBe(1)
     expect((await testDb.select().from(payments).where(eq(payments.orderId, order.id)))[0]!.status).toBe('APPROVED')
@@ -95,7 +95,10 @@ describe('devolução após falha', () => {
 
     await confirmOrderReturn(testDb, storeId, order.id, ownerId)
     const ledger = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, order.id))
-    expect(ledger.map((entry) => [entry.type, entry.amountCents])).toEqual([['DRIVER_DELIVERY_CREDIT', 501]])
+    expect(ledger.map((entry) => [entry.type, entry.amountCents])).toEqual([
+      ['DRIVER_DELIVERY_CREDIT', 501], ['STORE_DRIVER_FEE_DEBIT', -501],
+      ['DRIVER_RETURN_ROUTE_CREDIT', 251], ['STORE_RETURN_ROUTE_DEBIT', -251],
+    ])
     await expect(confirmOrderReturn(testDb, storeId, order.id, ownerId)).rejects.toMatchObject({ status: 409 })
   })
 

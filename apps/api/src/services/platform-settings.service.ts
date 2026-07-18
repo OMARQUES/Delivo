@@ -1,0 +1,78 @@
+import { eq } from 'drizzle-orm'
+import type { Db, DbTransaction } from '../db/client'
+import { platformSettingEvents, platformSettings } from '../db/schema'
+
+export const PLATFORM_SETTINGS_ID = 'GLOBAL'
+export const PLATFORM_SETTINGS_DEFAULTS = {
+  storeAcceptanceTimeoutMinutes: 10,
+  delayedCancellationMinutes: 90,
+  returnRouteBonusPercent: 50,
+} as const
+
+export type PlatformSettings = typeof platformSettings.$inferSelect
+export type PlatformSettingsPatch = Partial<Pick<
+  PlatformSettings,
+  'storeAcceptanceTimeoutMinutes' | 'delayedCancellationMinutes' | 'returnRouteBonusPercent'
+>>
+
+export class PlatformSettingsError extends Error {
+  readonly status = 400
+}
+
+function validate(key: keyof PlatformSettingsPatch, value: number): void {
+  if (!Number.isInteger(value)) throw new PlatformSettingsError(`${key} deve ser inteiro`)
+  if (key === 'storeAcceptanceTimeoutMinutes' && (value < 1 || value > 180)) {
+    throw new PlatformSettingsError(`${key} deve estar entre 1 e 180`)
+  }
+  if (key === 'delayedCancellationMinutes' && (value < 1 || value > 1440)) {
+    throw new PlatformSettingsError(`${key} deve estar entre 1 e 1440`)
+  }
+  if (key === 'returnRouteBonusPercent' && (value < 0 || value > 100)) {
+    throw new PlatformSettingsError(`${key} deve estar entre 0 e 100`)
+  }
+}
+
+export async function getPlatformSettings(db: Db | DbTransaction): Promise<PlatformSettings> {
+  const [row] = await db.select().from(platformSettings).where(eq(platformSettings.id, PLATFORM_SETTINGS_ID)).limit(1)
+  if (row) return row
+  const [created] = await db.insert(platformSettings).values({ id: PLATFORM_SETTINGS_ID, ...PLATFORM_SETTINGS_DEFAULTS }).onConflictDoNothing().returning()
+  if (created) return created
+  const [existing] = await db.select().from(platformSettings).where(eq(platformSettings.id, PLATFORM_SETTINGS_ID)).limit(1)
+  if (!existing) throw new Error('platform settings singleton missing')
+  return existing
+}
+
+export async function updatePlatformSettings(
+  db: Db,
+  actorUserId: string,
+  patch: PlatformSettingsPatch,
+  requestId: string,
+): Promise<PlatformSettings> {
+  const keys = Object.keys(patch) as (keyof PlatformSettingsPatch)[]
+  if (keys.length === 0) throw new PlatformSettingsError('Informe ao menos uma configuração')
+  for (const key of keys) {
+    const value = patch[key]
+    if (value === undefined) continue
+    validate(key, value)
+  }
+  return db.transaction(async (tx) => {
+    let [current] = await tx.select().from(platformSettings).where(eq(platformSettings.id, PLATFORM_SETTINGS_ID)).for('update')
+    if (!current) {
+      ;[current] = await tx.insert(platformSettings).values({ id: PLATFORM_SETTINGS_ID, ...PLATFORM_SETTINGS_DEFAULTS }).returning()
+    }
+    if (!current) throw new Error('platform settings singleton missing')
+    const changes = keys.filter((key) => patch[key] !== undefined && patch[key] !== current[key])
+    if (changes.length === 0) return current
+    const values = Object.fromEntries(changes.map((key) => [key, patch[key]])) as Partial<PlatformSettings>
+    const [updated] = await tx.update(platformSettings).set({ ...values, updatedBy: actorUserId, updatedAt: new Date() }).where(eq(platformSettings.id, PLATFORM_SETTINGS_ID)).returning()
+    if (!updated) throw new Error('platform settings update failed')
+    await tx.insert(platformSettingEvents).values(changes.map((key) => ({
+      key,
+      previousValue: current[key] as number,
+      newValue: patch[key] as number,
+      actorUserId,
+      requestId,
+    })))
+    return updated
+  })
+}

@@ -106,7 +106,8 @@ separate review gates and commits.
 
 ### ORD-CAN-01 — Unified cancellation policy and deadlines
 
-**Status:** `READY`
+**Status:** `PARTIAL`
+**Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P0 before broader staging/payment use
 **Detailed spec:**
 [`2026-07-17-order-cancellation-deadlines-return-route-design.md`](superpowers/specs/2026-07-17-order-cancellation-deadlines-return-route-design.md)
@@ -160,13 +161,22 @@ expiry, batch invariants, `DSP-RET-01` for assigned-driver disposition.
 - [ ] Store queues never expose `AWAITING_PAYMENT`; timed-out orders leave active
       queues.
 
-**Verification still required:** focused state-machine/service/route/cron/batch
-tests, API suite, shared suite, typecheck, lint, build, and manual sandbox refund
-smoke.
+**Repository evidence (2026-07-17):** migration-from-zero passed on a disposable
+local database; focused cancellation/payment/store/batch/return suites passed;
+API 80 files/891 tests passed; shared 19 files/144 tests passed; web 15 files/67
+tests passed; driver 6 files/22 tests passed; workspace typecheck, lint, and
+production build passed. Legacy `drivers.fcmToken` and direct FCM dispatch were
+removed; migration 0034 is idempotent for databases that already applied 0033.
+
+**Verification still required:** explicit disposable local reset followed by
+manual multi-session acceptance-timeout, fast/delayed cancellation, race,
+pool/shift return compensation, and Mercado Pago sandbox refund smoke. No
+provider deployment or Firebase credential provisioning was performed here.
 
 ### DSP-RET-01 — Driver disposition and return-route compensation
 
-**Status:** `READY`
+**Status:** `PARTIAL`
+**Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P0, coupled to `ORD-CAN-01`
 **Detailed spec:** same linked cancellation design.
 
@@ -225,13 +235,19 @@ verifiable milestones.
 - [ ] Return-route data is visible only to the assigned driver, owning store, and
       authorized admin.
 
-**Verification still required:** migration-from-zero test; focused dispatch,
-returns, ledger, settlement, authorization, and concurrency suites; manual tests
-for pool and shift drivers.
+**Repository evidence (2026-07-17):** migration-from-zero passed on a disposable
+local database; dispatch, returns, ledger, settlement, authorization, push, and
+concurrency suites are included in the passing API suite; return compensation is
+frozen and the legacy mutable return-pay field is removed.
+
+**Verification still required:** explicit disposable reset and manual pool/shift
+driver tests covering no-pay, half-fee, custody return, 50% bonus, store debit,
+confirmation idempotence, and push-failure convergence.
 
 ### NOT-CAN-01 — Cancellation warnings and reliable actor notification
 
-**Status:** `READY`
+**Status:** `PARTIAL`
+**Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P1, required before enabling delayed direct cancellation
 **Detailed spec:** same linked cancellation design.
 
@@ -267,8 +283,143 @@ fails.
 - [ ] Web and driver accessibility tests cover focus, labels, keyboard behavior,
       and status announcements.
 
-**Verification still required:** web/driver component tests, route contract tests,
-push-adapter failure tests, polling/manual multi-session smoke.
+**Repository evidence (2026-07-17):** web and driver component suites passed;
+push device/outbox contracts and API authorization passed; cancellation push
+payloads exclude PII and foreground polling remains authoritative. Firebase
+service-worker configuration intentionally remains placeholder-only until the
+staging project is provisioned.
+
+**Verification still required:** staging Firebase public configuration, manual
+multi-session accessibility/notification smoke, and push adapter failure/retry
+validation against the configured provider.
+
+### CAN-PUSH-COR-01 — Cancellation/push production hardening
+
+**Status:** `PARTIAL`
+**Implementation branch:** `feat/order-cancellation-returns`
+**Priority:** P0 before merging the cancellation program or configuring Firebase
+in staging
+**Detailed spec:**
+[`2026-07-17-cancellation-push-production-hardening-design.md`](superpowers/specs/2026-07-17-cancellation-push-production-hardening-design.md)
+
+**Implementation plan:**
+[`2026-07-17-cancellation-push-production-hardening-implementation.md`](superpowers/plans/2026-07-17-cancellation-push-production-hardening-implementation.md)
+
+**Execution:** implemented inline in the isolated
+`.worktrees/order-cancellation-returns` worktree; no subagents, database reset,
+provider mutation, deploy, Queue, or Firebase provisioning was performed.
+
+**Objective:** correct the ten review findings in cancellation concurrency,
+database migration metadata, push identity, revocation, delivery, browser
+lifecycle, and FCM error handling without adding Queue or making push a source of
+truth.
+
+**Scope:**
+
+- Replace deprecated FCM registration-token lifecycle with Firebase Installation
+  ID registration (`register`, `onRegistered`, `unregister`, `onUnregistered`).
+- Make disabled installations release their provider target while preserving
+  delivery history; serialize target/installation reassignment and prevent
+  cross-account delivery.
+- Revalidate device, recipient, user role/status, and store status before each
+  provider call; disable pending work during logout, driver block, and store
+  suspension/closure.
+- Send one data-only message, render one service-worker notification, and allow
+  only the store/driver routes already approved for notification clicks.
+- Classify OAuth/FCM HTTP v1 responses from their status and structured error
+  details; retry transient failures and disable only a provider-confirmed invalid
+  target.
+- Obtain one OAuth bearer per bounded dispatch batch; enforce fetch timeouts,
+  bounded concurrency, lease recovery, `Retry-After`, and Cloudflare external
+  subrequest headroom.
+- Add bounded immediate dispatch through `waitUntil` with an independent database
+  client while retaining cron recovery and polling authority.
+- Complete web/driver permission, mount refresh, logout, account-switch, and
+  configuration validation behavior.
+- Enforce canonical `batch -> order -> payment -> operation` locking with one
+  transaction retry when batch membership changes; claim due unbatched acceptance
+  timeouts using `FOR UPDATE SKIP LOCKED`.
+- Replace the unmerged `0032`-`0034` migration chain with one coherent generated
+  migration and snapshot based on `0031`; no backfill or compatibility path.
+
+**Dependencies and governing decisions:**
+
+- Depends on the current partial implementation of `ORD-CAN-01`, `DSP-RET-01`,
+  and `NOT-CAN-01`; none may be merged before this task passes its automated gate.
+- Firebase uses FID-only targeting. No legacy `getToken`/`deleteToken` path and no
+  migration of existing push registrations are required.
+- The local database is disposable and will be reset only after separate explicit
+  destructive confirmation immediately before manual validation.
+- Use the existing Worker plus `waitUntil` and cron. Do not provision Cloudflare
+  Queue, another Worker, Firebase credentials, staging resources, or deployments.
+- Push remains best effort and contains no PII. Cancellation, refund, return, and
+  driver compensation commits never depend on Firebase success.
+- A provider request already in flight when revocation commits cannot be recalled;
+  provider unregister, pre-send revalidation, sanitized payloads, polling, and API
+  authorization bound this unavoidable race.
+
+**Acceptance criteria:**
+
+- [x] Same installation refresh, FID rotation, same FID on a new installation,
+      account switch, and concurrent registration finish without unique-key
+      errors or more than one active owner of a FID.
+- [x] An outbox row created for user A is never sent after its device/FID is
+      associated with user B.
+- [x] Logout, driver block, store suspension, and store closure disable affected
+      devices and pending deliveries; the dispatcher performs no FCM call for
+      them after revalidation.
+- [x] Claim requires enabled device, non-null FID, matching recipient/user,
+      compatible role/client, active user, and active store for `STORE_WEB`.
+- [x] Exactly one background notification is displayed; foreground delivery
+      emits one application event; notification clicks only focus/open
+      `/loja/pedidos` or `/entregas` on the same origin.
+- [x] FCM `2xx` is sent; provider-confirmed `UNREGISTERED` or FCM-specific invalid
+      target disables; payload/config `400`, `401`, and `403` do not destroy a
+      valid device; network, timeout, `408`, `409`, `429`, and `5xx` retry.
+- [x] OAuth transient/config failures are distinguished, response bodies stay out
+      of logs, `Retry-After` is bounded, and every external fetch has a timeout.
+- [x] Each dispatch batch obtains at most one OAuth bearer, respects its explicit
+      external-subrequest budget, and recovers expired leases without duplicate
+      terminal delivery.
+- [x] Successful HTTP cancellation schedules a bounded independent `waitUntil`
+      kick; failure or interruption converges through the minute cron and polling.
+- [x] Previously granted permission refreshes registration on mount without a
+      prompt; denied permission disables locally known installation; logout tries
+      backend DELETE and Firebase unregister before ending the session regardless
+      of cleanup outcome.
+- [x] Partial Firebase public configuration is reported as `off`; all five public
+      values are required before registration starts; service-worker SDK version
+      drift fails an automated test.
+- [x] Batch membership change rolls back and retries once in canonical lock order;
+      no caller enters cancellation holding a conflicting order/payment lock.
+- [x] Concurrent timeout workers claim different due `PENDING` orders using
+      `FOR UPDATE SKIP LOCKED`; acceptance races are skipped idempotently.
+- [x] Drizzle journal and snapshots end at one coherent `0032`; migrations
+      `0000` through `0032` pass from zero and a second `db:generate` reports no
+      schema changes.
+- [x] Focused API/web/driver/service-worker tests, full tests, typecheck, lint,
+      build, `git diff --check`, and all three Wrangler staging dry-runs pass.
+- [x] `ORD-CAN-01`, `DSP-RET-01`, `NOT-CAN-01`, and this task remain `PARTIAL`
+      until the separate reset/manual matrix and configured Firebase smoke are
+      recorded with sanitized evidence.
+
+**Verification required:** RED/GREEN evidence for every failure class and race;
+clean migration-from-zero; complete repository gate; manual local multi-session
+smoke after explicit reset; configured staging Firebase smoke remains tracked by
+`PUSH-STAGING-01` and is not authorized by this task.
+
+**Automated evidence (2026-07-17):** migration `0000`–`0032` passed from an
+isolated disposable database and a second generation found no schema changes;
+focused race/provider/background/browser suites passed; complete API/shared/web/
+driver suites, typecheck, lint, build, both staging frontend builds, diff check,
+and all three Wrangler staging dry-runs passed. Payload/log searches found no
+PII or secret output. The isolated verification databases were not application
+or staging databases.
+
+**Still pending:** explicit reset confirmation followed by the local
+multi-session cancellation/return matrix, plus configured Firebase staging
+delivery/failure smoke under `PUSH-STAGING-01`. These manual gates keep all four
+program tasks `PARTIAL`.
 
 ---
 

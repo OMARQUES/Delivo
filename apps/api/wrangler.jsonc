@@ -5,7 +5,7 @@
   "compatibility_date": "2026-07-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
-  "triggers": { "crons": ["*/5 * * * *"] },
+  "triggers": { "crons": ["* * * * *"] },
   "vars": {
     "APP_ENV": "local",
     "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174",
@@ -37,7 +37,7 @@
     "staging": {
       "workers_dev": true,
       "preview_urls": false,
-      "triggers": { "crons": ["*/5 * * * *"] },
+      "triggers": { "crons": ["* * * * *"] },
       "vars": {
         "APP_ENV": "staging",
         "ALLOWED_ORIGINS": "https://delivery-web-staging.otavio-marques20.workers.dev,https://delivery-driver-staging.otavio-marques20.workers.dev",

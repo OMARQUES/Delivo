@@ -9,6 +9,8 @@ export const LEDGER_ENTRY_TYPES = [
   'DRIVER_DAILY_RATE_CREDIT',
   'DRIVER_HALF_FEE_CREDIT',
   'STORE_HALF_FEE_DEBIT',
+  'DRIVER_RETURN_ROUTE_CREDIT',
+  'STORE_RETURN_ROUTE_DEBIT',
 ] as const
 export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[number]
 
@@ -23,6 +25,8 @@ export const LEDGER_ENTRY_LABELS: Record<LedgerEntryType, string> = {
   DRIVER_DAILY_RATE_CREDIT: 'Diária do turno',
   DRIVER_HALF_FEE_CREDIT: 'Meia-taxa (deslocamento)',
   STORE_HALF_FEE_DEBIT: 'Meia-taxa do entregador (deslocamento)',
+  DRIVER_RETURN_ROUTE_CREDIT: 'Rota de devolução',
+  STORE_RETURN_ROUTE_DEBIT: 'Rota de devolução (loja)',
 }
 
 export const FINANCE_DOCUMENT_STATUSES = ['OPEN', 'PAID'] as const

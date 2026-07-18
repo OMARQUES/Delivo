@@ -2,11 +2,11 @@ import { and, eq, sql } from 'drizzle-orm'
 import { formatBRL } from '@delivery/shared/constants'
 import type { AmendmentProposalInput } from '@delivery/shared/schemas'
 import type { Db, DbTransaction } from '../db/client'
-import { orderAmendmentItems, orderAmendments, orderItems, orders, payments } from '../db/schema'
+import { deliveryBatches, orderAmendmentItems, orderAmendments, orderItems, orders, payments } from '../db/schema'
 import { addEvent } from './order-events'
 import { enqueuePaymentOperation } from '../payments/operation-queue.service'
 import { providerIdempotencyKey } from '../payments/provider'
-import { enqueueOrderPaymentDisposition } from './payment.service'
+import { cancelLockedOrder } from './order-cancellation.service'
 
 export class AmendmentError extends Error {
   constructor(
@@ -150,6 +150,12 @@ export async function approveAmendment(db: Db, customerId: string, orderId: stri
 
 export async function rejectAmendment(db: Db, customerId: string, orderId: string) {
   const pending = await db.transaction(async (tx) => {
+    const [membership] = await tx.select({ batchId: orders.batchId }).from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.customerId, customerId))).limit(1)
+    if (membership?.batchId) {
+      await tx.select({ id: deliveryBatches.id }).from(deliveryBatches)
+        .where(eq(deliveryBatches.id, membership.batchId)).for('update')
+    }
     const [order] = await tx.select().from(orders)
       .where(and(eq(orders.id, orderId), eq(orders.customerId, customerId))).for('update')
     if (!order) throw new AmendmentError('Pedido não encontrado', 404)
@@ -162,13 +168,14 @@ export async function rejectAmendment(db: Db, customerId: string, orderId: strin
       .returning()
     if (claimed.length === 0) throw new AmendmentError('Alteração não está mais pendente', 409)
 
-    const cancelled = await tx.update(orders)
-      .set({ status: 'CANCELLED', batchId: null, cancelReason: 'Cliente recusou a alteração proposta' })
-      .where(and(eq(orders.id, orderId), eq(orders.status, order.status)))
-      .returning()
-    if (cancelled.length !== 1) throw new AmendmentError('Pedido mudou — recarregue', 409)
-    await enqueueOrderPaymentDisposition(tx, orderId, new Date())
-    await addEvent(tx, orderId, 'CANCELLED', 'CUSTOMER', customerId, 'recusou alteração')
+    await cancelLockedOrder(tx, {
+      orderId,
+      actor: { role: 'CUSTOMER', id: customerId },
+      reasonCode: 'AMENDMENT_REJECTED',
+      expectedPolicy: 'AMENDMENT',
+      requestId: crypto.randomUUID(),
+      now: new Date(),
+    })
     return pending
   })
   return { ...pending, status: 'REJECTED' as const }

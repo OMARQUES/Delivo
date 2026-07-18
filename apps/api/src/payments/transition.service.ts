@@ -4,6 +4,8 @@ import { orderEvents, orders, payments } from '../db/schema'
 import { type ProviderOrderSnapshot } from './provider'
 import { validateSnapshot, type SnapshotDecision } from './snapshot-validation'
 import { ensureCancelledOrderPaymentDisposition } from '../services/payment.service'
+import { getPlatformSettings } from '../services/platform-settings.service'
+import { cancelLockedOrder } from '../services/order-cancellation.service'
 
 type DbTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
 
@@ -37,10 +39,12 @@ async function event(tx: Parameters<Parameters<Db['transaction']>[0]>[0], orderI
 }
 
 export async function applyProviderSnapshotInTransaction(tx: DbTransaction, paymentId: string, snapshot: ProviderOrderSnapshot, now: Date, options: SnapshotTransitionOptions = {}): Promise<TransitionResult> {
-    const [payment] = await tx.select().from(payments).where(eq(payments.id, paymentId)).for('update')
-    if (!payment) throw new Error('payment not found')
-    const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).for('update')
+    const [identity] = await tx.select({ orderId: payments.orderId }).from(payments).where(eq(payments.id, paymentId)).limit(1)
+    if (!identity) throw new Error('payment not found')
+    const [order] = await tx.select().from(orders).where(eq(orders.id, identity.orderId)).for('update')
     if (!order) throw new Error('order not found')
+    const [payment] = await tx.select().from(payments).where(eq(payments.id, paymentId)).for('update')
+    if (!payment || payment.orderId !== order.id) throw new Error('payment not found')
     let decision = validateSnapshot(snapshot, expectedFrom(payment))
     if (decision.kind !== 'REVIEW_REQUIRED' && ((payment.providerOrderId !== null && payment.providerOrderId !== snapshot.providerOrderId) || (payment.providerTransactionId !== null && payment.providerTransactionId !== snapshot.providerTransactionId))) {
       decision = { kind: 'REVIEW_REQUIRED', failureCode: 'MISMATCH_PROVIDER_IDS' }
@@ -106,7 +110,12 @@ export async function applyProviderSnapshotInTransaction(tx: DbTransaction, paym
       }
       if (alreadyApproved) return { changed: false, decision: decision.kind, operationEnqueued: false }
       if (order.status === 'AWAITING_PAYMENT' && options.releaseOrderOnApproval !== false) {
-        await tx.update(orders).set({ status: 'PENDING', updatedAt: now }).where(and(eq(orders.id, order.id), eq(orders.status, 'AWAITING_PAYMENT')))
+        const settings = await getPlatformSettings(tx)
+        await tx.update(orders).set({
+          status: 'PENDING',
+          storeAcceptanceDeadlineAt: new Date(now.getTime() + settings.storeAcceptanceTimeoutMinutes * 60_000),
+          updatedAt: now,
+        }).where(and(eq(orders.id, order.id), eq(orders.status, 'AWAITING_PAYMENT')))
         await event(tx, order.id, 'PENDING', 'pagamento confirmado')
       }
       return { changed: true, decision: decision.kind, operationEnqueued: false }
@@ -116,8 +125,14 @@ export async function applyProviderSnapshotInTransaction(tx: DbTransaction, paym
     const changed = payment.status !== nextStatus
     await tx.update(payments).set({ ...providerFields, status: nextStatus, reconciliationState: 'HEALTHY', reconciliationFailure: null, reconciliationAttemptCount: 0, nextReconcileAt: null }).where(eq(payments.id, payment.id))
     if (changed && order.status === 'AWAITING_PAYMENT') {
-      await tx.update(orders).set({ status: 'CANCELLED', updatedAt: now }).where(and(eq(orders.id, order.id), eq(orders.status, 'AWAITING_PAYMENT')))
-      await event(tx, order.id, 'CANCELLED', 'pagamento não aprovado')
+      await cancelLockedOrder(tx, {
+        orderId: order.id,
+        actor: { role: 'SYSTEM', id: null },
+        reasonCode: nextStatus === 'EXPIRED' ? 'PAYMENT_EXPIRED' : 'PAYMENT_REJECTED',
+        expectedPolicy: 'PAYMENT',
+        requestId: crypto.randomUUID(),
+        now,
+      })
     }
     return { changed, decision: decision.kind, operationEnqueued: false }
 }

@@ -10,7 +10,7 @@ import { app } from '../src/app'
 import { createTestSession } from './helpers/test-db'
 import { loginUser } from '../src/services/auth.service'
 import { drivers, users } from '../src/db/schema'
-import { setAvailability, setFcmToken } from '../src/services/dispatch.service'
+import { setAvailability } from '../src/services/dispatch.service'
 import { eq } from 'drizzle-orm'
 
 const env = {
@@ -153,14 +153,13 @@ describe('/admin/drivers', () => {
       method: 'PATCH', body: JSON.stringify({ status: 'ACTIVE' }),
     })
     await setAvailability(testDb, driverUserId, true)
-    await setFcmToken(testDb, driverUserId, 'secret-device-token')
 
     await req(`/admin/drivers/${driverUserId}/status`, {
       method: 'PATCH', body: JSON.stringify({ status: 'BLOCKED' }),
     })
 
     const [profile] = await testDb.select().from(drivers).where(eq(drivers.userId, driverUserId))
-    expect(profile).toMatchObject({ isAvailable: false, fcmToken: null })
+    expect(profile).toMatchObject({ isAvailable: false })
   })
 
   it('a concurrent block wins over availability and push updates', async () => {
@@ -181,16 +180,13 @@ describe('/admin/drivers', () => {
     })
 
     await blockHasLock
-    const mutations = Promise.allSettled([
-      setAvailability(testDb, driverUserId, true),
-      setFcmToken(testDb, driverUserId, 'late-device-token'),
-    ])
+    const mutations = Promise.allSettled([setAvailability(testDb, driverUserId, true)])
     await new Promise((resolve) => setTimeout(resolve, 25))
     releaseBlock()
     const [, results] = await Promise.all([blocking, mutations])
 
-    expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
+    expect(results.map((result) => result.status)).toEqual(['rejected'])
     const [profile] = await testDb.select().from(drivers).where(eq(drivers.userId, driverUserId))
-    expect(profile).toMatchObject({ isAvailable: false, fcmToken: null })
+    expect(profile).toMatchObject({ isAvailable: false })
   })
 })

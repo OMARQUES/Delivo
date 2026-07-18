@@ -8,11 +8,12 @@ import { dispatchDueOutbox } from './email/outbox.service'
 import { EmailDeliveryError, createResendSender } from './email/resend-sender'
 import { createPaymentProvider } from './payments/mercadopago'
 import { cleanupIdentityState } from './services/identity-cleanup.service'
-import { cancelStalePendingOrders } from './services/order-status.service'
+import { cancelDueStoreAcceptanceOrders } from './services/order-status.service'
 import { runPaymentReconciliation } from './payments/reconciliation.service'
 import { autoApproveStaleShiftDailies } from './services/shift.service'
 import { deleteExpiredRateLimitBuckets } from './security/rate-limit-cleanup'
 import { resolvePayerEmail } from './lib/payer-email'
+import { dispatchDuePushOutbox } from './push/outbox.service'
 
 function emailFailureClass(error: unknown): string {
   if (error instanceof EmailDeliveryError) return error.failureClass
@@ -36,7 +37,7 @@ async function hasDueEmail(db: ReturnType<typeof createDb>['db'], now: Date): Pr
 
 export default {
   fetch: app.fetch,
-  async scheduled(_event: ScheduledEvent, env: Env) {
+  async scheduled(event: ScheduledEvent, env: Env) {
     const { db, client } = createDb(env)
     try {
       const now = new Date()
@@ -59,8 +60,16 @@ export default {
         console.error('cron: falha na limpeza de identidade', { failureClass: 'UNEXPECTED' })
       }
 
-      const n = await cancelStalePendingOrders(db, 30)
-      if (n > 0) console.log(`cron: ${n} pedidos PENDING expirados cancelados`)
+      const scheduledNow = Number.isFinite(event.scheduledTime) ? new Date(event.scheduledTime) : new Date()
+      const acceptance = await cancelDueStoreAcceptanceOrders(db, scheduledNow)
+      if (acceptance.cancelled > 0 || acceptance.failed > 0) console.log('cron: aceite de pedidos processado', acceptance)
+      const push = await dispatchDuePushOutbox(db, env, {
+        limit: 10,
+        externalRequestBudget: 11,
+        concurrency: 3,
+        now,
+      })
+      if (push.claimed > 0) console.log('cron: push outbox processado', push)
       const provider = createPaymentProvider(env)
       if (provider) {
         const reconciliation = await runPaymentReconciliation(db, provider, now, {
@@ -68,6 +77,13 @@ export default {
         }, { eagerPendingPix: shouldEagerlyRefreshPendingPix(env) })
         if (Object.values(reconciliation).some((count) => count > 0)) console.log('cron: pagamentos reconciliados', reconciliation)
       }
+      const recoveredPush = await dispatchDuePushOutbox(db, env, {
+        limit: 10,
+        externalRequestBudget: 11,
+        concurrency: 3,
+        now: new Date(),
+      })
+      if (recoveredPush.claimed > 0) console.log('cron: push outbox recuperado', recoveredPush)
       const dailies = await autoApproveStaleShiftDailies(db)
       if (dailies > 0) console.log(`cron: ${dailies} diárias de turno aprovadas automaticamente`)
       const buckets = await deleteExpiredRateLimitBuckets(db)

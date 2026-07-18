@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { stores } from '../src/db/schema'
+import { pushDevices, pushOutbox, stores } from '../src/db/schema'
+import { registerPushDevice } from '../src/push/device.service'
 import { createActiveStoreTestFixture, type StoreFixtureInput, migrateTestDb, truncateAll, testDb, closeTestDb } from './helpers/test-db'
 import {
   getStoreByOwner, getStoreBySlug, listPublicStores,
@@ -76,6 +77,44 @@ describe('setStoreSecurityStatus', () => {
     const closed = await setStoreSecurityStatus(testDb, store.id, 'CLOSED')
     expect(closed.securityStatus).toBe('CLOSED')
     await expect(setStoreSecurityStatus(testDb, store.id, 'ACTIVE')).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('suspension and closure revoke store FIDs and queued work without reactivation', async () => {
+    const store = await createActiveStoreTestFixture(input)
+    const device = await registerPushDevice(testDb, store.ownerUserId, 'STORE', {
+      installationId: 'suspended-store-device',
+      client: 'STORE_WEB',
+      fid: 'fid_suspended_store_01',
+    })
+    await testDb.insert(pushOutbox).values({
+      eventKey: 'suspended-store-work',
+      recipientUserId: store.ownerUserId,
+      deviceId: device.id,
+      kind: 'ORDER_CANCELLED',
+      reasonCode: 'CUSTOMER_FAST',
+      status: 'PROCESSING',
+      leasedUntil: new Date(Date.now() + 60_000),
+    })
+
+    await setStoreSecurityStatus(testDb, store.id, 'SUSPENDED')
+    expect((await testDb.select().from(pushDevices).where(eq(pushDevices.id, device.id)))[0]).toMatchObject({
+      enabled: false,
+      targetId: null,
+      lastFailureClass: 'STORE_SUSPENDED',
+    })
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.deviceId, device.id)))[0]).toMatchObject({
+      status: 'DISABLED',
+      leasedUntil: null,
+      failureClass: 'STORE_SUSPENDED',
+    })
+
+    await setStoreSecurityStatus(testDb, store.id, 'ACTIVE')
+    expect((await testDb.select().from(pushDevices).where(eq(pushDevices.id, device.id)))[0]).toMatchObject({
+      enabled: false,
+      targetId: null,
+    })
+    await setStoreSecurityStatus(testDb, store.id, 'CLOSED')
+    expect((await testDb.select().from(pushDevices).where(eq(pushDevices.id, device.id)))[0]!.targetId).toBeNull()
   })
 
   it('keeps CLOSED terminal under concurrent close and reactivate requests', async () => {

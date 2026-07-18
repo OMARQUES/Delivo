@@ -1,10 +1,11 @@
 import { and, eq } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { orderEvents, orders, paymentOperations, payments } from '../db/schema'
+import { orders, paymentOperations, payments } from '../db/schema'
 import { PaymentProviderError, type PaymentProvider, type ProviderFailureKind } from './provider'
 import { applyProviderSnapshotInTransaction } from './transition.service'
 import { retryDisposition } from './retry'
 import type { PaymentOperationResultCode } from './operation-queue.service'
+import { cancelLockedOrder } from '../services/order-cancellation.service'
 import { ensureCancelledOrderPaymentDisposition } from '../services/payment.service'
 
 async function markReview(db: Db, operationId: string, failureClass: string, now: Date, observedProviderStatus?: string | null) {
@@ -85,10 +86,17 @@ async function settleSnapshot(
         const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).for('update')
         if (!order) throw new Error('order not found')
         if (order.status === 'AWAITING_PAYMENT') {
-          await tx.update(orders).set({ status: 'CANCELLED', updatedAt: now }).where(and(eq(orders.id, order.id), eq(orders.status, 'AWAITING_PAYMENT')))
-          await tx.insert(orderEvents).values({ orderId: order.id, status: 'CANCELLED', actorRole: 'SYSTEM', actorId: null, note: 'pagamento aprovado após cancelamento; estorno pendente' })
+          await cancelLockedOrder(tx, {
+            orderId: payment.orderId,
+            actor: { role: 'SYSTEM', id: null },
+            reasonCode: 'PAYMENT_REJECTED',
+            expectedPolicy: 'PAYMENT',
+            requestId: crypto.randomUUID(),
+            now,
+          })
+        } else {
+          await ensureCancelledOrderPaymentDisposition(tx, payment, now)
         }
-        await ensureCancelledOrderPaymentDisposition(tx, payment, now)
       }
       await tx.update(paymentOperations).set({ status: 'SUCCEEDED', resultCode: outcome.kind === 'ESCALATE_TO_REFUND' ? 'ESCALATED_TO_REFUND' : outcome.resultCode, completedAt: now, observedProviderStatus: snapshot.orderStatus, leaseOwner: null, leasedUntil: null, failureClass: null, updatedAt: now }).where(eq(paymentOperations.id, operation.id))
     }

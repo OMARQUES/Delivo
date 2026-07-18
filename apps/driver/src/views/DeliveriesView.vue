@@ -37,7 +37,8 @@ type Delivery = {
   returnPendingAt: string | null
   returnedAt: string | null
   driverReturnedAt: string | null
-  returnPhotoKeys: string[]
+  returnPhotoKeys?: string[]
+  returnPhotoCount?: number
 }
 
 const active = ref<Delivery[]>([])
@@ -49,7 +50,6 @@ const failReason = ref<DeliveryFailReason>('NO_ANSWER')
 const failNote = ref('')
 const uploadingReturnFor = ref<string | null>(null)
 let timer: ReturnType<typeof setInterval> | undefined
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
 
 async function load() {
   try {
@@ -68,9 +68,13 @@ async function load() {
 
 onMounted(() => {
   load()
+  window.addEventListener('delivery:order-cancelled', load)
   timer = setInterval(load, 1_000)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  window.removeEventListener('delivery:order-cancelled', load)
+})
 
 async function act(o: Delivery, action: 'collect' | 'deliver' | 'release') {
   error.value = ''
@@ -185,7 +189,6 @@ const toCollect = computed(() => active.value.filter((o) => !inRoute(o) && !o.ba
 const toDeliver = computed(() => active.value.filter(inRoute))
 const pendingReturns = computed(() => returnList.value)
 const history = computed(() => doneList.value.filter((o) => !pendingReturns.value.some((pending) => pending.id === o.id)))
-const mediaUrl = (key: string) => `${API_URL}/media/${key}`
 </script>
 
 <template>
@@ -199,18 +202,13 @@ const mediaUrl = (key: string) => `${API_URL}/media/${key}`
         <li v-for="o in pendingReturns" :key="o.id" class="rounded border border-yellow-300 bg-white p-3">
           <p class="font-semibold">{{ o.storeName }}</p>
           <p class="text-xs text-gray-500">{{ o.storeAddressText }}</p>
-          <div v-if="o.returnPhotoKeys.length" class="mt-2 flex gap-2">
-            <a v-for="key in o.returnPhotoKeys" :key="key" :href="mediaUrl(key)" target="_blank">
-              <img :src="mediaUrl(key)" alt="Comprovante da devolução" class="h-20 w-20 rounded border object-cover" />
-            </a>
-          </div>
+          <p v-if="o.returnPhotoCount" class="mt-1 text-xs text-gray-600">{{ o.returnPhotoCount }} foto(s) anexada(s)</p>
           <p v-if="o.driverReturnedAt" class="mt-2 rounded bg-blue-50 p-2 text-xs text-blue-800">
             ✓ Devolução informada — aguardando a loja confirmar.
           </p>
           <div class="mt-2 flex flex-wrap gap-2 text-sm">
-            <a :href="waze(o.storeLat, o.storeLng)" target="_blank" class="rounded border px-2 py-1 underline">Waze loja</a>
             <button v-if="!o.driverReturnedAt" class="rounded bg-black px-2 py-1 text-white" @click="markReturned(o)">Devolvi na loja</button>
-            <label v-if="o.returnPhotoKeys.length < 2" class="cursor-pointer rounded border px-2 py-1" :class="uploadingReturnFor === o.id && 'opacity-50'">
+            <label v-if="(o.returnPhotoCount ?? 0) < 2" class="cursor-pointer rounded border px-2 py-1" :class="uploadingReturnFor === o.id && 'opacity-50'">
               {{ uploadingReturnFor === o.id ? 'Enviando…' : '📷 Anexar foto' }}
               <input class="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" :disabled="uploadingReturnFor === o.id" @change="uploadReturnPhoto(o, $event)" />
             </label>

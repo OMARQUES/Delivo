@@ -1,6 +1,6 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
-import { AvailabilitySchema, DeliveryFailSchema, DriverArrivalSchema, FcmTokenSchema, StartShiftSchema } from '@delivery/shared/schemas'
+import { AvailabilitySchema, DeliveryFailSchema, DriverArrivalSchema, StartShiftSchema } from '@delivery/shared/schemas'
 import { createRouter } from '../app-factory'
 import { authMiddleware, requireRole } from '../middleware/auth'
 import {
@@ -19,7 +19,6 @@ import {
   releaseDelivery,
   setAvailability,
   setDriverPixKey,
-  setFcmToken,
 } from '../services/dispatch.service'
 import {
   BatchError,
@@ -260,16 +259,6 @@ driverRoutes.openapi(
     responses: { 200: { description: 'Atualizado', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => c.json(await setAvailability(c.get('db'), c.get('auth')!.sub, c.req.valid('json').isAvailable), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/me/fcm-token',
-    request: { body: { content: { 'application/json': { schema: FcmTokenSchema } } } },
-    responses: { 200: { description: 'Salvo', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(await setFcmToken(c.get('db'), c.get('auth')!.sub, c.req.valid('json').token), 200),
 )
 
 driverRoutes.openapi(

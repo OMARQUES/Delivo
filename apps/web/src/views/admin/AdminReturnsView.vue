@@ -9,7 +9,9 @@ type PendingReturn = {
   driverName: string
   driverPhone: string | null
   returnPendingAgeMinutes: number
-  returnDriverPayCents: number | null
+  returnBasePayCents: number | null
+  returnBonusCents: number | null
+  returnTotalPayCents: number | null
   failReason: string | null
   driverReturnedAt: string | null
   returnPhotoKeys: string[]
@@ -41,7 +43,7 @@ onMounted(load)
       <li v-for="row in rows" :key="row.id" class="flex flex-wrap items-center justify-between gap-3 rounded border border-yellow-400 bg-yellow-50 p-3 text-sm">
         <span>
           <strong>{{ row.storeName }}</strong> · {{ row.driverName }}<br>
-          <span class="text-gray-600">Pendente há {{ age(row.returnPendingAgeMinutes) }} · pagamento {{ formatBRL(row.returnDriverPayCents ?? 0) }} · {{ row.failReason }}</span>
+          <span class="text-gray-600">Pendente há {{ age(row.returnPendingAgeMinutes) }} · frete {{ formatBRL(row.returnBasePayCents ?? 0) }} + rota {{ formatBRL(row.returnBonusCents ?? 0) }} = {{ formatBRL(row.returnTotalPayCents ?? 0) }} · {{ row.failReason }}</span>
           <span v-if="row.driverReturnedAt" class="mt-1 block text-xs font-medium text-blue-800">✓ Entregador declarou a devolução</span>
           <span v-if="row.returnPhotoKeys.length" class="mt-2 flex gap-2">
             <a v-for="key in row.returnPhotoKeys" :key="key" :href="mediaUrl(key)" target="_blank">

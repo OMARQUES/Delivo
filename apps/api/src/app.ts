@@ -10,6 +10,7 @@ import { addressRoutes } from './routes/addresses'
 import { adminDriverRoutes } from './routes/admin-drivers'
 import { adminStoreRoutes } from './routes/admin-stores'
 import { adminReturnRoutes } from './routes/admin-returns'
+import { adminSettingsRoutes } from './routes/admin-settings'
 import { authRoutes } from './routes/auth'
 import { driverRoutes } from './routes/driver'
 import { financeRoutes } from './routes/finance'
@@ -23,6 +24,7 @@ import { storeOrderRoutes } from './routes/store-orders'
 import { storeDriverRoutes } from './routes/store-drivers'
 import { publicStoreRoutes } from './routes/stores-public'
 import { webhookRoutes } from './routes/webhooks'
+import { pushRoutes } from './routes/push'
 
 export const app = createRouter()
 
@@ -61,6 +63,7 @@ app.route('/', mediaRoutes)
 app.route('/', adminDriverRoutes)
 app.route('/', adminStoreRoutes)
 app.route('/', adminReturnRoutes)
+app.route('/', adminSettingsRoutes)
 app.route('/', storeMeRoutes)
 app.route('/', storeOrderRoutes)
 app.route('/', storeDriverRoutes)
@@ -68,6 +71,7 @@ app.route('/', storeCatalogRoutes)
 app.route('/', menuPublicRoutes)
 app.route('/', publicStoreRoutes)
 app.route('/', webhookRoutes)
+app.route('/', pushRoutes)
 
 app.doc('/openapi.json', {
   openapi: '3.1.0',

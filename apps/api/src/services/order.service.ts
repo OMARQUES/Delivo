@@ -25,6 +25,8 @@ import { getPendingAmendment } from './amendment.service'
 import { getOrderPayment } from './payment.service'
 import { createOnlinePayment, createPaymentAttempt, CheckoutError } from '../payments/checkout.service'
 import { ONLINE_PAYMENT_EXPIRATION_MS } from '../payments/constants'
+import { getPlatformSettings } from './platform-settings.service'
+import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 
 export class OrderError extends Error {
   constructor(
@@ -210,12 +212,15 @@ export async function createOrder(
   try {
     order = await db.transaction(async (tx) => {
       const initialStatus = isOnline ? 'AWAITING_PAYMENT' : 'PENDING'
+      const now = new Date()
+      const platform = isOnline ? null : await getPlatformSettings(tx)
       const [order] = await tx
         .insert(orders)
         .values({
           storeId: quote.storeId,
           customerId,
           status: initialStatus,
+          storeAcceptanceDeadlineAt: platform ? new Date(now.getTime() + platform.storeAcceptanceTimeoutMinutes * 60_000) : null,
           fulfillment: input.fulfillment,
           paymentMethod: input.paymentMethod,
           changeForCents: input.paymentMethod === 'CASH' ? (input.changeForCents ?? null) : null,
@@ -230,6 +235,8 @@ export async function createOrder(
           addressLng: quote.address?.lng ?? null,
           distanceKm: quote.distanceKm,
           idempotencyKey: input.idempotencyKey,
+          createdAt: now,
+          updatedAt: now,
         })
         .returning()
       if (!order) throw new OrderError('Falha ao criar pedido', 400)
@@ -353,6 +360,7 @@ export async function getCustomerOrder(db: Db, customerId: string, orderId: stri
     driverName,
     amendment,
     paymentResolution,
+    cancellationPolicy: resolveCustomerCancellationPolicy(order),
     payment: payment && order.status === 'AWAITING_PAYMENT'
       ? {
         qrCode: payment.method === 'PIX' ? payment.qrCode : null,
@@ -380,7 +388,7 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
         ? inArray(orders.status, [...ACTIVE_STATUSES])
         : scope === 'done'
           ? inArray(orders.status, ['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED'])
-          : and(eq(orders.status, 'DELIVERY_FAILED'), isNotNull(orders.returnPendingAt), isNull(orders.returnedAt)),
+          : and(inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']), isNotNull(orders.returnPendingAt), isNull(orders.returnedAt)),
     ))
     .orderBy(desc(orders.createdAt))
     .limit(scope === 'active' ? 100 : scope === 'done' ? 30 : 500)

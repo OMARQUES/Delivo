@@ -13,6 +13,7 @@ const baseOrder = {
   items: [], storeName: 'Pizzaria', storePhone: null, storeSlug: 'pizzaria', driverName: null,
   payment: { qrCode: null, qrCodeBase64: null, expiresAt: '2026-07-16T12:30:00.000Z' },
   paymentResolution: 'PROCESSING', amendment: null, events: [],
+  cancellationPolicy: { action: 'DIRECT', reason: 'FAST', lateEligibleAt: null, requiresInTransitConfirmation: false },
 }
 
 beforeEach(() => {
@@ -58,6 +59,20 @@ describe('OrderTrackingView online cancellation', () => {
       body: JSON.stringify({}),
     })
     expect(wrapper.text()).toContain('nenhuma cobrança foi concluída')
+    wrapper.unmount()
+  })
+
+  it('warns before delayed in-transit cancellation and mutates only after final action', async () => {
+    const delayed = { ...baseOrder, status: 'OUT_FOR_DELIVERY', cancellationPolicy: { action: 'DIRECT', reason: 'DELAYED', lateEligibleAt: '2026-07-16T12:30:00.000Z', requiresInTransitConfirmation: true } }
+    mocks.api.mockResolvedValueOnce(delayed).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ...delayed, status: 'CANCELLED', paymentResolution: 'PROCESSING' })
+    const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } } })
+    await flushPromises()
+    await wrapper.find('[data-testid="cancel-payment"]').trigger('click')
+    expect(wrapper.text()).toContain('O entregador pode já estar com o pedido')
+    expect(mocks.api).toHaveBeenCalledTimes(1)
+    await wrapper.get('button.bg-red-600').trigger('click')
+    await flushPromises()
+    expect(mocks.api).toHaveBeenCalledWith('/orders/order-1/cancel', { method: 'POST', body: JSON.stringify({ confirmInTransitCancellation: true }) })
     wrapper.unmount()
   })
 })

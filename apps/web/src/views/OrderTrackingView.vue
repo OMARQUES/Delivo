@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { formatBRL, ORDER_STATUS_LABELS, type OrderStatus } from '@delivery/shared/constants'
 import { api } from '../lib/api'
@@ -31,6 +31,12 @@ type Order = {
   driverName: string | null
   payment: { qrCode: string | null; qrCodeBase64: string | null; expiresAt: string | null } | null
   paymentResolution: 'PROCESSING' | 'NOT_CHARGED' | 'REFUNDED' | 'REVIEW_REQUIRED' | null
+  cancellationPolicy?: {
+    action: 'DIRECT' | 'REQUEST_STORE' | 'NONE'
+    reason: string
+    lateEligibleAt: string | null
+    requiresInTransitConfirmation: boolean
+  }
   amendment: {
     note: string | null
     refundCents: number
@@ -45,6 +51,9 @@ const order = ref<Order | null>(null)
 const error = ref('')
 const copied = ref(false)
 const isCancelling = ref(false)
+const showDelayedWarning = ref(false)
+const delayedTrigger = ref<HTMLButtonElement | null>(null)
+const delayedPrimary = ref<HTMLButtonElement | null>(null)
 const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
@@ -61,12 +70,14 @@ async function load() {
 
 onMounted(() => {
   load()
+  window.addEventListener('delivery:order-cancelled', load)
   timer = setInterval(load, 1_000)
   clockTimer = setInterval(() => (now.value = Date.now()), 1000)
 })
 onBeforeUnmount(() => {
   clearInterval(timer)
   clearInterval(clockTimer)
+  window.removeEventListener('delivery:order-cancelled', load)
 })
 
 const stepIndex = computed(() => (order.value ? STEPS.indexOf(order.value.status) : -1))
@@ -89,17 +100,17 @@ function copyPix() {
   setTimeout(() => (copied.value = false), 3000)
 }
 
-async function cancel() {
+async function cancel(skipConfirmation = false) {
   if (!order.value || isCancelling.value) return
   const message = order.value.status === 'AWAITING_PAYMENT'
     ? 'Cancelar o pagamento e o pedido? Se a cobrança for aprovada ao mesmo tempo, o estorno será solicitado automaticamente.'
     : 'Cancelar este pedido?'
-  if (!confirm(message)) return
+  if (!skipConfirmation && !confirm(message)) return
   isCancelling.value = true
   try {
     await api(`/orders/${order.value.id}/cancel`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(order.value.cancellationPolicy?.requiresInTransitConfirmation ? { confirmInTransitCancellation: true } : {}),
     })
     await load()
   } catch (e) {
@@ -108,6 +119,22 @@ async function cancel() {
     isCancelling.value = false
   }
 }
+
+function beginCancel() {
+  if (order.value?.cancellationPolicy?.requiresInTransitConfirmation) {
+    showDelayedWarning.value = true
+    return
+  }
+  void cancel()
+}
+
+function closeDelayedWarning() { showDelayedWarning.value = false }
+
+watch(showDelayedWarning, async (visible) => {
+  await nextTick()
+  if (visible) delayedPrimary.value?.focus()
+  else delayedTrigger.value?.focus()
+})
 
 async function requestCancel() {
   if (!order.value) return
@@ -196,6 +223,15 @@ async function resolveAmendment(action: 'approve' | 'reject') {
         Cancelamento solicitado — aguardando a loja.
       </p>
 
+      <section v-if="showDelayedWarning" role="alertdialog" aria-modal="true" tabindex="-1" aria-labelledby="delayed-cancel-title" aria-describedby="delayed-cancel-description" class="space-y-3 rounded border-2 border-orange-400 bg-orange-50 p-3" @keydown.esc="closeDelayedWarning" @click.self="closeDelayedWarning">
+        <h2 id="delayed-cancel-title" class="font-semibold">O entregador pode já estar com o pedido</h2>
+        <p id="delayed-cancel-description" class="text-sm">Se você cancelar agora, o pedido será interrompido e poderá precisar ser devolvido à loja. O direito de cancelamento por atraso continua disponível.</p>
+        <div class="flex gap-2">
+          <button ref="delayedPrimary" class="flex-1 rounded border p-2" @click="closeDelayedWarning">Continuar aguardando</button>
+          <button class="flex-1 rounded bg-red-600 p-2 text-white" :disabled="isCancelling" @click="showDelayedWarning = false; void cancel(true)">Cancelar mesmo assim</button>
+        </div>
+      </section>
+
       <section v-if="order.amendment && !isFinal" class="space-y-2 rounded border border-orange-300 bg-orange-50 p-3">
         <p class="font-semibold">A loja propôs uma alteração</p>
         <p v-if="order.amendment.note" class="text-sm italic">"{{ order.amendment.note }}"</p>
@@ -233,11 +269,11 @@ async function resolveAmendment(action: 'approve' | 'reject') {
       </section>
 
       <div v-if="!isFinal" class="flex gap-2">
-        <button v-if="order.status === 'PENDING' || order.status === 'AWAITING_PAYMENT'" :data-testid="order.status === 'AWAITING_PAYMENT' ? 'cancel-awaiting-payment' : 'cancel-payment'" :disabled="isCancelling" class="flex-1 rounded border border-red-400 p-2 text-red-600 disabled:opacity-50" @click="cancel">
+        <button v-if="order.cancellationPolicy?.action === 'DIRECT'" ref="delayedTrigger" :data-testid="order.status === 'AWAITING_PAYMENT' ? 'cancel-awaiting-payment' : 'cancel-payment'" :disabled="isCancelling" class="flex-1 rounded border border-red-400 p-2 text-red-600 disabled:opacity-50" @click="beginCancel">
           {{ isCancelling ? 'Cancelando…' : order.status === 'AWAITING_PAYMENT' ? 'Cancelar pagamento e pedido' : 'Cancelar pedido' }}
         </button>
         <button
-          v-else-if="!order.cancelRequestedAt && order.status !== 'OUT_FOR_DELIVERY'"
+          v-else-if="order.cancellationPolicy?.action === 'REQUEST_STORE' && !order.cancelRequestedAt"
           class="flex-1 rounded border p-2"
           @click="requestCancel"
         >

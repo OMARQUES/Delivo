@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm'
 import {
   doublePrecision, integer, jsonb, pgEnum, pgTable, real, text, timestamp, uniqueIndex, uuid, index,
 } from 'drizzle-orm/pg-core'
-import { DRIVER_REQUEST_TARGETS, ORDER_STATUSES } from '@delivery/shared/constants'
+import { CANCELLATION_CODES, DRIVER_ASSIGNMENT_MODES, DRIVER_REQUEST_TARGETS, ORDER_STATUSES, RETURN_COMPENSATION_MODES, RETURN_REASONS } from '@delivery/shared/constants'
 import { stores } from './stores'
 import { users } from './users'
 import { products } from './catalog'
@@ -11,6 +11,10 @@ export const orderStatus = pgEnum('order_status', ORDER_STATUSES)
 export const fulfillmentType = pgEnum('fulfillment_type', ['DELIVERY', 'PICKUP'])
 export const paymentMethod = pgEnum('payment_method', ['CASH', 'CARD_MACHINE', 'PIX_ONLINE', 'CARD_ONLINE'])
 export const driverRequestTarget = pgEnum('driver_request_target', DRIVER_REQUEST_TARGETS)
+export const cancellationCode = pgEnum('cancellation_code', CANCELLATION_CODES)
+export const driverAssignmentMode = pgEnum('driver_assignment_mode', DRIVER_ASSIGNMENT_MODES)
+export const returnReason = pgEnum('return_reason', RETURN_REASONS)
+export const returnCompensationMode = pgEnum('return_compensation_mode', RETURN_COMPENSATION_MODES)
 
 export const customerAddresses = pgTable('customer_addresses', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -30,6 +34,9 @@ export const orders = pgTable(
     storeId: uuid('store_id').notNull().references(() => stores.id, { onDelete: 'restrict' }),
     customerId: uuid('customer_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
     status: orderStatus('status').notNull().default('PENDING'),
+    storeAcceptanceDeadlineAt: timestamp('store_acceptance_deadline_at', { withTimezone: true }),
+    storeAcceptedAt: timestamp('store_accepted_at', { withTimezone: true }),
+    lateCancellationEligibleAt: timestamp('late_cancellation_eligible_at', { withTimezone: true }),
     fulfillment: fulfillmentType('fulfillment').notNull(),
     paymentMethod: paymentMethod('payment_method').notNull(),
     /** "troco para" — só CASH */
@@ -50,12 +57,17 @@ export const orders = pgTable(
     cancelReason: text('cancel_reason'),
     cancelRequestedAt: timestamp('cancel_requested_at', { withTimezone: true }),
     cancelRequestNote: text('cancel_request_note'),
+    cancellationCode: cancellationCode('cancellation_code'),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
     /** Plano 6 */
     driverId: uuid('driver_id'),
     /** Plano ③: pacote de entregas (null = pedido avulso). */
     batchId: uuid('batch_id'),
     /** Turno do entregador próprio; null para freelance/entrega da loja. */
     shiftId: uuid('shift_id'),
+    /** Snapshot imutável do modo e do valor de aceite. */
+    driverAssignmentMode: driverAssignmentMode('driver_assignment_mode'),
+    driverAssignmentPayCents: integer('driver_assignment_pay_cents'),
     /** loja solicitou entregador (broadcast ativo enquanto driverId null) */
     driverRequestedAt: timestamp('driver_requested_at', { withTimezone: true }),
     /** Separa de forma segura o pool geral do broadcast aos próprios. */
@@ -69,8 +81,12 @@ export const orders = pgTable(
     driverArrivedAt: timestamp('driver_arrived_at', { withTimezone: true }),
     /** Devolução obrigatória após falha de entrega. */
     returnPendingAt: timestamp('return_pending_at', { withTimezone: true }),
-    /** Frete/extra congelado na falha e liberado somente na devolução. */
-    returnDriverPayCents: integer('return_driver_pay_cents'),
+    returnReason: returnReason('return_reason'),
+    returnCompensationMode: returnCompensationMode('return_compensation_mode'),
+    returnBasePayCents: integer('return_base_pay_cents'),
+    returnBonusPercent: integer('return_bonus_percent'),
+    returnBonusCents: integer('return_bonus_cents'),
+    returnTotalPayCents: integer('return_total_pay_cents'),
     returnedAt: timestamp('returned_at', { withTimezone: true }),
     returnConfirmedBy: uuid('return_confirmed_by'),
     /** Declaração/evidência do entregador; pagamento continua dependendo da confirmação. */
@@ -88,6 +104,8 @@ export const orders = pgTable(
     index('orders_customer_idx').on(t.customerId, t.createdAt),
     index('orders_batch_idx').on(t.batchId),
     index('orders_shift_idx').on(t.shiftId),
+    index('orders_acceptance_deadline_idx').on(t.status, t.storeAcceptanceDeadlineAt),
+    index('orders_late_cancel_idx').on(t.status, t.lateCancellationEligibleAt),
   ],
 )
 

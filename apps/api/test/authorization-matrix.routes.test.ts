@@ -74,7 +74,6 @@ const driver = [
   'POST /driver/batches/{id}/refuse',
   'POST /driver/batches/{id}/collect',
   'PATCH /driver/me/availability',
-  'POST /driver/me/fcm-token',
   'PATCH /driver/me/pix-key',
   'GET /driver/available',
   'GET /driver/deliveries?scope=active',
