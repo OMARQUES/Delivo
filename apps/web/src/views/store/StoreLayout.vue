@@ -56,9 +56,17 @@ async function toggleStoreAvailability() {
   if (!changed) return
 }
 
+async function refreshStoreAvailability() {
+  try {
+    await storeAvailability.refresh()
+  } catch {
+    // Keep the toggle disabled until a later navigation can refresh authority.
+  }
+}
+
 onMounted(() => {
   void refreshPush()
-  void storeAvailability.refresh().catch(() => undefined)
+  void refreshStoreAvailability()
 })
 onBeforeUnmount(stopPushForegroundListener)
 </script>

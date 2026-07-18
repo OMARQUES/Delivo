@@ -65,7 +65,7 @@ describe('DriverLayout push and availability', () => {
 
   it('starts Push activation in the unavailable-to-available click', async () => {
     let resolvePatch!: (value: { isAvailable: boolean }) => void
-    mocks.api.mockImplementation((path: string, init?: RequestInit) => {
+    mocks.api.mockImplementation((path: string) => {
       if (path === '/driver/me') return Promise.resolve({ isAvailable: false, pixKey: '' })
       if (path === '/driver/shifts/active') return Promise.resolve(null)
       if (path === '/driver/links') return Promise.resolve([])

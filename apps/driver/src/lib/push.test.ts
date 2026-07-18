@@ -125,6 +125,14 @@ describe('driver push adapter', () => {
     expect(Notification.requestPermission).toHaveBeenCalledTimes(1)
   })
 
+  it('starts the permission request before asynchronous Firebase preparation', async () => {
+    stubBrowser('default')
+    const push = await load()
+    const activation = push.enablePush()
+    expect(Notification.requestPermission).toHaveBeenCalledTimes(1)
+    await expect(activation).resolves.toBe('ok')
+  })
+
   it('passes VAPID bytes to the subscription port and removes rotated subscriptions first', async () => {
     mocks.getSubscription.mockResolvedValue({
       options: { applicationServerKey: new Uint8Array([9, 9, 9]).buffer },

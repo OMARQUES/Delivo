@@ -49,12 +49,8 @@ describe('createPushLifecycle', () => {
     expect(h.deps.registerBackend).toHaveBeenCalledWith('fid_abcdefghijk')
   })
 
-  it('requests default permission synchronously only after readiness', async () => {
+  it('requests default permission synchronously before readiness completes', async () => {
     const h = harness()
-    vi.mocked(h.deps.permission).mockReturnValue('default')
-    await expect(h.lifecycle.activateFromGesture()).resolves.toBe('off')
-    expect(h.deps.requestPermission).not.toHaveBeenCalled()
-    await h.lifecycle.prepare()
     vi.mocked(h.deps.permission).mockReturnValue('default')
     const activation = h.lifecycle.activateFromGesture()
     expect(h.deps.requestPermission).toHaveBeenCalledTimes(1)

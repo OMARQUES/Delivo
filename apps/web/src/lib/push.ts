@@ -155,8 +155,18 @@ export async function preparePush(): Promise<PushReadiness> {
 }
 
 export function enablePush(): Promise<PushLifecycleResult> {
-  if (!pushConfigured() || !lifecycleInstance) return Promise.resolve('off')
-  return lifecycleInstance.activateFromGesture()
+  if (!pushConfigured()) return Promise.resolve('off')
+  if (!supported()) return Promise.resolve('unsupported')
+  const permission = Notification.permission
+  let permissionPromise: Promise<NotificationPermission>
+  try {
+    permissionPromise = permission === 'default'
+      ? Notification.requestPermission()
+      : Promise.resolve(permission)
+  } catch {
+    return Promise.resolve('registration-failed')
+  }
+  return preparedLifecycle().then((lifecycle) => lifecycle.activateFromGesture(permissionPromise))
 }
 
 export async function refreshPushRegistration(): Promise<PushLifecycleResult> {

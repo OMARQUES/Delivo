@@ -39,7 +39,7 @@ export type PushLifecycleDependencies<TRegistration, TMessage> = {
 export type PushLifecycle = {
   prepare: () => Promise<PushReadiness>
   refreshGranted: () => Promise<PushLifecycleResult>
-  activateFromGesture: () => Promise<PushLifecycleResult>
+  activateFromGesture: (permissionPromise?: Promise<PushPermission>) => Promise<PushLifecycleResult>
   disable: () => Promise<void>
   stopForeground: () => void
 }
@@ -142,7 +142,12 @@ export function createPushLifecycle<TRegistration, TMessage>(
     if (activeRegistration) return activeRegistration
 
     const operation = (async (): Promise<PushLifecycleResult> => {
-      const permission = await permissionPromise
+      let permission: PushPermission
+      try {
+        permission = await permissionPromise
+      } catch {
+        return 'registration-failed'
+      }
       if (permission !== 'granted') {
         if (permission === 'denied') await revokeBackend()
         return permission === 'denied' ? 'denied' : 'off'
@@ -216,7 +221,7 @@ export function createPushLifecycle<TRegistration, TMessage>(
     return operation
   }
 
-  function activateFromGesture(): Promise<PushLifecycleResult> {
+  function activateFromGesture(permissionOverride?: Promise<PushPermission>): Promise<PushLifecycleResult> {
     if (!deps.configured()) return Promise.resolve('off')
     if (!deps.browserSupported()) return Promise.resolve('unsupported')
     const permission = deps.permission()
@@ -224,10 +229,7 @@ export function createPushLifecycle<TRegistration, TMessage>(
     if (permission === 'denied') {
       return revokeBackend().then(() => 'denied' as const)
     }
-    if (readiness !== 'ready') {
-      return Promise.resolve(readiness === 'unsupported' ? 'unsupported' : 'off')
-    }
-    const permissionPromise = deps.requestPermission()
+    const permissionPromise = permissionOverride ?? deps.requestPermission()
     return startRegistration(permissionPromise)
   }
 
