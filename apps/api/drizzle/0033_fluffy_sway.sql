@@ -1,0 +1,1 @@
+ALTER TYPE "public"."push_client" ADD VALUE 'CUSTOMER_WEB' BEFORE 'STORE_WEB';

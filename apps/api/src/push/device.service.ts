@@ -1,8 +1,8 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
+import type { PushClient } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import { pushDevices, pushOutbox } from '../db/schema'
 
-export type PushClient = 'STORE_WEB' | 'DRIVER_WEB'
 export type RegisterPushDeviceInput = {
   installationId: string
   client: PushClient
@@ -12,6 +12,11 @@ export type RegisterPushDeviceInput = {
 const INSTALLATION_ID = /^[A-Z0-9._:-]{8,160}$/i
 const FID = /^[A-Z0-9_-]{8,256}$/i
 const NON_TERMINAL_DELIVERIES = ['PENDING', 'PROCESSING'] as const
+const CLIENT_ROLE: Record<PushClient, 'CUSTOMER' | 'STORE' | 'DRIVER'> = {
+  CUSTOMER_WEB: 'CUSTOMER',
+  STORE_WEB: 'STORE',
+  DRIVER_WEB: 'DRIVER',
+}
 
 export class PushDeviceError extends Error {
   constructor(message: string, public status: 400 | 403 | 404 = 400) {
@@ -24,8 +29,7 @@ function validate(input: RegisterPushDeviceInput, role: string): RegisterPushDev
   const fid = input.fid.trim()
   if (!INSTALLATION_ID.test(installationId)) throw new PushDeviceError('Instalação inválida')
   if (!FID.test(fid)) throw new PushDeviceError('FID inválido')
-  if (input.client === 'STORE_WEB' && role !== 'STORE') throw new PushDeviceError('Cliente não permitido para este perfil', 403)
-  if (input.client === 'DRIVER_WEB' && role !== 'DRIVER') throw new PushDeviceError('Cliente não permitido para este perfil', 403)
+  if (CLIENT_ROLE[input.client] !== role) throw new PushDeviceError('Cliente não permitido para este perfil', 403)
   return { installationId, fid, client: input.client }
 }
 

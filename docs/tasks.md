@@ -491,7 +491,9 @@ authorized by this entry.
 
 ### NOT-PUSH-MATRIX-03 — Expand Customer, Store, and Driver push events
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
+**Implementation branch:** `feat/push-event-matrix`
+**Implementation worktree:** `.worktrees/push-event-matrix`
 **Priority:** P1 after the `NOT-PUSH-COR-02` automated gate; required before
 claiming that operational Web Push covers the current product flows.
 **Implementation plan:**

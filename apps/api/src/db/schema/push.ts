@@ -3,7 +3,7 @@ import { boolean, check, integer, pgEnum, pgTable, text, timestamp, uniqueIndex,
 import { orders } from './orders'
 import { users } from './users'
 
-export const pushClient = pgEnum('push_client', ['STORE_WEB', 'DRIVER_WEB'])
+export const pushClient = pgEnum('push_client', ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB'])
 export const pushDeliveryStatus = pgEnum('push_delivery_status', ['PENDING', 'PROCESSING', 'SENT', 'FAILED', 'DISABLED'])
 export const pushTargetKind = pgEnum('push_target_kind', ['FCM_FID'])
 

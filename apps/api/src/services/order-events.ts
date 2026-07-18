@@ -10,5 +10,9 @@ export async function addEvent(
   actorId: string | null,
   note?: string,
 ) {
-  await db.insert(orderEvents).values({ orderId, status, actorRole, actorId, note: note ?? null })
+  const [event] = await db.insert(orderEvents)
+    .values({ orderId, status, actorRole, actorId, note: note ?? null })
+    .returning({ id: orderEvents.id })
+  if (!event) throw new Error('order event unavailable')
+  return event.id
 }

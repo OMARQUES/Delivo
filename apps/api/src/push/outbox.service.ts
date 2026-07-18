@@ -1,9 +1,18 @@
-import { and, asc, eq, inArray, isNull, lte, or } from 'drizzle-orm'
+import { PUSH_EVENT_KINDS, PUSH_REFERENCE_KINDS, type PushClient, type PushEventKind, type PushReferenceKind } from '@delivery/shared'
+import { and, asc, eq, inArray, lte, or } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
-import { driverShifts, drivers, pushDevices, pushOutbox, storeDrivers, stores, users } from '../db/schema'
+import { pushDevices, pushOutbox, stores, users } from '../db/schema'
 import type { Env } from '../env'
 import { disablePushDeviceTarget } from './device.service'
+import { buildPushPayload } from './event-catalog'
 import { getFcmAccessToken, sendFcmDataMessage, type AccessTokenOutcome, type FcmSendOutcome, type PushPayload } from './fcm-sender'
+import { isPushStillRelevant } from './relevance.service'
+export {
+  enqueueDriverOfferPush,
+  enqueueOrderCancellationPush,
+  type CancellationPushInput,
+  type DriverOfferPushInput,
+} from './enqueue.service'
 
 const LEASE_MS = 2 * 60_000
 const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const
@@ -20,99 +29,8 @@ export type PushDispatchOptions = {
   sendMessage?: typeof sendFcmDataMessage
 }
 
-export type CancellationPushInput = {
-  orderId: string | null
-  storeOwnerId: string
-  driverId: string | null
-  reasonCode: string
-  requiresReturn: boolean
-}
-
-export type DriverOfferPushInput = {
-  storeId: string
-  target: 'GENERAL' | 'OWN' | 'SPECIFIC'
-  driverUserId?: string
-  orderId?: string
-  batchId?: string
-}
-
-async function driverOfferRecipients(tx: Db | DbTransaction, input: DriverOfferPushInput) {
-  if (input.target === 'GENERAL') {
-    const rows = await tx.select({ userId: drivers.userId }).from(drivers)
-      .leftJoin(driverShifts, and(eq(driverShifts.driverUserId, drivers.userId), eq(driverShifts.status, 'ACTIVE')))
-      .where(and(eq(drivers.isAvailable, true), isNull(driverShifts.id)))
-    return rows.map((row) => row.userId)
-  }
-  const conditions = [
-    eq(driverShifts.storeId, input.storeId),
-    eq(driverShifts.status, 'ACTIVE'),
-    eq(storeDrivers.status, 'CONFIRMED'),
-  ]
-  if (input.target === 'SPECIFIC') {
-    if (!input.driverUserId) return []
-    conditions.push(eq(driverShifts.driverUserId, input.driverUserId))
-  }
-  const rows = await tx.select({ userId: driverShifts.driverUserId }).from(driverShifts)
-    .innerJoin(storeDrivers, eq(storeDrivers.id, driverShifts.storeDriverId))
-    .where(and(...conditions))
-  return rows.map((row) => row.userId)
-}
-
-export async function enqueueDriverOfferPush(tx: Db | DbTransaction, input: DriverOfferPushInput): Promise<string[]> {
-  const recipientIds = await driverOfferRecipients(tx, input)
-  if (recipientIds.length === 0) return []
-  const devices = await tx.select({ id: pushDevices.id, userId: pushDevices.userId }).from(pushDevices)
-    .where(and(
-      inArray(pushDevices.userId, recipientIds),
-      eq(pushDevices.enabled, true),
-      eq(pushDevices.client, 'DRIVER_WEB'),
-    ))
-  if (devices.length === 0) return []
-  const referenceId = input.orderId ?? input.batchId ?? null
-  const referenceKind = input.orderId ? 'ORDER' : input.batchId ? 'BATCH' : null
-  const inserted = await tx.insert(pushOutbox).values(devices.map((device) => ({
-    eventKey: `driver-offer:${input.target}:${referenceKind ?? 'UNKNOWN'}:${referenceId ?? 'none'}:${device.userId}`,
-    recipientUserId: device.userId,
-    deviceId: device.id,
-    kind: 'DRIVER_OFFER',
-    referenceId,
-    referenceKind,
-    orderId: input.orderId ?? null,
-    reasonCode: 'DRIVER_OFFER',
-    requiresReturn: false,
-  }))).onConflictDoNothing({ target: [pushOutbox.eventKey, pushOutbox.deviceId] }).returning({ id: pushOutbox.id })
-  return inserted.map((row) => row.id)
-}
-
-export async function enqueueOrderCancellationPush(tx: DbTransaction, input: CancellationPushInput): Promise<string[]> {
-  const recipients = [
-    { userId: input.storeOwnerId, audience: 'store', client: 'STORE_WEB' as const },
-    ...(input.driverId ? [{ userId: input.driverId, audience: 'driver', client: 'DRIVER_WEB' as const }] : []),
-  ]
-  const ids: string[] = []
-  for (const recipient of recipients) {
-    const devices = await tx.select({ id: pushDevices.id }).from(pushDevices).where(and(
-      eq(pushDevices.userId, recipient.userId),
-      eq(pushDevices.client, recipient.client),
-      eq(pushDevices.enabled, true),
-    ))
-    if (devices.length === 0) continue
-    const inserted = await tx.insert(pushOutbox).values(devices.map((device) => ({
-      eventKey: `order-cancelled:${input.orderId}:${recipient.audience}:${recipient.userId}`,
-      recipientUserId: recipient.userId,
-      deviceId: device.id,
-      kind: 'ORDER_CANCELLED',
-      orderId: input.orderId,
-      reasonCode: input.reasonCode,
-      requiresReturn: input.requiresReturn,
-    }))).onConflictDoNothing({ target: [pushOutbox.eventKey, pushOutbox.deviceId] }).returning({ id: pushOutbox.id })
-    ids.push(...inserted.map((row) => row.id))
-  }
-  return ids
-}
-
 type OutboxRow = typeof pushOutbox.$inferSelect
-type Eligible = { targetId: string; client: 'STORE_WEB' | 'DRIVER_WEB' }
+type Eligible = { targetId: string; client: PushClient }
 type Claimed = { row: OutboxRow; targetId: string; client: Eligible['client']; leaseUntil: Date }
 
 async function eligibility(tx: Db | DbTransaction, row: OutboxRow): Promise<Eligible | null> {
@@ -135,7 +53,10 @@ async function eligibility(tx: Db | DbTransaction, row: OutboxRow): Promise<Elig
       ? { targetId: candidate.targetId, client: candidate.client }
       : null
   }
-  return candidate.client === 'DRIVER_WEB' && candidate.role === 'DRIVER'
+  if (candidate.client === 'DRIVER_WEB') {
+    return candidate.role === 'DRIVER' ? { targetId: candidate.targetId, client: candidate.client } : null
+  }
+  return candidate.client === 'CUSTOMER_WEB' && candidate.role === 'CUSTOMER'
     ? { targetId: candidate.targetId, client: candidate.client }
     : null
 }
@@ -156,6 +77,11 @@ async function claimPush(db: Db, id: string, now: Date): Promise<Claimed | null>
         .where(eq(pushOutbox.id, row.id))
       return null
     }
+    if (!await isPushStillRelevant(tx, row, now)) {
+      await tx.update(pushOutbox).set({ status: 'DISABLED', leasedUntil: null, failureClass: 'RESOURCE_STALE', updatedAt: now })
+        .where(eq(pushOutbox.id, row.id))
+      return null
+    }
     const leaseUntil = new Date(now.getTime() + LEASE_MS)
     await tx.update(pushOutbox).set({ status: 'PROCESSING', leasedUntil: leaseUntil, updatedAt: now }).where(eq(pushOutbox.id, row.id))
     return { row, ...allowed, leaseUntil }
@@ -167,17 +93,21 @@ function ownsLease(claim: Claimed) {
 }
 
 function payload(claim: Claimed): PushPayload {
-  const offer = claim.row.kind === 'DRIVER_OFFER'
-  return { data: {
-    kind: offer ? 'DRIVER_OFFER' : 'ORDER_CANCELLED',
-    orderId: claim.row.orderId ?? (claim.row.referenceKind === 'ORDER' ? claim.row.referenceId ?? '' : ''),
-    batchId: claim.row.referenceKind === 'BATCH' ? claim.row.referenceId ?? '' : '',
-    status: offer ? 'OFFERED' : 'CANCELLED',
+  if (!PUSH_EVENT_KINDS.includes(claim.row.kind as PushEventKind)
+    || !claim.row.referenceId
+    || !claim.row.referenceKind
+    || !PUSH_REFERENCE_KINDS.includes(claim.row.referenceKind as PushReferenceKind)) {
+    throw new Error('Push outbox event is invalid')
+  }
+  return buildPushPayload({
+    kind: claim.row.kind as PushEventKind,
+    client: claim.client,
+    referenceKind: claim.row.referenceKind as PushReferenceKind,
+    referenceId: claim.row.referenceId,
+    orderId: claim.row.orderId,
     reasonCode: claim.row.reasonCode,
-    requiresReturn: String(claim.row.requiresReturn),
-    path: claim.client === 'STORE_WEB' ? '/loja/pedidos' : '/entregas',
-    tag: offer ? `driver-offer:${claim.row.referenceId ?? ''}` : `order-cancelled:${claim.row.orderId ?? ''}`,
-  } }
+    requiresReturn: claim.row.requiresReturn,
+  })
 }
 
 async function terminal(db: Db, claim: Claimed, now: Date, status: 'SENT' | 'FAILED' | 'DISABLED', failureClass: string | null, attempts: number) {
@@ -245,8 +175,9 @@ export async function dispatchDuePushOutbox(db: Db, env: Env, options: PushDispa
 
   await mapConcurrent(claims, Math.max(1, Math.min(options.concurrency, 5)), async (claim) => {
     const current = await eligibility(db, claim.row)
-    if (!current || current.targetId !== claim.targetId) {
-      await terminal(db, claim, now, 'DISABLED', 'PRINCIPAL_INELIGIBLE', claim.row.attemptCount)
+    const relevant = current ? await isPushStillRelevant(db, claim.row, now) : false
+    if (!current || current.targetId !== claim.targetId || !relevant) {
+      await terminal(db, claim, now, 'DISABLED', current && current.targetId === claim.targetId ? 'RESOURCE_STALE' : 'PRINCIPAL_INELIGIBLE', claim.row.attemptCount)
       summary.disabled++
       return
     }

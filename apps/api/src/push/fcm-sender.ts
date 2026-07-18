@@ -1,4 +1,4 @@
-export type PushPayload = { data: Record<string, string> }
+export type PushPayload = { data: Record<string, string>; urgency?: 'high' | 'normal' }
 
 export type AccessTokenOutcome =
   | { kind: 'READY'; bearer: string }
@@ -157,7 +157,7 @@ export async function sendFcmDataMessage(
         message: {
           token: fid,
           data: payload.data,
-          webpush: { headers: { Urgency: 'high' } },
+          webpush: { headers: { Urgency: payload.urgency ?? 'high' } },
         },
       }),
     }, options)

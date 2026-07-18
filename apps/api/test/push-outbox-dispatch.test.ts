@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import type { Env } from '../src/env'
-import { pushDevices, pushOutbox, users } from '../src/db/schema'
+import { orders, pushDevices, pushOutbox, users } from '../src/db/schema'
 import { registerPushDevice } from '../src/push/device.service'
 import { dispatchDuePushOutbox, enqueueOrderCancellationPush } from '../src/push/outbox.service'
+import { enqueuePushEvent } from '../src/push/enqueue.service'
 import type { PushPayload } from '../src/push/fcm-sender'
 import { closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
 
@@ -15,12 +16,14 @@ afterAll(closeTestDb)
 
 async function cancellationFixture() {
   const store = await createActiveStoreTestFixture({ name: 'Push Dispatch', slug: `push-dispatch-${crypto.randomUUID()}`, category: 'PIZZARIA', phone: '44999999999', city: 'C', addressText: 'Rua', lat: -23, lng: -51, owner: { name: 'Owner', email: `owner-${crypto.randomUUID()}@test.local`, password: 'senha123' } })
+  const customer = await createVerifiedTestAccount(testDb, { name: 'Customer', email: `customer-${crypto.randomUUID()}@test.local`, phone: '44777777777', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, 'secret')
   const driver = await createVerifiedTestAccount(testDb, { name: 'Driver', email: `driver-${crypto.randomUUID()}@test.local`, phone: '44999999999', password: 'senha123', role: 'DRIVER', acceptedTerms: true }, 'secret')
   await testDb.update(users).set({ status: 'ACTIVE' }).where(eq(users.id, driver.user.id))
   await registerPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'store_dispatch_01', client: 'STORE_WEB', fid: 'fid_store_dispatch_01' })
   await registerPushDevice(testDb, driver.user.id, 'DRIVER', { installationId: 'driver_dispatch_01', client: 'DRIVER_WEB', fid: 'fid_driver_dispatch_01' })
+  const [order] = await testDb.insert(orders).values({ storeId: store.id, customerId: customer.user.id, fulfillment: 'DELIVERY', paymentMethod: 'CASH', subtotalCents: 1000, deliveryFeeCents: 500, totalCents: 1500, driverId: driver.user.id, idempotencyKey: crypto.randomUUID() }).returning({ id: orders.id })
   const ids = await testDb.transaction((tx) => enqueueOrderCancellationPush(tx, {
-    orderId: null, storeOwnerId: store.ownerUserId, driverId: driver.user.id,
+    orderId: order!.id, storeOwnerId: store.ownerUserId, driverId: driver.user.id,
     reasonCode: 'CUSTOMER_DELAYED', requiresReturn: true,
   }))
   return { store, driver, ids }
@@ -41,7 +44,7 @@ describe('push outbox dispatcher', () => {
     expect(result).toMatchObject({ claimed: 1, attempted: 1, sent: 1 })
     expect(auth).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledTimes(1)
-    expect(send.mock.calls[0]?.[3]).toEqual({ data: expect.objectContaining({ kind: 'ORDER_CANCELLED', path: expect.stringMatching(/^\/(loja\/pedidos|entregas)$/) }) })
+    expect(send.mock.calls[0]?.[3]).toEqual(expect.objectContaining({ data: expect.objectContaining({ kind: 'ORDER_CANCELLED', path: expect.stringMatching(/^\/(loja\/pedidos|entregas)$/) }) }))
     expect(send.mock.calls[0]?.[3]).not.toHaveProperty('notification')
   })
 
@@ -54,6 +57,27 @@ describe('push outbox dispatcher', () => {
     expect(auth).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
     expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.id, ids[0]!)))[0]?.status).toBe('DISABLED')
+  })
+
+  it('disables a current-state event that became stale before FCM', async () => {
+    const { store } = await cancellationFixture()
+    const [order] = await testDb.select({ id: orders.id }).from(orders)
+    const ids = await enqueuePushEvent(testDb, {
+      kind: 'STORE_ORDER_AVAILABLE', occurrenceId: crypto.randomUUID(),
+      recipients: [{ userId: store.ownerUserId, client: 'STORE_WEB' }],
+      referenceKind: 'ORDER', referenceId: order!.id, orderId: order!.id,
+      reasonCode: 'ORDER_AVAILABLE',
+    })
+    await testDb.update(orders).set({ status: 'ACCEPTED' }).where(eq(orders.id, order!.id))
+    const send = vi.fn(async () => ({ kind: 'SENT' } as const))
+    await dispatchDuePushOutbox(testDb, env, {
+      ids, limit: 10, externalRequestBudget: 11, concurrency: 1,
+      getAccessToken: async () => ({ kind: 'READY', bearer: 'bearer' }), sendMessage: send,
+    })
+    expect(send).not.toHaveBeenCalled()
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.id, ids[0]!)))[0]).toMatchObject({
+      status: 'DISABLED', failureClass: 'RESOURCE_STALE',
+    })
   })
 
   it('distinguishes invalid targets, configuration and retry outcomes', async () => {

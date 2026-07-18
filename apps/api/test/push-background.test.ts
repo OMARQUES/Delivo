@@ -32,6 +32,14 @@ describe('push background lifecycle', () => {
     expect(mocks.createDb).not.toHaveBeenCalled()
   })
 
+  it('scans the next bounded due batch when IDs are omitted', async () => {
+    await processPushOutboxInBackground(env)
+    expect(mocks.dispatch).toHaveBeenCalledWith(mocks.db, env, expect.objectContaining({
+      ids: undefined, limit: 10, externalRequestBudget: 11, concurrency: 3,
+    }))
+    expect(mocks.end).toHaveBeenCalledTimes(1)
+  })
+
   it('deduplicates/caps immediate work and always closes its independent client', async () => {
     const ids = Array.from({ length: 15 }, (_, index) => `id-${index}`)
     await processPushOutboxInBackground(env, [...ids, ids[0]!])

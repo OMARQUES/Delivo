@@ -1,0 +1,198 @@
+import { PUSH_EVENT_CATALOG, PUSH_EVENT_KINDS, type PushEventKind } from '@delivery/shared'
+import { and, eq, isNull } from 'drizzle-orm'
+import type { Db, DbTransaction } from '../db/client'
+import {
+  deliveryBatches,
+  driverShifts,
+  drivers,
+  orderAmendments,
+  orders,
+  paymentOperations,
+  payments,
+  pushOutbox,
+  shiftStartAuthorizations,
+  shiftTermProposals,
+  storeDrivers,
+  stores,
+} from '../db/schema'
+
+export type PushOutboxRow = typeof pushOutbox.$inferSelect
+
+function knownKind(kind: string): kind is PushEventKind {
+  return PUSH_EVENT_KINDS.includes(kind as PushEventKind)
+}
+
+async function orderRow(tx: Db | DbTransaction, id: string) {
+  const [row] = await tx.select({
+    customerId: orders.customerId,
+    storeOwnerId: stores.ownerUserId,
+    storeId: orders.storeId,
+    driverId: orders.driverId,
+    requestedDriverId: orders.requestedDriverId,
+    status: orders.status,
+    batchId: orders.batchId,
+    deadline: orders.storeAcceptanceDeadlineAt,
+    cancelRequestedAt: orders.cancelRequestedAt,
+    driverRequestedAt: orders.driverRequestedAt,
+    target: orders.driverRequestTarget,
+    refusedAt: orders.driverRequestRefusedAt,
+    driverReturnedAt: orders.driverReturnedAt,
+    returnedAt: orders.returnedAt,
+  }).from(orders).innerJoin(stores, eq(stores.id, orders.storeId)).where(eq(orders.id, id)).limit(1)
+  return row ?? null
+}
+
+async function driverMatchesTarget(
+  tx: Db | DbTransaction,
+  recipientUserId: string,
+  storeId: string,
+  target: 'GENERAL' | 'OWN' | 'SPECIFIC' | null,
+  requestedDriverId: string | null,
+): Promise<boolean> {
+  if (target === 'SPECIFIC') return requestedDriverId === recipientUserId
+  if (target === 'GENERAL') {
+    const [driver] = await tx.select({ id: drivers.userId }).from(drivers)
+      .leftJoin(driverShifts, and(eq(driverShifts.driverUserId, drivers.userId), eq(driverShifts.status, 'ACTIVE')))
+      .where(and(eq(drivers.userId, recipientUserId), eq(drivers.isAvailable, true), isNull(driverShifts.id))).limit(1)
+    return !!driver
+  }
+  if (target === 'OWN') {
+    const [shift] = await tx.select({ id: driverShifts.id }).from(driverShifts)
+      .innerJoin(storeDrivers, eq(storeDrivers.id, driverShifts.storeDriverId))
+      .where(and(
+        eq(driverShifts.driverUserId, recipientUserId),
+        eq(driverShifts.storeId, storeId),
+        eq(driverShifts.status, 'ACTIVE'),
+        eq(storeDrivers.status, 'CONFIRMED'),
+      )).limit(1)
+    return !!shift
+  }
+  return false
+}
+
+async function referenceRelationship(tx: Db | DbTransaction, row: PushOutboxRow): Promise<boolean> {
+  if (!row.referenceId || !row.referenceKind) return false
+  if (row.referenceKind === 'ORDER') {
+    const order = await orderRow(tx, row.referenceId)
+    return !!order && [order.customerId, order.storeOwnerId, order.driverId, order.requestedDriverId].includes(row.recipientUserId)
+  }
+  if (row.referenceKind === 'BATCH') {
+    const [batch] = await tx.select({ ownerId: stores.ownerUserId, driverId: deliveryBatches.driverId, requestedDriverId: deliveryBatches.requestedDriverId })
+      .from(deliveryBatches).innerJoin(stores, eq(stores.id, deliveryBatches.storeId))
+      .where(eq(deliveryBatches.id, row.referenceId)).limit(1)
+    return !!batch && [batch.ownerId, batch.driverId, batch.requestedDriverId].includes(row.recipientUserId)
+  }
+  if (row.referenceKind === 'AMENDMENT') {
+    const [amendment] = await tx.select({ customerId: orders.customerId, ownerId: stores.ownerUserId })
+      .from(orderAmendments).innerJoin(orders, eq(orders.id, orderAmendments.orderId))
+      .innerJoin(stores, eq(stores.id, orders.storeId)).where(eq(orderAmendments.id, row.referenceId)).limit(1)
+    return !!amendment && [amendment.customerId, amendment.ownerId].includes(row.recipientUserId)
+  }
+  if (row.referenceKind === 'PAYMENT_OPERATION') {
+    const [operation] = await tx.select({ customerId: orders.customerId, ownerId: stores.ownerUserId })
+      .from(paymentOperations).innerJoin(payments, eq(payments.id, paymentOperations.paymentId))
+      .innerJoin(orders, eq(orders.id, payments.orderId)).innerJoin(stores, eq(stores.id, orders.storeId))
+      .where(eq(paymentOperations.id, row.referenceId)).limit(1)
+    return !!operation && [operation.customerId, operation.ownerId].includes(row.recipientUserId)
+  }
+  if (row.referenceKind === 'LINK') {
+    const [link] = await tx.select({ driverId: storeDrivers.driverUserId, ownerId: stores.ownerUserId })
+      .from(storeDrivers).innerJoin(stores, eq(stores.id, storeDrivers.storeId))
+      .where(eq(storeDrivers.id, row.referenceId)).limit(1)
+    return !!link && [link.driverId, link.ownerId].includes(row.recipientUserId)
+  }
+  if (row.referenceKind === 'SHIFT') {
+    const [shift] = await tx.select({ driverId: driverShifts.driverUserId, ownerId: stores.ownerUserId })
+      .from(driverShifts).innerJoin(stores, eq(stores.id, driverShifts.storeId))
+      .where(eq(driverShifts.id, row.referenceId)).limit(1)
+    return !!shift && [shift.driverId, shift.ownerId].includes(row.recipientUserId)
+  }
+  if (row.referenceKind === 'SHIFT_AUTH') {
+    const [auth] = await tx.select({ driverId: storeDrivers.driverUserId, ownerId: stores.ownerUserId })
+      .from(shiftStartAuthorizations).innerJoin(storeDrivers, eq(storeDrivers.id, shiftStartAuthorizations.storeDriverId))
+      .innerJoin(stores, eq(stores.id, storeDrivers.storeId)).where(eq(shiftStartAuthorizations.id, row.referenceId)).limit(1)
+    return !!auth && [auth.driverId, auth.ownerId].includes(row.recipientUserId)
+  }
+  const [terms] = await tx.select({ driverId: driverShifts.driverUserId, ownerId: stores.ownerUserId })
+    .from(shiftTermProposals).innerJoin(driverShifts, eq(driverShifts.id, shiftTermProposals.shiftId))
+    .innerJoin(stores, eq(stores.id, driverShifts.storeId)).where(eq(shiftTermProposals.id, row.referenceId)).limit(1)
+  return !!terms && [terms.driverId, terms.ownerId].includes(row.recipientUserId)
+}
+
+async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, kind: PushEventKind, now: Date): Promise<boolean> {
+  if (!row.referenceId) return false
+  if (kind === 'STORE_ORDER_AVAILABLE' || kind === 'STORE_ORDER_ACCEPTANCE_EXPIRING') {
+    const order = await orderRow(tx, row.referenceId)
+    return !!order && order.storeOwnerId === row.recipientUserId && order.status === 'PENDING'
+      && !order.batchId && !!order.deadline && order.deadline > now
+  }
+  if (kind === 'CUSTOMER_CANCEL_REQUESTED') {
+    const order = await orderRow(tx, row.referenceId)
+    return !!order && order.storeOwnerId === row.recipientUserId && !!order.cancelRequestedAt
+      && ['PREPARING', 'READY', 'OUT_FOR_DELIVERY'].includes(order.status)
+  }
+  if (kind === 'ORDER_AMENDMENT_PROPOSED') {
+    const [amendment] = await tx.select({ status: orderAmendments.status, customerId: orders.customerId })
+      .from(orderAmendments).innerJoin(orders, eq(orders.id, orderAmendments.orderId))
+      .where(eq(orderAmendments.id, row.referenceId)).limit(1)
+    return amendment?.status === 'PROPOSED' && amendment.customerId === row.recipientUserId
+  }
+  if (kind === 'DRIVER_OFFER') {
+    if (row.referenceKind === 'ORDER') {
+      const order = await orderRow(tx, row.referenceId)
+      return !!order && !!order.driverRequestedAt && !order.driverId && !order.batchId && !order.refusedAt
+        && ['ACCEPTED', 'PREPARING', 'READY'].includes(order.status)
+        && await driverMatchesTarget(tx, row.recipientUserId, order.storeId, order.target, order.requestedDriverId)
+    }
+    if (row.referenceKind === 'BATCH') {
+      const [batch] = await tx.select().from(deliveryBatches).where(eq(deliveryBatches.id, row.referenceId)).limit(1)
+      return !!batch && batch.status === 'OPEN' && !batch.driverId && !batch.refusedAt
+        && await driverMatchesTarget(tx, row.recipientUserId, batch.storeId, batch.target, batch.requestedDriverId)
+    }
+    return false
+  }
+  if (kind === 'RETURN_REPORTED_BY_DRIVER') {
+    const order = await orderRow(tx, row.referenceId)
+    return !!order && order.storeOwnerId === row.recipientUserId && !!order.driverReturnedAt && !order.returnedAt
+  }
+  if (kind === 'STORE_INVITATION_RECEIVED' || kind === 'LINK_TERMS_PROPOSED') {
+    const [link] = await tx.select().from(storeDrivers).where(eq(storeDrivers.id, row.referenceId)).limit(1)
+    return !!link && link.driverUserId === row.recipientUserId && (kind === 'STORE_INVITATION_RECEIVED'
+      ? link.status === 'INVITED'
+      : !!link.pendingProposedAt)
+  }
+  if (kind === 'SHIFT_START_AUTH_REQUESTED') {
+    const [auth] = await tx.select({ status: shiftStartAuthorizations.status, driverId: storeDrivers.driverUserId })
+      .from(shiftStartAuthorizations).innerJoin(storeDrivers, eq(storeDrivers.id, shiftStartAuthorizations.storeDriverId))
+      .where(eq(shiftStartAuthorizations.id, row.referenceId)).limit(1)
+    return auth?.status === 'PENDING' && auth.driverId === row.recipientUserId
+  }
+  if (kind === 'ACTIVE_SHIFT_TERMS_PROPOSED') {
+    const [proposal] = await tx.select({ status: shiftTermProposals.status, driverId: driverShifts.driverUserId })
+      .from(shiftTermProposals).innerJoin(driverShifts, eq(driverShifts.id, shiftTermProposals.shiftId))
+      .where(eq(shiftTermProposals.id, row.referenceId)).limit(1)
+    return proposal?.status === 'PENDING' && proposal.driverId === row.recipientUserId
+  }
+  if (kind === 'SHIFT_ENDED_AWAITING_DECISION') {
+    const [shift] = await tx.select({ status: driverShifts.status, dailyDecision: driverShifts.dailyDecision, ownerId: stores.ownerUserId })
+      .from(driverShifts).innerJoin(stores, eq(stores.id, driverShifts.storeId)).where(eq(driverShifts.id, row.referenceId)).limit(1)
+    return shift?.ownerId === row.recipientUserId && shift.status === 'PENDING_DAILY' && shift.dailyDecision === 'PENDING'
+  }
+  if (kind === 'SHIFT_REACTIVATION_AVAILABLE') {
+    const [shift] = await tx.select({ status: driverShifts.status, driverId: driverShifts.driverUserId })
+      .from(driverShifts).where(eq(driverShifts.id, row.referenceId)).limit(1)
+    return shift?.driverId === row.recipientUserId && shift.status === 'REOPEN_ALLOWED'
+  }
+  return referenceRelationship(tx, row)
+}
+
+export async function isPushStillRelevant(
+  tx: Db | DbTransaction,
+  row: PushOutboxRow,
+  now = new Date(),
+): Promise<boolean> {
+  if (!knownKind(row.kind) || !row.referenceId || !row.referenceKind) return false
+  return PUSH_EVENT_CATALOG[row.kind].relevance === 'CURRENT'
+    ? currentStateRelevant(tx, row, row.kind, now)
+    : referenceRelationship(tx, row)
+}

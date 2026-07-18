@@ -28,9 +28,9 @@ describe('FCM sender', () => {
       void args
       return new Response('{}', { status: 200 })
     })
-    expect(await sendFcmDataMessage('project', 'bearer', 'fid_12345678', { data: { kind: 'ORDER_CANCELLED' } }, { fetch: fetchMock })).toEqual({ kind: 'SENT' })
+    expect(await sendFcmDataMessage('project', 'bearer', 'fid_12345678', { data: { kind: 'ORDER_CANCELLED' }, urgency: 'normal' }, { fetch: fetchMock })).toEqual({ kind: 'SENT' })
     const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
-    expect(body.message).toEqual({ token: 'fid_12345678', data: { kind: 'ORDER_CANCELLED' }, webpush: { headers: { Urgency: 'high' } } })
+    expect(body.message).toEqual({ token: 'fid_12345678', data: { kind: 'ORDER_CANCELLED' }, webpush: { headers: { Urgency: 'normal' } } })
     expect(body.message).not.toHaveProperty('notification')
 
     expect(await sendFcmDataMessage('project', 'bearer', 'fid_12345678', { data: {} }, { fetch: vi.fn(async () => new Response(fcmDetail('UNREGISTERED'), { status: 404 })) })).toEqual({ kind: 'DISABLE_TARGET', failureClass: 'UNREGISTERED' })
