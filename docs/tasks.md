@@ -360,7 +360,10 @@ configured local Firebase smoke
 **Governing decisions:** push remains best effort; API state plus production
 polling remain authoritative. Store and Driver must share one lifecycle contract
 and expose equivalent outcomes, while keeping their distinct Firebase app IDs,
-client types, foreground events, and service-worker routes.
+client types, foreground events, and service-worker routes. When the explicit
+local `VITE_DISABLE_POLLING=true` smoke switch is active, a push failure must not
+silently re-enable polling; production must keep polling enabled as convergence
+when push is delayed or unavailable.
 
 **Objective:** make Store and Driver Web Push activation truthful, consistent,
 race-safe, and diagnosable from browser permission through durable backend
@@ -429,7 +432,8 @@ public values, existing `POST/DELETE /me/push-devices` contract.
       provider bodies, credentials, FIDs, and subscription details never reach
       UI, logs, or task evidence.
 - [ ] Polling remains enabled by default and in production; local disabled
-      polling remains a deliberate smoke condition rather than product state.
+      polling remains a deliberate smoke condition rather than product state,
+      and push failure does not re-enable it automatically during that smoke.
 - [ ] Focused API route, shared lifecycle, Store layout, Driver layout, VAPID
       rotation, foreground event, and logout tests pass, followed by full
       typecheck, lint, test, build, and diff checks.
