@@ -367,6 +367,12 @@ when push is delayed or unavailable. The approved implementation approach is a
 single dependency-injected lifecycle core in `packages/shared`; Store and Driver
 retain thin adapters for Firebase SDK loading, API transport, identity/client
 configuration, foreground events, and optional Driver sound.
+First-time browser permission remains gesture-bound: an already granted
+permission refreshes automatically on mount; changing Driver to available or
+unpausing Store starts the permission attempt from that same user gesture. Push
+failure never blocks the availability mutation. Pausing Store or making Driver
+unavailable does not unregister Push because active orders/deliveries may still
+need urgent updates.
 
 **Objective:** make Store and Driver Web Push activation truthful, consistent,
 race-safe, and diagnosable from browser permission through durable backend
@@ -407,6 +413,14 @@ registration.
   device.
 - Give Store and Driver the same visible state model and handled async behavior;
   no rejected promise may escape Vue event or mount hooks.
+- Automatically refresh registration on mount when permission is already
+  granted. When permission is still `default`, couple the first request to the
+  Driver's transition to available and the Store's transition to unpaused.
+- Add a quick Store header toggle backed by the existing `stores.isPaused` and
+  `PATCH /store/me` contract. Keep Store Profile state synchronized after
+  navigation/reload; do not introduce a second availability field.
+- Do not make Driver availability or Store pause depend on Push success, and do
+  not unregister devices merely because either actor becomes unavailable.
 - Preserve production-default polling and the explicit ignored local
   `VITE_DISABLE_POLLING` smoke switch. Do not provision Firebase, rotate keys,
   deploy, add Queue, or add customer push.
@@ -434,6 +448,18 @@ public values, existing `POST/DELETE /me/push-devices` contract.
 - [ ] Store and Driver controls expose equivalent active/error/retry behavior;
       provider bodies, credentials, FIDs, and subscription details never reach
       UI, logs, or task evidence.
+- [ ] With permission already granted, mounting either eligible authenticated
+      app refreshes Push without showing a permission prompt or requiring the
+      alert button.
+- [ ] The Driver's unavailable-to-available click and the Store's
+      paused-to-receiving click start the first permission request in the same
+      browser gesture; denial/failure does not roll back the successful API
+      availability change.
+- [ ] Store header exposes one accessible `Recebendo pedidos` / `Pedidos
+      pausados` control using the existing `isPaused` source of truth; concurrent
+      clicks are disabled and API failure restores the authoritative state.
+- [ ] Making Driver unavailable or pausing Store preserves an existing Push
+      registration for cancellation and active-work notifications.
 - [ ] Polling remains enabled by default and in production; local disabled
       polling remains a deliberate smoke condition rather than product state,
       and push failure does not re-enable it automatically during that smoke.
