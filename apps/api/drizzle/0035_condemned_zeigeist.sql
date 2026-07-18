@@ -1,0 +1,1 @@
+ALTER TABLE "platform_settings" ALTER COLUMN "amendment_response_timeout_minutes" SET DEFAULT 10;

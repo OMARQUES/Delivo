@@ -10,12 +10,14 @@ adminSettingsRoutes.use('/admin/*', authMiddleware, requireRole('ADMIN'))
 const Out = z.object({
   storeAcceptanceTimeoutMinutes: z.number().int(),
   delayedCancellationMinutes: z.number().int(),
+  amendmentResponseTimeoutMinutes: z.number().int(),
   returnRouteBonusPercent: z.number().int(),
   updatedAt: z.string(),
 })
 const Patch = z.object({
   storeAcceptanceTimeoutMinutes: z.number().int().optional(),
   delayedCancellationMinutes: z.number().int().optional(),
+  amendmentResponseTimeoutMinutes: z.number().int().optional(),
   returnRouteBonusPercent: z.number().int().optional(),
 }).strict()
 
@@ -28,6 +30,7 @@ function response(settings: Awaited<ReturnType<typeof getPlatformSettings>>) {
   return {
     storeAcceptanceTimeoutMinutes: settings.storeAcceptanceTimeoutMinutes,
     delayedCancellationMinutes: settings.delayedCancellationMinutes,
+    amendmentResponseTimeoutMinutes: settings.amendmentResponseTimeoutMinutes,
     returnRouteBonusPercent: settings.returnRouteBonusPercent,
     updatedAt: settings.updatedAt.toISOString(),
   }

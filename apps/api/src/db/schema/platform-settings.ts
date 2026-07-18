@@ -5,6 +5,7 @@ export const platformSettings = pgTable('platform_settings', {
   id: text('id').primaryKey(),
   storeAcceptanceTimeoutMinutes: integer('store_acceptance_timeout_minutes').notNull(),
   delayedCancellationMinutes: integer('delayed_cancellation_minutes').notNull(),
+  amendmentResponseTimeoutMinutes: integer('amendment_response_timeout_minutes').default(10).notNull(),
   returnRouteBonusPercent: integer('return_route_bonus_percent').notNull(),
   updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

@@ -179,12 +179,14 @@ async function main(): Promise<void> {
         id: 'GLOBAL',
         storeAcceptanceTimeoutMinutes: 2,
         delayedCancellationMinutes: 10,
+        amendmentResponseTimeoutMinutes: 10,
         returnRouteBonusPercent: 50,
       }).onConflictDoUpdate({
         target: schema.platformSettings.id,
         set: {
           storeAcceptanceTimeoutMinutes: 2,
           delayedCancellationMinutes: 10,
+          amendmentResponseTimeoutMinutes: 10,
           returnRouteBonusPercent: 50,
           updatedAt: new Date(),
         },

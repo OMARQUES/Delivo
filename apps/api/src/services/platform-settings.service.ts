@@ -6,13 +6,14 @@ export const PLATFORM_SETTINGS_ID = 'GLOBAL'
 export const PLATFORM_SETTINGS_DEFAULTS = {
   storeAcceptanceTimeoutMinutes: 10,
   delayedCancellationMinutes: 90,
+  amendmentResponseTimeoutMinutes: 10,
   returnRouteBonusPercent: 50,
 } as const
 
 export type PlatformSettings = typeof platformSettings.$inferSelect
 export type PlatformSettingsPatch = Partial<Pick<
   PlatformSettings,
-  'storeAcceptanceTimeoutMinutes' | 'delayedCancellationMinutes' | 'returnRouteBonusPercent'
+  'storeAcceptanceTimeoutMinutes' | 'delayedCancellationMinutes' | 'amendmentResponseTimeoutMinutes' | 'returnRouteBonusPercent'
 >>
 
 export class PlatformSettingsError extends Error {
@@ -26,6 +27,9 @@ function validate(key: keyof PlatformSettingsPatch, value: number): void {
   }
   if (key === 'delayedCancellationMinutes' && (value < 1 || value > 1440)) {
     throw new PlatformSettingsError(`${key} deve estar entre 1 e 1440`)
+  }
+  if (key === 'amendmentResponseTimeoutMinutes' && (value < 1 || value > 180)) {
+    throw new PlatformSettingsError(`${key} deve estar entre 1 e 180`)
   }
   if (key === 'returnRouteBonusPercent' && (value < 0 || value > 100)) {
     throw new PlatformSettingsError(`${key} deve estar entre 0 e 100`)

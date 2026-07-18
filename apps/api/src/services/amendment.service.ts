@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, lte, notInArray, or, sql } from 'drizzle-orm'
 import { formatBRL } from '@delivery/shared/constants'
 import type { AmendmentProposalInput } from '@delivery/shared/schemas'
 import type { Db, DbTransaction } from '../db/client'
@@ -8,6 +8,7 @@ import { enqueuePaymentOperation } from '../payments/operation-queue.service'
 import { providerIdempotencyKey } from '../payments/provider'
 import { cancelLockedOrder } from './order-cancellation.service'
 import { enqueueOrderPushEvent } from '../push/enqueue.service'
+import { getPlatformSettings } from './platform-settings.service'
 
 export class AmendmentError extends Error {
   constructor(
@@ -19,6 +20,23 @@ export class AmendmentError extends Error {
 }
 
 const PROPOSABLE = ['ACCEPTED', 'PREPARING'] as const
+
+function isExpired(amendment: { expiresAt: Date | null; createdAt: Date }, timeoutMinutes: number, now: Date): boolean {
+  return amendment.expiresAt ? amendment.expiresAt <= now : amendment.createdAt.getTime() + timeoutMinutes * 60_000 <= now.getTime()
+}
+
+async function emitExpiredAmendment(
+  tx: DbTransaction,
+  orderId: string,
+  orderStatus: typeof PROPOSABLE[number],
+  amendmentId: string,
+) {
+  const occurrenceId = await addEvent(tx, orderId, orderStatus, 'SYSTEM', null, 'alteração expirada')
+  await enqueueOrderPushEvent(tx, {
+    kind: 'ORDER_AMENDMENT_EXPIRED', occurrenceId, orderId,
+    audiences: ['CUSTOMER', 'STORE'], referenceKind: 'AMENDMENT', referenceId: amendmentId,
+  })
+}
 
 export async function getPendingAmendment(db: Db | DbTransaction, orderId: string) {
   const [a] = await db.select().from(orderAmendments)
@@ -73,6 +91,7 @@ export async function proposeAmendment(
       newSubtotalCents,
       newTotalCents,
       refundCents,
+      expiresAt: new Date(Date.now() + (await getPlatformSettings(tx)).amendmentResponseTimeoutMinutes * 60_000),
     }).returning()
     for (const change of input.items) {
       const item = byId.get(change.orderItemId)!
@@ -101,16 +120,23 @@ export async function withdrawAmendment(db: Db, storeId: string, orderId: string
     const [order] = await tx.select().from(orders)
       .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId))).for('update')
     if (!order) throw new AmendmentError('Pedido não encontrado', 404)
+    const settings = await getPlatformSettings(tx)
+    const pending = await getPendingAmendment(tx, orderId)
+    if (!pending) throw new AmendmentError('Sem alteração pendente', 409)
     const rows = await tx.update(orderAmendments)
       .set({ status: 'EXPIRED', resolvedAt: new Date() })
-      .where(and(eq(orderAmendments.orderId, orderId), eq(orderAmendments.status, 'PROPOSED')))
+      .where(and(eq(orderAmendments.id, pending.id), eq(orderAmendments.status, 'PROPOSED')))
       .returning()
-    if (rows.length === 0) throw new AmendmentError('Sem alteração pendente', 409)
-    const occurrenceId = await addEvent(tx, orderId, order.status, 'STORE', null, 'alteração retirada')
-    await enqueueOrderPushEvent(tx, {
-      kind: 'ORDER_AMENDMENT_WITHDRAWN', occurrenceId, orderId, audiences: ['CUSTOMER'],
-      referenceKind: 'AMENDMENT', referenceId: rows[0]!.id,
-    })
+    if (rows.length === 0) throw new AmendmentError('Alteração não está mais pendente', 409)
+    if (isExpired(pending, settings.amendmentResponseTimeoutMinutes, new Date())) {
+      await emitExpiredAmendment(tx, orderId, order.status as typeof PROPOSABLE[number], rows[0]!.id)
+    } else {
+      const occurrenceId = await addEvent(tx, orderId, order.status, 'STORE', null, 'alteração retirada')
+      await enqueueOrderPushEvent(tx, {
+        kind: 'ORDER_AMENDMENT_WITHDRAWN', occurrenceId, orderId, audiences: ['CUSTOMER'],
+        referenceKind: 'AMENDMENT', referenceId: rows[0]!.id,
+      })
+    }
     return rows[0]!
   })
 }
@@ -122,6 +148,64 @@ export async function expirePendingAmendment(db: Db | DbTransaction, orderId: st
     .where(and(eq(orderAmendments.orderId, orderId), eq(orderAmendments.status, 'PROPOSED')))
 }
 
+export type AmendmentExpirySummary = { expired: number; skipped: number; failed: number; backlog: boolean }
+
+/**
+ * Expires only still-actionable proposals. Cancellation uses the silent helper
+ * above so a cancelled order never produces a misleading amendment-expired push.
+ */
+export async function expireDueAmendments(db: Db, now = new Date(), limit = 100): Promise<AmendmentExpirySummary> {
+  const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+  const settings = await getPlatformSettings(db)
+  const fallbackCutoff = new Date(now.getTime() - settings.amendmentResponseTimeoutMinutes * 60_000)
+  let expired = 0
+  let skipped = 0
+  let failed = 0
+  const processedIds: string[] = []
+
+  for (let index = 0; index < boundedLimit; index++) {
+    try {
+      const result = await db.transaction(async (tx) => {
+        const conditions = [
+          eq(orderAmendments.status, 'PROPOSED'),
+          inArray(orders.status, PROPOSABLE as unknown as ('ACCEPTED' | 'PREPARING')[]),
+          or(lte(orderAmendments.expiresAt, now), and(isNull(orderAmendments.expiresAt), lte(orderAmendments.createdAt, fallbackCutoff))),
+        ]
+        if (processedIds.length > 0) conditions.push(notInArray(orderAmendments.id, processedIds))
+        const [candidate] = await tx.select({ id: orderAmendments.id, orderId: orderAmendments.orderId, orderStatus: orders.status })
+          .from(orderAmendments).innerJoin(orders, eq(orders.id, orderAmendments.orderId))
+          .where(and(...conditions)).orderBy(orderAmendments.expiresAt, orderAmendments.createdAt, orderAmendments.id)
+          .for('update', { skipLocked: true }).limit(1)
+        if (!candidate) return null
+        processedIds.push(candidate.id)
+        const [claimed] = await tx.update(orderAmendments).set({ status: 'EXPIRED', resolvedAt: now })
+          .where(and(eq(orderAmendments.id, candidate.id), eq(orderAmendments.status, 'PROPOSED'))).returning()
+        if (!claimed) return { changed: false }
+        const occurrenceId = await addEvent(tx, candidate.orderId, candidate.orderStatus, 'SYSTEM', null, 'alteração expirada')
+        await enqueueOrderPushEvent(tx, {
+          kind: 'ORDER_AMENDMENT_EXPIRED', occurrenceId, orderId: candidate.orderId,
+          audiences: ['CUSTOMER', 'STORE'], referenceKind: 'AMENDMENT', referenceId: candidate.id,
+        })
+        return { changed: true }
+      })
+      if (!result) break
+      if (result.changed) expired++
+      else skipped++
+    } catch {
+      failed++
+    }
+  }
+
+  const [next] = await db.select({ id: orderAmendments.id }).from(orderAmendments)
+    .innerJoin(orders, eq(orders.id, orderAmendments.orderId))
+    .where(and(
+      eq(orderAmendments.status, 'PROPOSED'),
+      inArray(orders.status, PROPOSABLE as unknown as ('ACCEPTED' | 'PREPARING')[]),
+      or(lte(orderAmendments.expiresAt, now), and(isNull(orderAmendments.expiresAt), lte(orderAmendments.createdAt, fallbackCutoff))),
+    )).limit(1)
+  return { expired, skipped, failed, backlog: Boolean(next) }
+}
+
 export async function approveAmendment(db: Db, customerId: string, orderId: string) {
   const pending = await db.transaction(async (tx) => {
     const [order] = await tx.select().from(orders)
@@ -130,6 +214,15 @@ export async function approveAmendment(db: Db, customerId: string, orderId: stri
     if (!PROPOSABLE.includes(order.status as typeof PROPOSABLE[number])) throw new AmendmentError('Alteração só antes do pedido ficar pronto (aceito/em preparo)', 409)
     const pending = await getPendingAmendment(tx, orderId)
     if (!pending) throw new AmendmentError('Sem alteração pendente', 409)
+    const settings = await getPlatformSettings(tx)
+    const now = new Date()
+    if (isExpired(pending, settings.amendmentResponseTimeoutMinutes, now)) {
+      const [expired] = await tx.update(orderAmendments).set({ status: 'EXPIRED', resolvedAt: now })
+        .where(and(eq(orderAmendments.id, pending.id), eq(orderAmendments.status, 'PROPOSED'))).returning()
+      if (!expired) throw new AmendmentError('Alteração não está mais pendente', 409)
+      await emitExpiredAmendment(tx, orderId, order.status as typeof PROPOSABLE[number], pending.id)
+      return { expired: true as const }
+    }
     const claimed = await tx.update(orderAmendments)
       .set({ status: 'APPROVED', resolvedAt: new Date() })
       .where(and(eq(orderAmendments.id, pending.id), eq(orderAmendments.status, 'PROPOSED')))
@@ -160,9 +253,10 @@ export async function approveAmendment(db: Db, customerId: string, orderId: stri
       kind: 'AMENDMENT_CUSTOMER_APPROVED', occurrenceId, orderId, audiences: ['STORE'], actorUserId: customerId,
       referenceKind: 'AMENDMENT', referenceId: pending.id,
     })
-    return pending
+    return { pending, expired: false as const }
   })
-  return { ...pending, status: 'APPROVED' as const }
+  if (pending.expired) throw new AmendmentError('Alteração expirada', 409)
+  return { ...pending.pending, status: 'APPROVED' as const }
 }
 
 export async function rejectAmendment(db: Db, customerId: string, orderId: string) {
@@ -179,6 +273,15 @@ export async function rejectAmendment(db: Db, customerId: string, orderId: strin
     if (!PROPOSABLE.includes(order.status as typeof PROPOSABLE[number])) throw new AmendmentError('Alteração só antes do pedido ficar pronto (aceito/em preparo)', 409)
     const pending = await getPendingAmendment(tx, orderId)
     if (!pending) throw new AmendmentError('Sem alteração pendente', 409)
+    const settings = await getPlatformSettings(tx)
+    const now = new Date()
+    if (isExpired(pending, settings.amendmentResponseTimeoutMinutes, now)) {
+      const [expired] = await tx.update(orderAmendments).set({ status: 'EXPIRED', resolvedAt: now })
+        .where(and(eq(orderAmendments.id, pending.id), eq(orderAmendments.status, 'PROPOSED'))).returning()
+      if (!expired) throw new AmendmentError('Alteração não está mais pendente', 409)
+      await emitExpiredAmendment(tx, orderId, order.status as typeof PROPOSABLE[number], pending.id)
+      return { expired: true as const }
+    }
     const claimed = await tx.update(orderAmendments)
       .set({ status: 'REJECTED', resolvedAt: new Date() })
       .where(and(eq(orderAmendments.id, pending.id), eq(orderAmendments.status, 'PROPOSED')))
@@ -198,7 +301,8 @@ export async function rejectAmendment(db: Db, customerId: string, orderId: strin
       orderId, audiences: ['STORE'], actorUserId: customerId,
       referenceKind: 'AMENDMENT', referenceId: pending.id,
     })
-    return pending
+    return { pending, expired: false as const }
   })
-  return { ...pending, status: 'REJECTED' as const }
+  if (pending.expired) throw new AmendmentError('Alteração expirada', 409)
+  return { ...pending.pending, status: 'REJECTED' as const }
 }

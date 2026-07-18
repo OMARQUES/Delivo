@@ -10,6 +10,7 @@ import { updateStore } from '../src/services/store.service'
 import { orderAmendments, orders, paymentOperations, payments } from '../src/db/schema'
 import {
   AmendmentError,
+  expireDueAmendments,
   approveAmendment,
   getPendingAmendment,
   proposeAmendment,
@@ -237,6 +238,36 @@ describe('withdraw + status gate', () => {
     await proposeAmendment(testDb, storeId, ownerUserId, o2.orderId, { items: [{ orderItemId: o2.cocaItemId, newQuantity: 0 }] })
     await storeUpdateOrderStatus(testDb, storeId, o2.orderId, 'CANCELLED', ownerUserId, 'sem estoque')
     expect(await getPendingAmendment(testDb, o2.orderId)).toBeNull()
+  })
+})
+
+describe('amendment expiry', () => {
+  it('captures the global ten-minute default and expires due proposals with one Customer/Store event', async () => {
+    const { orderId, cocaItemId } = await makeAcceptedOrder()
+    const amendment = await proposeAmendment(testDb, storeId, ownerUserId, orderId, { items: [{ orderItemId: cocaItemId, newQuantity: 0 }] })
+    expect(amendment.expiresAt).toBeInstanceOf(Date)
+    expect(amendment.expiresAt!.getTime() - amendment.createdAt.getTime()).toBeGreaterThanOrEqual(9 * 60_000)
+    await testDb.update(orderAmendments).set({ expiresAt: new Date(Date.now() - 1_000) }).where(eq(orderAmendments.id, amendment.id))
+    const result = await expireDueAmendments(testDb)
+    expect(result).toMatchObject({ expired: 1, failed: 0, backlog: false })
+    expect(await getPendingAmendment(testDb, orderId)).toBeNull()
+    const rows = await testDb.select().from(orderAmendments).where(eq(orderAmendments.id, amendment.id))
+    expect(rows[0]).toMatchObject({ status: 'EXPIRED' })
+  })
+
+  it('uses the created-at fallback for legacy rows without expiresAt', async () => {
+    const { orderId, cocaItemId } = await makeAcceptedOrder()
+    const amendment = await proposeAmendment(testDb, storeId, ownerUserId, orderId, { items: [{ orderItemId: cocaItemId, newQuantity: 0 }] })
+    await testDb.update(orderAmendments).set({ expiresAt: null, createdAt: new Date(Date.now() - 11 * 60_000) }).where(eq(orderAmendments.id, amendment.id))
+    await expect(expireDueAmendments(testDb)).resolves.toMatchObject({ expired: 1, failed: 0 })
+  })
+
+  it('rejects a decision after expiry even when cron has not run yet', async () => {
+    const { orderId, cocaItemId } = await makeAcceptedOrder()
+    const amendment = await proposeAmendment(testDb, storeId, ownerUserId, orderId, { items: [{ orderItemId: cocaItemId, newQuantity: 0 }] })
+    await testDb.update(orderAmendments).set({ expiresAt: new Date(Date.now() - 1_000) }).where(eq(orderAmendments.id, amendment.id))
+    await expect(approveAmendment(testDb, customerId, orderId)).rejects.toMatchObject({ status: 409 })
+    expect((await testDb.select().from(orderAmendments).where(eq(orderAmendments.id, amendment.id)))[0]!.status).toBe('EXPIRED')
   })
 })
 

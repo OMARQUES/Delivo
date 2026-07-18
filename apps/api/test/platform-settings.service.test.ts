@@ -13,6 +13,7 @@ describe('platform settings', () => {
     await expect(getPlatformSettings(testDb)).resolves.toMatchObject({
       storeAcceptanceTimeoutMinutes: 10,
       delayedCancellationMinutes: 90,
+      amendmentResponseTimeoutMinutes: 10,
       returnRouteBonusPercent: 50,
     })
   })
@@ -20,9 +21,10 @@ describe('platform settings', () => {
     const actor = crypto.randomUUID()
     await testDb.insert((await import('../src/db/schema')).users).values({ id: actor, role: 'ADMIN', status: 'ACTIVE', name: 'Admin', email: `${actor}@test.invalid` })
     await expect(updatePlatformSettings(testDb, actor, { storeAcceptanceTimeoutMinutes: 0 }, 'req-1')).rejects.toThrow()
-    const updated = await updatePlatformSettings(testDb, actor, { storeAcceptanceTimeoutMinutes: 2, delayedCancellationMinutes: 10 }, 'req-2')
-    expect(updated).toMatchObject({ storeAcceptanceTimeoutMinutes: 2, delayedCancellationMinutes: 10, returnRouteBonusPercent: 50 })
-    expect(await testDb.select().from(platformSettingEvents)).toHaveLength(2)
+    await expect(updatePlatformSettings(testDb, actor, { amendmentResponseTimeoutMinutes: 0 }, 'req-amendment-invalid')).rejects.toThrow()
+    const updated = await updatePlatformSettings(testDb, actor, { storeAcceptanceTimeoutMinutes: 2, delayedCancellationMinutes: 10, amendmentResponseTimeoutMinutes: 12 }, 'req-2')
+    expect(updated).toMatchObject({ storeAcceptanceTimeoutMinutes: 2, delayedCancellationMinutes: 10, amendmentResponseTimeoutMinutes: 12, returnRouteBonusPercent: 50 })
+    expect(await testDb.select().from(platformSettingEvents)).toHaveLength(3)
     await updatePlatformSettings(testDb, actor, { storeAcceptanceTimeoutMinutes: 2 }, 'req-3')
     expect(await testDb.select().from(platformSettingEvents).where(eq(platformSettingEvents.requestId, 'req-3'))).toHaveLength(0)
   })

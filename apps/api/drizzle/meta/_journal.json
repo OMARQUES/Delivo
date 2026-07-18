@@ -239,6 +239,20 @@
       "when": 1784407919689,
       "tag": "0033_fluffy_sway",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1784414729832,
+      "tag": "0034_big_jamie_braddock",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1784414983411,
+      "tag": "0035_condemned_zeigeist",
+      "breakpoints": true
     }
   ]
 }
