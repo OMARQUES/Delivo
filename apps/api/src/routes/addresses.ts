@@ -7,7 +7,8 @@ import { createAddress, deleteAddress, listAddresses } from '../services/address
 
 export const addressRoutes = createRouter()
 
-addressRoutes.use('/me/*', authMiddleware, requireRole('CUSTOMER'))
+addressRoutes.use('/me/addresses', authMiddleware, requireRole('CUSTOMER'))
+addressRoutes.use('/me/addresses/*', authMiddleware, requireRole('CUSTOMER'))
 
 const Out = z.object({ id: z.string() }).passthrough()
 

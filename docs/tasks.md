@@ -354,7 +354,8 @@ periodic operational requests. Keep `PARTIAL` until that evidence is recorded.
 
 ### NOT-PUSH-COR-02 — Repair Store/Driver push registration boundary
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
+**Implementation branch:** `fix/store-driver-push-registration`
 **Priority:** P0; blocks completion of `NOT-PUSH-UI-01`, `NOT-CAN-01`, and the
 configured local Firebase smoke
 **Detailed spec:**
