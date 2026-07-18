@@ -4,14 +4,46 @@ import { enablePush, pushConfigured, refreshPushRegistration, stopPushForeground
 
 const showPushButton = ref(pushConfigured())
 const pushMessage = ref('')
-async function onEnablePush() {
-  const result = await enablePush()
-  if (result === 'ok') { showPushButton.value = false; pushMessage.value = 'Alertas ativados.' }
-  else if (result === 'denied') pushMessage.value = 'Permissão de alertas negada pelo navegador.'
-  else if (result === 'unsupported') pushMessage.value = 'Este navegador não suporta alertas.'
-  else pushMessage.value = 'Alertas ainda não configurados.'
+
+function applyPushResult(result: Awaited<ReturnType<typeof enablePush>>, fromClick: boolean) {
+  if (result === 'ok') {
+    showPushButton.value = false
+    pushMessage.value = 'Alertas ativados.'
+    return
+  }
+  if (result === 'denied') {
+    showPushButton.value = false
+    pushMessage.value = 'Alertas bloqueados. Permita notificações nas configurações do navegador e recarregue a página.'
+    return
+  }
+  if (result === 'unsupported') {
+    showPushButton.value = false
+    pushMessage.value = 'Este navegador não suporta alertas.'
+    return
+  }
+  if (fromClick || !pushConfigured()) {
+    showPushButton.value = false
+    pushMessage.value = 'Alertas ainda não configurados.'
+  }
 }
-onMounted(() => { void refreshPushRegistration() })
+
+async function onEnablePush() {
+  pushMessage.value = ''
+  try {
+    applyPushResult(await enablePush(), true)
+  } catch {
+    showPushButton.value = true
+    pushMessage.value = 'Não foi possível ativar alertas. Verifique as permissões e tente novamente.'
+  }
+}
+onMounted(async () => {
+  try {
+    applyPushResult(await refreshPushRegistration(), false)
+  } catch {
+    showPushButton.value = pushConfigured()
+    pushMessage.value = 'Não foi possível verificar os alertas. Tente ativá-los novamente.'
+  }
+})
 onBeforeUnmount(stopPushForegroundListener)
 </script>
 
@@ -28,8 +60,10 @@ onBeforeUnmount(stopPushForegroundListener)
         <RouterLink to="/loja/vagas" class="underline">Vagas</RouterLink>
       </nav>
       <div class="ml-auto text-right text-xs">
-        <button v-if="showPushButton" class="underline" @click="onEnablePush">🔔 Ativar alertas</button>
-        <span v-else-if="pushMessage" role="status">{{ pushMessage }}</span>
+        <button v-if="showPushButton" type="button" class="underline" aria-describedby="store-push-status" @click="onEnablePush">
+          🔔 Ativar alertas
+        </button>
+        <span v-if="pushMessage" id="store-push-status" class="ml-2" role="status" aria-live="polite">{{ pushMessage }}</span>
       </div>
     </header>
     <RouterView />

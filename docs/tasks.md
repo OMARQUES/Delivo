@@ -293,6 +293,49 @@ staging project is provisioned.
 multi-session accessibility/notification smoke, and push adapter failure/retry
 validation against the configured provider.
 
+### NOT-PUSH-UI-01 — Surface blocked Store push activation
+
+**Status:** `PARTIAL`
+**Priority:** P1; required to finish the manual `NOT-CAN-01` push smoke
+**Governing decision:** push remains best-effort and polling remains the source
+of truth; this correction changes only Store activation feedback.
+
+**Objective:** make the Store alert control accurately explain browser-denied,
+unsupported, unconfigured, successful, and runtime-failure states instead of
+appearing inert.
+
+**Scope:** Store push activation state and focused component tests. Do not change
+Firebase credentials, provider state, API push contracts, polling cadence, or
+Driver behavior.
+
+**Dependencies:** `NOT-CAN-01`, local Firebase public configuration, browser
+notification permission.
+
+**Acceptance criteria:**
+
+- [ ] A pre-existing `Notification.permission === 'denied'` state is surfaced
+      on mount with instructions to re-enable notifications in browser settings.
+- [ ] Clicking activation when permission becomes denied shows the same visible
+      guidance rather than an inert button.
+- [ ] Runtime Firebase/Service Worker failures show a retryable generic message
+      without credentials or provider payloads.
+- [ ] Successful registration hides the activation control and announces that
+      alerts are active.
+- [ ] Unsupported and unconfigured states are visible and do not trigger API
+      registration.
+- [ ] Polling behavior is unchanged.
+
+**Repository evidence (2026-07-18):** focused Store layout suite passed 6/6;
+web suite passed 18 files/78 tests; web typecheck and lint passed; diff check
+passed. The control now reconciles the permission state on mount, exposes
+blocked/unsupported/unconfigured/runtime-failure feedback, and preserves retry
+for transient registration failures.
+
+**Verification still required:** manual Store browser smoke after changing the
+site notification permission from blocked to allowed, followed by one real
+background cancellation notification. Keep `PARTIAL` until that evidence is
+recorded.
+
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening
 
 **Status:** `PARTIAL`
