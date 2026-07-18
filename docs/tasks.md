@@ -489,6 +489,102 @@ unhandled Driver rejection, and lifecycle race; automated repository gate; then
 sanitized Store/Driver browser smoke. No implementation or provider mutation is
 authorized by this entry.
 
+### NOT-PUSH-MATRIX-03 — Expand Customer, Store, and Driver push events
+
+**Status:** `READY`
+**Priority:** P1 after the `NOT-PUSH-COR-02` automated gate; required before
+claiming that operational Web Push covers the current product flows.
+**Implementation plan:**
+[`2026-07-18-customer-store-driver-push-matrix-implementation.md`](superpowers/plans/2026-07-18-customer-store-driver-push-matrix-implementation.md)
+
+**Governing decisions:** the approved Customer, Store, and Driver matrices use
+visible Push only for actionable events and important milestones, silent Push
+for foreground convergence, and invalidation Push to remove stale offers or
+actions. API state and production-default polling remain authoritative. Customer
+and Store continue sharing the existing Firebase Web App and service worker;
+they use distinct logical backend clients. Native Capacitor notifications,
+custom visual overlays, driver-near-customer geofencing, ratings, and payout
+campaigns remain outside this task.
+
+**Objective:** extend the hardened FCM outbox from Driver offers and cancellation
+only to the approved current product events for CUSTOMER, STORE, and DRIVER,
+without stale notifications, duplicate delivery, PII in payloads, or coupling
+business commits to Firebase availability.
+
+**Scope:**
+
+- Add logical `CUSTOMER_WEB` device registration with role/client enforcement,
+  explicit customer opt-in, granted-permission refresh, logout/account-switch
+  revocation, and no additional Firebase Web App.
+- Define one versioned, exhaustive event catalog containing audience, visible /
+  silent / invalidation presentation, urgency, safe copy, deep-link route,
+  resource kind, and relevance/supersession rules.
+- Generalize transactional outbox enqueue while preserving FID ownership,
+  retry, lease, revocation, external-subrequest, and sanitized logging behavior.
+- Revalidate resource state and recipient relationship immediately before each
+  FCM call; supersede queued events that are no longer actionable.
+- Emit the approved payment/order/amendment/cancellation/refund/delivery events
+  for Customer; order/cancellation/amendment/dispatch/return/staffing/shift
+  events for Store; and offer/invalidation/assignment/return/link/shift events
+  for Driver.
+- Make foreground events refresh the relevant existing screen. Background
+  service workers render only visible events, close tagged notifications for
+  invalidations, ignore silent events, and enforce same-origin route allowlists.
+- Keep custom foreground overlays as a later UX layer over the same typed event
+  contract; this task must not invent a second notification system.
+
+**Dependencies:** `CAN-PUSH-COR-01`, `NOT-PUSH-COR-02`, existing payment and
+cancellation outboxes, current order/amendment/dispatch/return/link/shift state
+machines, configured local Firebase values for manual smoke.
+
+**Acceptance criteria:**
+
+- [ ] CUSTOMER may register only `CUSTOMER_WEB`; STORE and DRIVER retain only
+      their matching client. Cross-role registration returns 403.
+- [ ] Customer registration uses the existing Web Firebase app/config, never
+      prompts outside a user gesture, refreshes automatically only after prior
+      grant, and is revoked safely on logout/account switch.
+- [ ] Every implemented event kind has one typed catalog entry and one tested
+      presentation: visible, silent, or invalidation. Unknown kinds fail closed.
+- [ ] Event keys are deterministic per domain occurrence and device; retry,
+      duplicate producer calls, webhook replay, cron replay, and concurrent
+      transitions cannot create duplicate visual notifications.
+- [ ] Enqueue occurs in the same database transaction as its domain transition;
+      Firebase/OAuth/network failures never roll back orders, payments, refunds,
+      returns, shifts, or staffing decisions.
+- [ ] Before FCM, recipient role/status, device/FID ownership, store eligibility,
+      resource ownership, current state, and event relevance are rechecked.
+- [ ] A withdrawn/accepted/expired Driver offer closes the matching foreground
+      prompt and background notification; a late API accept remains rejected
+      atomically.
+- [ ] Customer receives the approved payment, order milestone, amendment,
+      cancellation, refund, and delivery events without duplicate cancellation
+      plus payment-failure alerts for one transition.
+- [ ] Store receives new-order, acceptance warning/timeout, cancellation request,
+      amendment result, driver/return, link, and shift decision events; routine
+      self-actions and noisy intermediate states do not display OS alerts.
+- [ ] Driver receives offer/invalidation, ready/assignment/cancellation/return,
+      link/terms, and shift action events; customer address or other private data
+      is absent from pre-acceptance payloads.
+- [ ] Web and Driver service workers accept only catalogued kinds and allowlisted
+      same-origin paths; payload values cannot create arbitrary notification
+      copy, tags, or navigation.
+- [ ] Foreground delivery triggers one typed application event and one bounded
+      refresh of the relevant screen; it does not create duplicate browser
+      notifications or silently restore polling during the disabled-polling
+      smoke.
+- [ ] Focused schema, authorization, catalog, outbox, domain producer, service
+      worker, lifecycle, and view tests pass, followed by full typecheck, lint,
+      test, build, migration-from-zero, and `git diff --check` gates.
+- [ ] Manual clean-profile smoke covers at least one visible and one silent or
+      invalidating event for each audience with background tabs, plus Firebase
+      unavailable convergence through API state/production polling.
+
+**Verification still required:** all RED/green implementation evidence, generated
+migration verification, full repository gate, and sanitized Customer/Store/Driver
+manual browser smoke. This READY entry and its plan authorize no implementation,
+provider mutation, deployment, database reset, or native application work.
+
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening
 
 **Status:** `PARTIAL`
