@@ -354,11 +354,13 @@ periodic operational requests. Keep `PARTIAL` until that evidence is recorded.
 
 ### NOT-PUSH-COR-02 — Repair Store/Driver push registration boundary
 
-**Status:** `PROPOSED`
+**Status:** `READY`
 **Priority:** P0; blocks completion of `NOT-PUSH-UI-01`, `NOT-CAN-01`, and the
 configured local Firebase smoke
 **Detailed spec:**
 [`2026-07-18-store-driver-push-registration-design.md`](superpowers/specs/2026-07-18-store-driver-push-registration-design.md)
+**Implementation plan:**
+[`2026-07-18-store-driver-push-registration-implementation.md`](superpowers/plans/2026-07-18-store-driver-push-registration-implementation.md)
 **Governing decisions:** push remains best effort; API state plus production
 polling remain authoritative. Store and Driver must share one lifecycle contract
 and expose equivalent outcomes, while keeping their distinct Firebase app IDs,
@@ -472,7 +474,7 @@ public values, existing `POST/DELETE /me/push-devices` contract.
       notification with background tabs; API state still converges when push is
       unavailable.
 
-**Verification still required:** approved design and implementation plan; RED
+**Verification still required:** RED
 tests for route collision, swallowed backend failure, Push Service failure,
 unhandled Driver rejection, and lifecycle race; automated repository gate; then
 sanitized Store/Driver browser smoke. No implementation or provider mutation is
