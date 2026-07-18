@@ -491,7 +491,7 @@ authorized by this entry.
 
 ### NOT-PUSH-MATRIX-03 — Expand Customer, Store, and Driver push events
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Implementation branch:** `feat/push-event-matrix`
 **Implementation worktree:** `.worktrees/push-event-matrix`
 **Priority:** P1 after the `NOT-PUSH-COR-02` automated gate; required before
@@ -541,22 +541,22 @@ machines, configured local Firebase values for manual smoke.
 
 **Acceptance criteria:**
 
-- [ ] CUSTOMER may register only `CUSTOMER_WEB`; STORE and DRIVER retain only
+- [x] CUSTOMER may register only `CUSTOMER_WEB`; STORE and DRIVER retain only
       their matching client. Cross-role registration returns 403.
-- [ ] Customer registration uses the existing Web Firebase app/config, never
+- [x] Customer registration uses the existing Web Firebase app/config, never
       prompts outside a user gesture, refreshes automatically only after prior
       grant, and is revoked safely on logout/account switch.
-- [ ] Every implemented event kind has one typed catalog entry and one tested
+- [x] Every implemented event kind has one typed catalog entry and one tested
       presentation: visible, silent, or invalidation. Unknown kinds fail closed.
-- [ ] Event keys are deterministic per domain occurrence and device; retry,
+- [x] Event keys are deterministic per domain occurrence and device; retry,
       duplicate producer calls, webhook replay, cron replay, and concurrent
       transitions cannot create duplicate visual notifications.
-- [ ] Enqueue occurs in the same database transaction as its domain transition;
+- [x] Enqueue occurs in the same database transaction as its domain transition;
       Firebase/OAuth/network failures never roll back orders, payments, refunds,
       returns, shifts, or staffing decisions.
-- [ ] Before FCM, recipient role/status, device/FID ownership, store eligibility,
+- [x] Before FCM, recipient role/status, device/FID ownership, store eligibility,
       resource ownership, current state, and event relevance are rechecked.
-- [ ] A withdrawn/accepted/expired Driver offer closes the matching foreground
+- [x] A withdrawn/accepted/expired Driver offer closes the matching foreground
       prompt and background notification; a late API accept remains rejected
       atomically.
 - [ ] Customer receives the approved payment, order milestone, amendment,
@@ -565,17 +565,17 @@ machines, configured local Firebase values for manual smoke.
 - [ ] Store receives new-order, acceptance warning/timeout, cancellation request,
       amendment result, driver/return, link, and shift decision events; routine
       self-actions and noisy intermediate states do not display OS alerts.
-- [ ] Driver receives offer/invalidation, ready/assignment/cancellation/return,
+- [x] Driver receives offer/invalidation, ready/assignment/cancellation/return,
       link/terms, and shift action events; customer address or other private data
       is absent from pre-acceptance payloads.
-- [ ] Web and Driver service workers accept only catalogued kinds and allowlisted
+- [x] Web and Driver service workers accept only catalogued kinds and allowlisted
       same-origin paths; payload values cannot create arbitrary notification
       copy, tags, or navigation.
-- [ ] Foreground delivery triggers one typed application event and one bounded
+- [x] Foreground delivery triggers one typed application event and one bounded
       refresh of the relevant screen; it does not create duplicate browser
       notifications or silently restore polling during the disabled-polling
       smoke.
-- [ ] Focused schema, authorization, catalog, outbox, domain producer, service
+- [x] Focused schema, authorization, catalog, outbox, domain producer, service
       worker, lifecycle, and view tests pass, followed by full typecheck, lint,
       test, build, migration-from-zero, and `git diff --check` gates.
 - [ ] Manual clean-profile smoke covers at least one visible and one silent or
@@ -598,13 +598,22 @@ and fixed stale batch-offer and general-offer-invalidation relevance gaps. No
 provider state, deployment, user database reset, ignored environment file, or
 secret changed.
 
-**Verification still required:** rerun the complete serial API and final root
-gate after the last relevance changes; configured staging builds/dry-runs;
-sanitized Customer/Store/Driver manual browser smoke. The approved catalog also
+**Final automated evidence (2026-07-18):** `pnpm test` passed Shared `23 files /
+164 tests`, API `91 files / 939 tests`, Web `23 files / 102 tests`, and Driver
+`12 files / 42 tests`. `pnpm typecheck`, `pnpm lint`, `pnpm build`, both staging
+builds with temporary non-secret public test configuration, three Wrangler
+staging dry-runs, migration-from-zero, and `git diff --check` passed. Wrangler
+reported the pre-existing API warning that top-level
+`EMAIL_ALLOWED_RECIPIENTS` is not inherited by staging; the staging secret
+binding remains outside this task. Temporary build configuration and disposable
+database were removed.
+
+**Verification still required:** sanitized Customer/Store/Driver manual browser
+smoke. The approved catalog also
 contains `ORDER_AMENDMENT_EXPIRED`, but the current product has no amendment TTL,
 persisted expiry, or cron transition. A product decision for that TTL is required
 before adding the domain transition and its Customer/Store producer; cancellation
-must not be mislabeled as amendment expiry. The task remains `IN_PROGRESS`;
+must not be mislabeled as amendment expiry. The task remains `PARTIAL`;
 automated completion does not authorize provider mutation, deployment, database
 reset, or native application work.
 
