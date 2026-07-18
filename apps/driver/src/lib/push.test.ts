@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   api: vi.fn(),
   initializeApp: vi.fn(() => ({})),
   getMessaging: vi.fn(() => ({})),
+  isSupported: vi.fn(async () => true),
   register: vi.fn(),
   unregister: vi.fn(async () => undefined),
   onRegistered: vi.fn(),
@@ -14,12 +15,14 @@ const mocks = vi.hoisted(() => ({
   message: undefined as ((message: { data?: Record<string, string> }) => void) | undefined,
   getSubscription: vi.fn(),
   unsubscribeSubscription: vi.fn(),
+  serviceWorkerRegister: vi.fn(),
 }))
 
 vi.mock('./api', () => ({ api: mocks.api }))
 vi.mock('firebase/app', () => ({ initializeApp: mocks.initializeApp }))
 vi.mock('firebase/messaging', () => ({
   getMessaging: mocks.getMessaging,
+  isSupported: mocks.isSupported,
   register: mocks.register,
   unregister: mocks.unregister,
   onRegistered: mocks.onRegistered,
@@ -40,7 +43,14 @@ function configure() {
   vi.stubEnv('VITE_FIREBASE_VAPID_KEY', 'AQIDBA')
 }
 
-describe('push lifecycle', () => {
+function stubBrowser(permission: NotificationPermission = 'granted') {
+  vi.stubGlobal('Notification', {
+    permission,
+    requestPermission: vi.fn(async () => 'granted' as NotificationPermission),
+  })
+}
+
+describe('driver push adapter', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.api.mockResolvedValue(undefined)
@@ -61,11 +71,14 @@ describe('push lifecycle', () => {
     mocks.register.mockImplementation(async () => { mocks.registered?.('fid_abcdefghijk') })
     mocks.getSubscription.mockResolvedValue(null)
     mocks.unsubscribeSubscription.mockResolvedValue(true)
+    mocks.serviceWorkerRegister.mockResolvedValue({
+      pushManager: { getSubscription: mocks.getSubscription },
+    })
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: { register: vi.fn(async () => ({ pushManager: { getSubscription: mocks.getSubscription } })) },
+      value: { register: mocks.serviceWorkerRegister },
     })
-    vi.stubGlobal('Notification', { permission: 'granted', requestPermission: vi.fn(async () => 'granted') })
+    stubBrowser()
   })
 
   it('requires all five public values', async () => {
@@ -74,75 +87,85 @@ describe('push lifecycle', () => {
     expect((await load()).pushConfigured()).toBe(false)
   })
 
-  it('attaches observers before registration and POSTs only the FID contract', async () => {
+  it('delegates Firebase support during preparation', async () => {
     const push = await load()
-    await expect(push.enablePush()).resolves.toBe('ok')
-    expect(Notification.requestPermission).toHaveBeenCalledTimes(1)
-    expect(mocks.onRegistered.mock.invocationCallOrder[0]).toBeLessThan(mocks.register.mock.invocationCallOrder[0]!)
+    await expect(push.preparePush()).resolves.toBe('ready')
+    expect(mocks.isSupported).toHaveBeenCalledTimes(1)
+  })
+
+  it('awaits backend POST before returning ok and uses the Driver contract', async () => {
+    const push = await load()
+    await push.preparePush()
+    let releaseBackend!: () => void
+    const backend = new Promise<void>((resolve) => { releaseBackend = resolve })
+    mocks.api.mockReturnValueOnce(backend)
+
+    const result = push.refreshPushRegistration()
+    await Promise.resolve()
+    let settled = false
+    void result.then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    releaseBackend()
+    await expect(result).resolves.toBe('ok')
     expect(mocks.api).toHaveBeenCalledWith('/me/push-devices', expect.objectContaining({
       method: 'POST',
-      body: expect.stringContaining('"fid":"fid_abcdefghijk"'),
+      body: expect.stringContaining('"client":"DRIVER_WEB"'),
     }))
-    expect(String(mocks.api.mock.calls[0]?.[1]?.body)).toContain('"client":"DRIVER_WEB"')
+    expect(String(mocks.api.mock.calls[0]?.[1]?.body)).toContain('"fid":"fid_abcdefghijk"')
     expect(localStorage.getItem('delivery.push.installation.driver')).toBeTruthy()
   })
 
-  it('refresh never prompts and denied permission revokes known backend installation', async () => {
-    localStorage.setItem('delivery.push.installation.driver', 'installation_123')
-    const notification = { permission: 'denied', requestPermission: vi.fn() }
-    vi.stubGlobal('Notification', notification)
+  it('keeps the browser gesture path synchronous after preparation', async () => {
+    stubBrowser('default')
     const push = await load()
-    await expect(push.refreshPushRegistration()).resolves.toBe('denied')
-    expect(notification.requestPermission).not.toHaveBeenCalled()
-    expect(mocks.api).toHaveBeenCalledWith('/me/push-devices/installation_123', { method: 'DELETE' })
-    expect(mocks.register).not.toHaveBeenCalled()
+    await push.preparePush()
+    await expect(push.enablePush()).resolves.toBe('ok')
+    expect(Notification.requestPermission).toHaveBeenCalledTimes(1)
   })
 
-  it('deletes backend registration before/alongside Firebase unregister and cleanup is idempotent', async () => {
-    localStorage.setItem('delivery.push.installation.driver', 'installation_123')
-    const push = await load()
-    await push.refreshPushRegistration()
-    mocks.api.mockRejectedValueOnce(new Error('offline'))
-    await expect(push.disablePushRegistration()).resolves.toBeUndefined()
-    expect(mocks.unregister).toHaveBeenCalledTimes(1)
-    expect(() => {
-      push.stopPushForegroundListener()
-      push.stopPushForegroundListener()
-    }).not.toThrow()
-  })
-
-  it('removes a PushSubscription created with a rotated VAPID key before registration', async () => {
+  it('passes VAPID bytes to the subscription port and removes rotated subscriptions first', async () => {
     mocks.getSubscription.mockResolvedValue({
       options: { applicationServerKey: new Uint8Array([9, 9, 9]).buffer },
       unsubscribe: mocks.unsubscribeSubscription,
     })
-
     const push = await load()
-    await expect(push.enablePush()).resolves.toBe('ok')
-
+    await expect(push.refreshPushRegistration()).resolves.toBe('ok')
     expect(mocks.unsubscribeSubscription).toHaveBeenCalledTimes(1)
     expect(mocks.unsubscribeSubscription.mock.invocationCallOrder[0]).toBeLessThan(mocks.register.mock.invocationCallOrder[0]!)
+    expect(mocks.serviceWorkerRegister).toHaveBeenCalledWith(expect.stringContaining('/firebase-messaging-sw.js?'))
   })
 
-  it('preserves a PushSubscription already using the configured VAPID key', async () => {
+  it('preserves a subscription already using the configured VAPID key', async () => {
     mocks.getSubscription.mockResolvedValue({
       options: { applicationServerKey: new Uint8Array([1, 2, 3, 4]).buffer },
       unsubscribe: mocks.unsubscribeSubscription,
     })
-
     const push = await load()
-    await expect(push.enablePush()).resolves.toBe('ok')
-
+    await expect(push.refreshPushRegistration()).resolves.toBe('ok')
     expect(mocks.unsubscribeSubscription).not.toHaveBeenCalled()
   })
 
-  it('routes foreground offers and cancellations to their matching views', async () => {
+  it('delegates ordered disable without leaking cleanup rejection', async () => {
+    const order: string[] = []
+    mocks.api.mockImplementation(async () => { order.push('backend') })
+    mocks.unregister.mockImplementation(async () => { order.push('firebase') })
+    const push = await load()
+    await push.refreshPushRegistration()
+    mocks.api.mockImplementation(async () => { order.push('backend-disable'); throw new Error('offline') })
+    await expect(push.disablePushRegistration()).resolves.toBeUndefined()
+    expect(order.indexOf('backend-disable')).toBeLessThan(order.indexOf('firebase'))
+    await expect(push.disablePushRegistration()).resolves.toBeUndefined()
+  })
+
+  it('routes driver offers and cancellations to matching views', async () => {
     const offerListener = vi.fn()
     const cancellationListener = vi.fn()
     window.addEventListener('delivery:driver-offer', offerListener)
     window.addEventListener('delivery:order-cancelled', cancellationListener)
     const push = await load()
-    await push.enablePush()
+    await push.refreshPushRegistration()
 
     mocks.message?.({ data: { kind: 'DRIVER_OFFER', orderId: 'order-1' } })
     expect(offerListener).toHaveBeenCalledTimes(1)

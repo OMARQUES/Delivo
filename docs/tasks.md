@@ -356,6 +356,12 @@ periodic operational requests. Keep `PARTIAL` until that evidence is recorded.
 
 **Status:** `IN_PROGRESS`
 **Implementation branch:** `fix/store-driver-push-registration`
+**Automated progress (2026-07-18):** Tasks 1–3 implemented. API mounted-route
+tests (4 files/17 tests), shared lifecycle tests (2 files/15 tests), Store push
+adapter tests (8 tests), Driver push adapter tests (8 tests), full Store suite
+(18 files/82 tests), and full Driver suite (8 files/31 tests) pass. Web and
+Driver typechecks and `git diff --check` pass. Manual browser smoke and the
+remaining Tasks 4–6 are still required.
 **Priority:** P0; blocks completion of `NOT-PUSH-UI-01`, `NOT-CAN-01`, and the
 configured local Firebase smoke
 **Detailed spec:**
