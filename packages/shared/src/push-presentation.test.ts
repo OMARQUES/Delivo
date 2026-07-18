@@ -13,11 +13,20 @@ describe('presentPushResult', () => {
     expect(presentPushResult('off', true)).toEqual({ state: 'permission-required', canRetry: true })
   })
 
-  it('uses safe copy for every presentation state', () => {
-    const states = [
-      'active', 'permission-required', 'permission-blocked', 'unsupported',
-      'unconfigured', 'push-service-unavailable', 'service-failed', 'registration-failed',
-    ] as const
-    for (const state of states) expect(pushPresentationMessage(state)).toMatch(/^[^\n]+$/)
+  it('uses exact safe copy for every presentation state', () => {
+    const expected = {
+      active: 'Alertas ativados.',
+      'permission-required': 'Ative os alertas para receber avisos em segundo plano.',
+      'permission-blocked': 'Alertas bloqueados. Permita notificações nas configurações do navegador e recarregue a página.',
+      unsupported: 'Este navegador não suporta alertas.',
+      unconfigured: 'Alertas ainda não configurados.',
+      'push-service-unavailable': 'O serviço de notificações do navegador está indisponível. Ative o serviço Push nas configurações ou use um navegador compatível.',
+      'service-failed': 'Não foi possível salvar este navegador para alertas. Tente novamente.',
+      'registration-failed': 'Não foi possível ativar alertas. Tente novamente.',
+    } as const
+    for (const [state, message] of Object.entries(expected)) {
+      expect(pushPresentationMessage(state as keyof typeof expected)).toBe(message)
+      expect(message).not.toMatch(/AbortError|provider|fid|token/i)
+    }
   })
 })

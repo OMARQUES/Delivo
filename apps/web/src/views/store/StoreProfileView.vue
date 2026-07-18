@@ -3,6 +3,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { parseBRLToCents, STORE_CATEGORIES } from '@delivery/shared/constants'
 import { api } from '../../lib/api'
 import MapPicker from '../../components/MapPicker.vue'
+import { storeAvailability } from '../../lib/store-availability'
 
 type Hours = { dow: number; open: string; close: string }
 type Store = {
@@ -23,10 +24,12 @@ const store = ref<Store | null>(null)
 const msg = ref('')
 const saving = ref(false)
 const form = reactive<Partial<Store>>({})
+const storePaused = storeAvailability.isPaused
 
 onMounted(async () => {
   store.value = await api<Store>('/store/me')
   Object.assign(form, store.value)
+  storeAvailability.sync(store.value.isPaused)
   if (!form.openingHours) form.openingHours = []
 })
 
@@ -47,8 +50,13 @@ async function save() {
   saving.value = true
   try {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- descarta campos read-only do PATCH
-    const { id, slug, logoKey, ...payload } = form as Store
+    const { id, slug, logoKey, ...editable } = form as Store
+    const payload = {
+      ...editable,
+      isPaused: storeAvailability.isPaused.value ?? store.value?.isPaused ?? true,
+    }
     store.value = await api<Store>('/store/me', { method: 'PATCH', body: JSON.stringify(payload) })
+    storeAvailability.sync(store.value.isPaused)
     msg.value = 'Salvo!'
   } catch (e) {
     msg.value = e instanceof Error ? e.message : 'Erro ao salvar'
@@ -79,7 +87,7 @@ async function uploadLogo(ev: Event) {
     <section>
       <h1 class="text-xl font-bold">Perfil — /{{ store.slug }}</h1>
       <label class="mt-2 flex items-center gap-2 text-sm">
-        <input v-model="form.isPaused" type="checkbox" /> Pausar pedidos agora
+        <input v-model="storePaused" type="checkbox" /> Pausar pedidos agora
       </label>
     </section>
 

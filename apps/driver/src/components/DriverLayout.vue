@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { presentPushResult, pushPresentationMessage, type PushPresentationState } from '@delivery/shared'
 import { api } from '../lib/api'
-import { enablePush, pushConfigured, refreshPushRegistration, stopPushForegroundListener } from '../lib/push'
+import { enablePush, preparePush, pushConfigured, refreshPushRegistration, stopPushForegroundListener } from '../lib/push'
 import { useAuthStore } from '../stores/auth'
 import { findStartOccurrence, operationalPollingEnabled } from '@delivery/shared'
 import { formatBRL } from '@delivery/shared/constants'
@@ -12,6 +13,8 @@ const router = useRouter()
 const isAvailable = ref(false)
 const saving = ref(false)
 const showPushButton = ref(pushConfigured())
+const pushMessage = ref('')
+const pushState = ref<PushPresentationState | null>(null)
 const pixKey = ref('')
 const pixMsg = ref('')
 const savingPix = ref(false)
@@ -113,8 +116,27 @@ const soon = computed(() => nextShift.value != null && nextShift.value.minutesUn
 // telas filhas (ex.: Minhas lojas) chamam após confirmar convite para a barra atualizar sem F5
 provide('reloadDriverBar', loadShift)
 
+function applyPushResult(result: Awaited<ReturnType<typeof enablePush>>) {
+  const presentation = presentPushResult(result, pushConfigured())
+  pushState.value = presentation.state
+  pushMessage.value = pushPresentationMessage(presentation.state)
+  showPushButton.value = presentation.canRetry
+}
+
+async function refreshPush() {
+  try {
+    const readiness = await preparePush()
+    const result = readiness === 'ready'
+      ? await refreshPushRegistration()
+      : readiness === 'unsupported' ? 'unsupported' : 'off'
+    applyPushResult(result)
+  } catch {
+    applyPushResult('registration-failed')
+  }
+}
+
 onMounted(async () => {
-  void refreshPushRegistration()
+  void refreshPush()
   try {
     const me = await api<{ isAvailable: boolean; pixKey?: string | null }>('/driver/me')
     isAvailable.value = me.isAvailable
@@ -134,12 +156,18 @@ onBeforeUnmount(() => {
 
 async function toggle() {
   saving.value = true
+  const becomingAvailable = !isAvailable.value
+  const pushAttempt = becomingAvailable
+    ? enablePush().catch(() => 'registration-failed' as const)
+    : Promise.resolve(null)
   try {
     const r = await api<{ isAvailable: boolean }>('/driver/me/availability', {
       method: 'PATCH',
-      body: JSON.stringify({ isAvailable: !isAvailable.value }),
+      body: JSON.stringify({ isAvailable: becomingAvailable }),
     })
     isAvailable.value = r.isAvailable
+    const pushResult = await pushAttempt
+    if (pushResult) applyPushResult(pushResult)
   } finally {
     saving.value = false
   }
@@ -215,8 +243,11 @@ async function end() {
 }
 
 async function onEnablePush() {
-  const r = await enablePush()
-  if (r === 'ok') showPushButton.value = false
+  try {
+    applyPushResult(await enablePush())
+  } catch {
+    applyPushResult('registration-failed')
+  }
 }
 
 async function savePixKey() {
@@ -250,7 +281,8 @@ async function logout() {
         <RouterLink to="/perfil" class="underline">Meus dados</RouterLink>
       </nav>
       <div class="flex items-center gap-2">
-        <button v-if="showPushButton" class="text-sm underline" @click="onEnablePush">🔔 Ativar alertas</button>
+        <button v-if="showPushButton" class="text-sm underline" aria-describedby="driver-push-status" @click="onEnablePush">🔔 Ativar alertas</button>
+        <span v-if="pushMessage" id="driver-push-status" role="status" aria-live="polite">{{ pushMessage }}</span>
         <button
           :disabled="saving"
           class="rounded-full px-3 py-1 text-sm font-semibold"

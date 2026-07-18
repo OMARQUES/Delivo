@@ -1,48 +1,64 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { enablePush, pushConfigured, refreshPushRegistration, stopPushForegroundListener } from '../../lib/push'
+import { presentPushResult, pushPresentationMessage, type PushPresentationState } from '@delivery/shared'
+import {
+  enablePush,
+  preparePush,
+  pushConfigured,
+  refreshPushRegistration,
+  stopPushForegroundListener,
+} from '../../lib/push'
+import { storeAvailability } from '../../lib/store-availability'
 
 const showPushButton = ref(pushConfigured())
 const pushMessage = ref('')
+const pushState = ref<PushPresentationState | null>(null)
+const storePaused = storeAvailability.isPaused
+const storeAvailabilitySaving = storeAvailability.saving
+const storeAvailabilityError = storeAvailability.error
 
-function applyPushResult(result: Awaited<ReturnType<typeof enablePush>>, fromClick: boolean) {
-  if (result === 'ok') {
-    showPushButton.value = false
-    pushMessage.value = 'Alertas ativados.'
-    return
-  }
-  if (result === 'denied') {
-    showPushButton.value = false
-    pushMessage.value = 'Alertas bloqueados. Permita notificações nas configurações do navegador e recarregue a página.'
-    return
-  }
-  if (result === 'unsupported') {
-    showPushButton.value = false
-    pushMessage.value = 'Este navegador não suporta alertas.'
-    return
-  }
-  if (fromClick || !pushConfigured()) {
-    showPushButton.value = false
-    pushMessage.value = 'Alertas ainda não configurados.'
-  }
+function applyPushResult(result: Awaited<ReturnType<typeof enablePush>>) {
+  const presentation = presentPushResult(result, pushConfigured())
+  pushState.value = presentation.state
+  pushMessage.value = pushPresentationMessage(presentation.state)
+  showPushButton.value = presentation.canRetry
 }
 
 async function onEnablePush() {
-  pushMessage.value = ''
   try {
-    applyPushResult(await enablePush(), true)
+    applyPushResult(await enablePush())
   } catch {
-    showPushButton.value = true
-    pushMessage.value = 'Não foi possível ativar alertas. Verifique as permissões e tente novamente.'
+    applyPushResult('registration-failed')
   }
 }
-onMounted(async () => {
+
+async function refreshPush() {
   try {
-    applyPushResult(await refreshPushRegistration(), false)
+    const readiness = await preparePush()
+    const result = readiness === 'ready'
+      ? await refreshPushRegistration()
+      : readiness === 'unsupported' ? 'unsupported' : 'off'
+    applyPushResult(result)
   } catch {
-    showPushButton.value = pushConfigured()
-    pushMessage.value = 'Não foi possível verificar os alertas. Tente ativá-los novamente.'
+    applyPushResult('registration-failed')
   }
+}
+
+async function toggleStoreAvailability() {
+  if (storePaused.value == null || storeAvailabilitySaving.value) return
+  const nextPaused = !storePaused.value
+  const pushAttempt = !nextPaused
+    ? enablePush().catch(() => 'registration-failed' as const)
+    : Promise.resolve(null)
+  const changed = await storeAvailability.setPaused(nextPaused)
+  const pushResult = await pushAttempt
+  if (pushResult) applyPushResult(pushResult)
+  if (!changed) return
+}
+
+onMounted(() => {
+  void refreshPush()
+  void storeAvailability.refresh().catch(() => undefined)
 })
 onBeforeUnmount(stopPushForegroundListener)
 </script>
@@ -59,7 +75,17 @@ onBeforeUnmount(stopPushForegroundListener)
         <RouterLink to="/loja/entregadores" class="underline">Entregadores</RouterLink>
         <RouterLink to="/loja/vagas" class="underline">Vagas</RouterLink>
       </nav>
-      <div class="ml-auto text-right text-xs">
+      <div class="ml-auto flex items-center gap-2 text-right text-xs">
+        <button
+          type="button"
+          :disabled="storePaused == null || storeAvailabilitySaving"
+          :aria-pressed="storePaused === false"
+          class="rounded border px-2 py-1 disabled:opacity-50"
+          @click="toggleStoreAvailability"
+        >
+          {{ storePaused ? 'Pedidos pausados' : 'Recebendo pedidos' }}
+        </button>
+        <span v-if="storeAvailabilityError" role="status" aria-live="polite">{{ storeAvailabilityError }}</span>
         <button v-if="showPushButton" type="button" class="underline" aria-describedby="store-push-status" @click="onEnablePush">
           🔔 Ativar alertas
         </button>
