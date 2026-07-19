@@ -932,7 +932,7 @@ this evidence.
 
 **Execution evidence (2026-07-19):** implementation completed on isolated branch
 `feat/private-return-evidence`. Commits `307ec96`, `655b104`, `0b9f5a9`,
-`9fc5b50`, `b9dfec9`, `804c079`, and `21e0592` cover schema/config, private
+`9fc5b50`, `b9dfec9`, `804c079`, `21e0592`, and `f7e78d6` cover schema/config, private
 uploads and projections, authenticated audited reads, leased cleanup, secure
 frontend blobs, and verification-only test fixes. Automated evidence: shared
 165/165, API 1,017/1,017, Driver 44/44, Web 106/106; `pnpm typecheck`,
