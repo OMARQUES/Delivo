@@ -17,8 +17,8 @@ import { POLICIES, type RateLimitPolicy } from '../src/security/rate-limit-polic
 
 const bucketPut = vi.fn(async () => undefined)
 const bucketDelete = vi.fn(async () => undefined)
-const evidencePut = vi.fn(async () => undefined)
-const evidenceDelete = vi.fn(async () => undefined)
+const evidencePut = vi.fn(async (key: string, ...rest: unknown[]) => { void key; void rest })
+const evidenceDelete = vi.fn(async (key: string) => { void key })
 const env = {
   APP_ENV: 'local' as const,
   JWT_SECRET: 'test-secret',
