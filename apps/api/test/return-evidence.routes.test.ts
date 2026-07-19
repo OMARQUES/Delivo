@@ -200,10 +200,16 @@ describe('GET /return-evidence/:evidenceId — negatives never read R2 and are i
     expect(audit[0]).toMatchObject({ actorRole: 'CUSTOMER', result: 'DENIED', evidenceId: evidence.id })
   })
 
-  it('rejects anonymous without revealing existence (401, no R2, no audit)', async () => {
+  it('rejects anonymous and invalid sessions as generic not-found (404, no R2, no audit)', async () => {
     const { evidence } = await activeEvidence()
-    const res = await req(`/return-evidence/${evidence.id}`, null)
-    expect(res.status).toBe(401)
+    const anonymous = await req(`/return-evidence/${evidence.id}`, null)
+    const invalid = await app.request(`/return-evidence/${evidence.id}`, {
+      headers: { Authorization: 'Bearer invalid-session' },
+    }, env)
+    expect(anonymous.status).toBe(404)
+    expect(await anonymous.json()).toEqual({ error: 'Not Found' })
+    expect(invalid.status).toBe(404)
+    expect(await invalid.json()).toEqual({ error: 'Not Found' })
     expect(evidenceGet).not.toHaveBeenCalled()
     expect(await auditRows()).toHaveLength(0)
   })

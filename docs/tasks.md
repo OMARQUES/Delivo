@@ -953,6 +953,9 @@ cleanup ownership, stale object-URL revocation, inaccessible evidence, and
 unmount during an in-flight private read. The affected focused suites pass:
 API 21/21, Web 5/5, and Driver 3/3. Source/bundle searches found no raw evidence
 key in a frontend or API DTO and no public return-evidence URL.
+Final route-matrix review also corrected missing/invalid sessions from `401` to
+the approved generic `404`, without R2 access or audit rows; blocked/suspended
+live principals retain the shared authentication middleware's `403` behavior.
 
 Remote staging bucket provisioning, deployment, role-matrix smoke, expiry/delete
 smoke, and sanitized operational evidence remain unauthorized/not executed;
