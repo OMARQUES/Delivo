@@ -17,13 +17,14 @@ webhookRoutes.post('/webhooks/mercadopago', async (c) => {
   const dataId = c.req.query('data.id') ?? c.req.query('id') ?? ''
   const requestId = c.req.header('x-request-id') ?? ''
   const signature = c.req.header('x-signature') ?? ''
-  const verified = await verifyMercadoPagoSignature({ secret, dataId, requestId, signature })
+  // One clock reading drives freshness and enqueue, avoiding boundary drift between checks.
+  const now = new Date()
+  const verified = await verifyMercadoPagoSignature({ secret, dataId, requestId, signature }, now)
   if (!verified.valid) {
     await consumeAll(c, [POLICIES.paymentWebhookInvalidIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
     return c.json({ error: 'Assinatura inválida' }, 401)
   }
 
-  const now = new Date()
   const queued = await enqueueWebhook(c.get('db'), { topic: 'order', resourceId: dataId, requestId, signatureTimestamp: verified.timestamp }, now)
   if (queued.inserted) {
     try {

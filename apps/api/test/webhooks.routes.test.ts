@@ -46,6 +46,12 @@ async function sign(dataId: string, requestId: string, timestamp: string) {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+/** Signature whose timestamp is fresh relative to the route's real wall clock. */
+async function freshSignature(dataId: string, requestId: string, tsOverride?: string) {
+  const ts = tsOverride ?? String(Date.now())
+  return `ts=${ts},v1=${await sign(dataId, requestId, ts)}`
+}
+
 function officialNotificationBody() {
   return {
     action: 'order.processed',
@@ -81,21 +87,72 @@ function provider(overrides: Partial<PaymentProvider> = {}): PaymentProvider {
 }
 
 describe('Mercado Pago webhook signature', () => {
-  it('accepts canonical signature, regardless timestamp age', async () => {
-    const result = await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'order-1', requestId: 'req-1', signature: `ts=1,v1=${await sign('order-1', 'req-1', '1')}` })
-    expect(result).toEqual({ valid: true, timestamp: '1' })
+  const NOW = new Date('2026-07-19T12:00:00.000Z')
+  const NOW_MS = NOW.getTime()
+  const NOW_SECONDS = Math.floor(NOW_MS / 1000)
+  const MAX_AGE_MS = 30 * 60_000
+  const FUTURE_SKEW_MS = 5 * 60_000
+
+  async function verify(dataId: string, requestId: string, ts: string, now: Date = NOW, v1?: string) {
+    const digest = v1 ?? await sign(dataId, requestId, ts)
+    return verifyMercadoPagoSignature({ secret: SECRET, dataId, requestId, signature: `ts=${ts},v1=${digest}` }, now)
+  }
+
+  it('accepts a fresh canonical signature in epoch seconds and preserves the original ts text', async () => {
+    const result = await verify('order-1', 'req-1', String(NOW_SECONDS))
+    expect(result).toEqual({ valid: true, timestamp: String(NOW_SECONDS) })
   })
 
-  it('rejects malformed, oversized, and invalid signatures', async () => {
-    expect((await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'bad id', requestId: 'req', signature: 'ts=1,v1=00' })).valid).toBe(false)
-    expect((await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'x'.repeat(257), requestId: 'req', signature: 'ts=1,v1=00' })).valid).toBe(false)
-    expect((await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'order', requestId: 'req', signature: 'ts=1,v1=deadbeef' })).valid).toBe(false)
+  it('accepts a fresh canonical signature in epoch milliseconds', async () => {
+    const result = await verify('order-1', 'req-1', String(NOW_MS))
+    expect(result).toEqual({ valid: true, timestamp: String(NOW_MS) })
+  })
+
+  it('accepts the exact 30-minute age boundary and rejects one millisecond older', async () => {
+    expect((await verify('order-1', 'req-1', String(NOW_MS - MAX_AGE_MS))).valid).toBe(true)
+    expect((await verify('order-1', 'req-1', String(NOW_MS - MAX_AGE_MS - 1))).valid).toBe(false)
+  })
+
+  it('accepts the exact 5-minute future boundary and rejects one millisecond further', async () => {
+    expect((await verify('order-1', 'req-1', String(NOW_MS + FUTURE_SKEW_MS))).valid).toBe(true)
+    expect((await verify('order-1', 'req-1', String(NOW_MS + FUTURE_SKEW_MS + 1))).valid).toBe(false)
+  })
+
+  it('rejects an HMAC-valid but stale signature without altering the invalid path', async () => {
+    const staleTs = String(NOW_MS - MAX_AGE_MS - 60_000)
+    const result = await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'order-1', requestId: 'req-1', signature: `ts=${staleTs},v1=${await sign('order-1', 'req-1', staleTs)}` }, NOW)
+    expect(result.valid).toBe(false)
+  })
+
+  it('rejects malformed, negative, overflow, empty, ambiguous, oversized, and bad-digest signatures', async () => {
+    const good = await sign('order-1', 'req-1', String(NOW_MS))
+    // bounded ASCII / oversize guards
+    expect((await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'bad id', requestId: 'req', signature: `ts=${NOW_MS},v1=${good}` }, NOW)).valid).toBe(false)
+    expect((await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'x'.repeat(257), requestId: 'req', signature: `ts=${NOW_MS},v1=00` }, NOW)).valid).toBe(false)
+    // bad / short digest
+    expect((await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'order', requestId: 'req', signature: 'ts=1,v1=deadbeef' }, NOW)).valid).toBe(false)
+    // non-decimal, negative, empty timestamps
+    expect((await verify('order-1', 'req-1', 'abc', NOW, good)).valid).toBe(false)
+    expect((await verify('order-1', 'req-1', '-1', NOW, good)).valid).toBe(false)
+    expect((await verify('order-1', 'req-1', '', NOW, good)).valid).toBe(false)
+    // overflow beyond safe integer range
+    expect((await verify('order-1', 'req-1', '99999999999999999999', NOW, good)).valid).toBe(false)
+    // duplicate / ambiguous ts component
+    expect((await verifyMercadoPagoSignature({ secret: SECRET, dataId: 'order-1', requestId: 'req-1', signature: `ts=${NOW_MS},ts=${NOW_MS},v1=${good}` }, NOW)).valid).toBe(false)
+  })
+
+  it('normalizes uppercase hex digests and stays constant-work for valid-size hex', async () => {
+    const digest = await sign('order-1', 'req-1', String(NOW_MS))
+    const upper = await verify('order-1', 'req-1', String(NOW_MS), NOW, digest.toUpperCase())
+    expect(upper.valid).toBe(true)
+    // A valid-length but wrong digest fails without throwing.
+    expect((await verify('order-1', 'req-1', String(NOW_MS), NOW, 'a'.repeat(64))).valid).toBe(false)
   })
 })
 
 describe('POST /webhooks/mercadopago', () => {
   it('persists valid order notification, deduplicates, ignores body id', async () => {
-    const signature = `ts=1,v1=${await sign('order-1', 'req-1', '1')}`
+    const signature = await freshSignature('order-1', 'req-1')
     const first = await req('order', signature)
     const second = await req('order', signature)
     expect(first.status).toBe(200)
@@ -113,13 +170,39 @@ describe('POST /webhooks/mercadopago', () => {
     expect((await req('payment', '')).status).toBe(200)
   })
 
+  it('rejects stale and future signatures with the generic 401 and no durable work', async () => {
+    const staleTs = String(Date.now() - 31 * 60_000)
+    const futureTs = String(Date.now() + 6 * 60_000)
+    const stale = await req('order', `ts=${staleTs},v1=${await sign('order-1', 'req-1', staleTs)}`)
+    const future = await req('order', `ts=${futureTs},v1=${await sign('order-1', 'req-2', futureTs)}`)
+    expect(stale.status).toBe(401)
+    expect(future.status).toBe(401)
+    expect(await testDb.select().from(paymentWebhookInbox)).toHaveLength(0)
+  })
+
+  it('does not schedule background processing for a stale signature', async () => {
+    const staleTs = String(Date.now() - 31 * 60_000)
+    const signature = `ts=${staleTs},v1=${await sign('order-1', 'stale-bg', staleTs)}`
+    const pending: Promise<unknown>[] = []
+    const executionCtx = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise) }, passThroughOnException: () => {} } as ExecutionContext
+    const response = await app.fetch(new Request('http://localhost/webhooks/mercadopago?type=order&data.id=order-1', {
+      method: 'POST',
+      headers: { 'x-signature': signature, 'x-request-id': 'stale-bg' },
+    }), env, executionCtx)
+    await Promise.all(pending)
+    expect(response.status).toBe(401)
+    // Only the per-request middleware client was created; no distinct background client.
+    expect(dbMockState.clientEnds).toHaveLength(1)
+    expect(await testDb.select().from(paymentWebhookInbox)).toHaveLength(0)
+  })
+
   it('missing secret is 503', async () => {
     const noSecret = await app.request('/webhooks/mercadopago?type=order&data.id=x', { method: 'POST' }, { ...env, MP_WEBHOOK_SECRET: undefined })
     expect(noSecret.status).toBe(503)
   })
 
   it('uses and closes a distinct background database client', async () => {
-    const signature = `ts=1,v1=${await sign('order-1', 'background-1', '1')}`
+    const signature = await freshSignature('order-1', 'background-1')
     const pending: Promise<unknown>[] = []
     const executionCtx = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise) }, passThroughOnException: () => {} } as ExecutionContext
     const response = await app.fetch(new Request('http://localhost/webhooks/mercadopago?type=order&data.id=order-1', {

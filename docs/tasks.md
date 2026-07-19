@@ -824,9 +824,10 @@ production polling as the fallback.
 
 ### SEC-WEBHOOK-01 — Webhook replay freshness and provider-cost control
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
 **Priority:** P0 before production payments
 **Origin:** SEC-15.
+**Implementation branch:** `fix/mercado-pago-webhook-security`.
 **Implementation plan:**
 `docs/superpowers/plans/2026-07-19-mercado-pago-webhook-replay-cost-control-implementation.md`.
 
