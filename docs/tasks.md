@@ -4,8 +4,8 @@
 > implementation plans provide detail but do not override the state or decisions
 > recorded here. See `AGENTS.md` for the mandatory update protocol.
 
-**Last reviewed:** 2026-07-18
-**Current branch at review:** `feat/push-convergence-vacancies`
+**Last reviewed:** 2026-07-19
+**Current branch at review:** `main`
 **Production status:** blocked; private staging and Mercado Pago sandbox are not
 production authorization.
 
@@ -84,14 +84,17 @@ These decisions are already approved and must not be silently changed.
 
 ## Roadmap order
 
-1. `ORD-CAN-01` — cancellation deadlines and unified policy.
-2. `DSP-RET-01` — driver compensation and return-route bonus.
-3. `NOT-CAN-01` — cancellation UX and reliable actor notification.
-4. `SEC-WEBHOOK-01`, `SEC-MEDIA-01`, `SEC-UPLOAD-01`, `SEC-PASSWORD-01` — highest
+1. `SEC-WEBHOOK-01`, `SEC-MEDIA-01`, `SEC-UPLOAD-01`, `SEC-PASSWORD-01` — highest
    remaining pre-production security corrections.
-5. `STAGING-REFRESH-01` — promote the current schema/application to private
+2. `ORDER-HANDOFF-02`, `OPS-EXCEPTIONS-01`, and `DRIVER-ONBOARD-01` — missing
+   P0 daily-operation safeguards that can be designed and tested locally without
+   an owned domain.
+3. `FLOW-COMMS-01` and `DSP-LIVE-02` — multi-role coordination and delivery
+   visibility required before a broader Driver/Store pilot.
+4. `STAGING-REFRESH-01` — promote the current schema/application to private
    staging only after its dependencies pass.
-6. Remaining identity, tenancy, operations, edge, and production tasks.
+5. Remaining Store capacity, service-area, finance, identity, tenancy,
+   operations, edge, convenience, and production tasks.
 
 The three cancellation tasks form one approved product program and should be
 designed and implemented together in one isolated worktree, while retaining
@@ -106,7 +109,7 @@ separate review gates and commits.
 
 ### ORD-CAN-01 — Unified cancellation policy and deadlines
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P0 before broader staging/payment use
 **Detailed spec:**
@@ -138,27 +141,27 @@ expiry, batch invariants, `DSP-RET-01` for assigned-driver disposition.
 
 **Acceptance criteria:**
 
-- [ ] CASH/CARD_MACHINE orders receive a store acceptance deadline at creation.
-- [ ] Online orders receive it only when authoritative payment approval moves
+- [x] CASH/CARD_MACHINE orders receive a store acceptance deadline at creation.
+- [x] Online orders receive it only when authoritative payment approval moves
       them from `AWAITING_PAYMENT` to `PENDING`.
-- [ ] Local/test timeout cancels an unchanged `PENDING` order after two minutes;
+- [x] Local/test timeout cancels an unchanged `PENDING` order after two minutes;
       the cron cadence gives a documented maximum execution delay.
-- [ ] A store acceptance racing the timeout has exactly one winner under row lock
+- [x] A store acceptance racing the timeout has exactly one winner under row lock
       or compare-and-set; no accepted order is later cancelled by the stale job.
-- [ ] `AWAITING_PAYMENT`, `PENDING`, and `ACCEPTED` cancel directly for owner
+- [x] `AWAITING_PAYMENT`, `PENDING`, and `ACCEPTED` cancel directly for owner
       CUSTOMER.
-- [ ] `PREPARING`, `READY`, and `AWAITING_DRIVER` require store approval before
+- [x] `PREPARING`, `READY`, and `AWAITING_DRIVER` require store approval before
       the late threshold.
-- [ ] After ten minutes in local/test, active delayed orders cancel directly.
-- [ ] `DELIVERED`, `DELIVERY_FAILED`, and `CANCELLED` reject this customer flow.
-- [ ] Pending amendments and driver broadcasts are closed consistently.
-- [ ] Cancelling one order in a batch preserves and recalculates the remaining
+- [x] After ten minutes in local/test, active delayed orders cancel directly.
+- [x] `DELIVERED`, `DELIVERY_FAILED`, and `CANCELLED` reject this customer flow.
+- [x] Pending amendments and driver broadcasts are closed consistently.
+- [x] Cancelling one order in a batch preserves and recalculates the remaining
       batch safely.
-- [ ] Duplicate customer/cron/store cancellation is idempotent and creates at
+- [x] Duplicate customer/cron/store cancellation is idempotent and creates at
       most one canonical external payment disposition.
-- [ ] Order events identify actor, reason (`CUSTOMER_FAST`,
+- [x] Order events identify actor, reason (`CUSTOMER_FAST`,
       `STORE_ACCEPT_TIMEOUT`, `CUSTOMER_DELAYED`, or store decision), and time.
-- [ ] Store queues never expose `AWAITING_PAYMENT`; timed-out orders leave active
+- [x] Store queues never expose `AWAITING_PAYMENT`; timed-out orders leave active
       queues.
 
 **Repository evidence (2026-07-17):** migration-from-zero passed on a disposable
@@ -168,14 +171,15 @@ tests passed; driver 6 files/22 tests passed; workspace typecheck, lint, and
 production build passed. Legacy `drivers.fcmToken` and direct FCM dispatch were
 removed; migration 0034 is idempotent for databases that already applied 0033.
 
-**Verification still required:** explicit disposable local reset followed by
-manual multi-session acceptance-timeout, fast/delayed cancellation, race,
-pool/shift return compensation, and Mercado Pago sandbox refund smoke. No
-provider deployment or Firebase credential provisioning was performed here.
+**Manual completion evidence (2026-07-19):** after a disposable local reset, the
+user reported PASS for the approved multi-session cancellation route, including
+store acceptance timeout, fast and delayed cancellation, Mercado Pago sandbox
+cancel/refund reconciliation, and terminal-state convergence. Automated evidence
+above remains the objective repository gate; no production authorization follows.
 
 ### DSP-RET-01 — Driver disposition and return-route compensation
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P0, coupled to `ORD-CAN-01`
 **Detailed spec:** same linked cancellation design.
@@ -214,25 +218,25 @@ verifiable milestones.
 
 **Acceptance criteria:**
 
-- [ ] Pool driver assigned but not arrived is detached/notified with zero ledger
+- [x] Pool driver assigned but not arrived is detached/notified with zero ledger
       entries.
-- [ ] Pool driver arrived but did not collect receives exactly half the original
+- [x] Pool driver arrived but did not collect receives exactly half the original
       delivery fee, rounded once, with equal store debit and idempotent keys.
-- [ ] Shift/own driver in the same arrival scenario receives no partial entry.
-- [ ] A collected cancelled delivery creates a return obligation rather than
+- [x] Shift/own driver in the same arrival scenario receives no partial entry.
+- [x] A collected cancelled delivery creates a return obligation rather than
       clearing `driverId` or pretending delivery completed.
-- [ ] Before confirmation, both base and bonus credits are absent.
-- [ ] Confirmed pool return at 50% produces total driver credit equal to 150% of
+- [x] Before confirmation, both base and bonus credits are absent.
+- [x] Confirmed pool return at 50% produces total driver credit equal to 150% of
       original delivery fee and equal aggregate store debit.
-- [ ] Confirmed shift/own return produces only frozen `perDeliveryCents` and its
+- [x] Confirmed shift/own return produces only frozen `perDeliveryCents` and its
       matching store debit.
-- [ ] Changing the global percentage after obligation creation does not change
+- [x] Changing the global percentage after obligation creation does not change
       its payout.
-- [ ] Confirmation retries and concurrent store/admin confirmation cannot double
+- [x] Confirmation retries and concurrent store/admin confirmation cannot double
       pay.
-- [ ] Existing `DELIVERY_FAILED` returns use the same centralized obligation and
+- [x] Existing `DELIVERY_FAILED` returns use the same centralized obligation and
       preserve current evidence/confirmation behavior.
-- [ ] Return-route data is visible only to the assigned driver, owning store, and
+- [x] Return-route data is visible only to the assigned driver, owning store, and
       authorized admin.
 
 **Repository evidence (2026-07-17):** migration-from-zero passed on a disposable
@@ -240,13 +244,14 @@ local database; dispatch, returns, ledger, settlement, authorization, push, and
 concurrency suites are included in the passing API suite; return compensation is
 frozen and the legacy mutable return-pay field is removed.
 
-**Verification still required:** explicit disposable reset and manual pool/shift
-driver tests covering no-pay, half-fee, custody return, 50% bonus, store debit,
-confirmation idempotence, and push-failure convergence.
+**Manual completion evidence (2026-07-19):** after a disposable local reset, the
+user reported PASS for the approved pool/shift return matrix, including no-pay,
+arrival compensation, custody return, configured bonus, matching store debit,
+confirmation convergence, and cancellation notification behavior.
 
 ### NOT-CAN-01 — Cancellation warnings and reliable actor notification
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P1, required before enabling delayed direct cancellation
 **Detailed spec:** same linked cancellation design.
@@ -269,18 +274,18 @@ fails.
 
 **Acceptance criteria:**
 
-- [ ] Warning appears only for an eligible delayed order currently
+- [x] Warning appears only for an eligible delayed order currently
       `OUT_FOR_DELIVERY`.
-- [ ] Server rechecks status, ownership, deadline, and terminal state on final
+- [x] Server rechecks status, ownership, deadline, and terminal state on final
       confirmation.
-- [ ] One click on “Continue waiting” performs no mutation.
-- [ ] “Cancel anyway” remains accessible and calls exactly one mutation.
-- [ ] Driver cannot collect, deliver, release, or otherwise advance a cancelled
+- [x] One click on “Continue waiting” performs no mutation.
+- [x] “Cancel anyway” remains accessible and calls exactly one mutation.
+- [x] Driver cannot collect, deliver, release, or otherwise advance a cancelled
       order after refreshing/polling, even when no push was received.
-- [ ] Driver with custody receives return-to-store instructions.
-- [ ] Store and driver receive sanitized cancellation reason and order ID only.
-- [ ] Notification retries cannot duplicate ledger or payment operations.
-- [ ] Web and driver accessibility tests cover focus, labels, keyboard behavior,
+- [x] Driver with custody receives return-to-store instructions.
+- [x] Store and driver receive sanitized cancellation reason and order ID only.
+- [x] Notification retries cannot duplicate ledger or payment operations.
+- [x] Web and driver accessibility tests cover focus, labels, keyboard behavior,
       and status announcements.
 
 **Repository evidence (2026-07-17):** web and driver component suites passed;
@@ -289,13 +294,16 @@ payloads exclude PII and foreground polling remains authoritative. Firebase
 service-worker configuration intentionally remains placeholder-only until the
 staging project is provisioned.
 
-**Verification still required:** staging Firebase public configuration, manual
-multi-session accessibility/notification smoke, and push adapter failure/retry
-validation against the configured provider.
+**Manual completion evidence (2026-07-19):** the user reported PASS for the
+approved multi-role cancellation warning, return instruction, state convergence,
+and Push notification route in Chrome and Opera. Provider-independent retry and
+authorization contracts remain covered by the automated evidence above. Firefox
+and Brave Web Push interoperability is deferred and is not a pilot blocker;
+production-default polling remains authoritative.
 
 ### NOT-PUSH-UI-01 — Surface blocked Store push activation
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Priority:** P1; required to finish the manual `NOT-CAN-01` push smoke
 **Governing decision:** push remains best-effort and polling remains the source
 of truth; this correction changes only Store activation feedback.
@@ -315,22 +323,22 @@ notification permission.
 
 **Acceptance criteria:**
 
-- [ ] A pre-existing `Notification.permission === 'denied'` state is surfaced
+- [x] A pre-existing `Notification.permission === 'denied'` state is surfaced
       on mount with instructions to re-enable notifications in browser settings.
-- [ ] Clicking activation when permission becomes denied shows the same visible
+- [x] Clicking activation when permission becomes denied shows the same visible
       guidance rather than an inert button.
-- [ ] Runtime Firebase/Service Worker failures show a retryable generic message
+- [x] Runtime Firebase/Service Worker failures show a retryable generic message
       without credentials or provider payloads.
-- [ ] Successful registration hides the activation control and announces that
+- [x] Successful registration hides the activation control and announces that
       alerts are active.
-- [ ] Unsupported and unconfigured states are visible and do not trigger API
+- [x] Unsupported and unconfigured states are visible and do not trigger API
       registration.
-- [ ] Polling remains enabled by default and in production unless the explicit
+- [x] Polling remains enabled by default and in production unless the explicit
       local smoke-test switch is set.
-- [ ] A browser PushSubscription created with an old VAPID public key is
+- [x] A browser PushSubscription created with an old VAPID public key is
       unsubscribed before registering with the configured key; current-key
       subscriptions are preserved.
-- [ ] `VITE_DISABLE_POLLING=true` disables Store order/driver-link and Driver
+- [x] `VITE_DISABLE_POLLING=true` disables Store order/driver-link and Driver
       availability/delivery/shift network timers after their initial load, while
       the default and production behavior keep polling enabled.
 
@@ -346,15 +354,15 @@ polling remains default-on, while the ignored local development files explicitly
 disable its Store/Driver network timers; initial loads and push-driven refreshes
 remain.
 
-**Verification still required:** restart both Vite processes so they load the
-ignored local polling switch, then complete one successful Store registration,
-one background Store cancellation, and one Driver offer/cancellation smoke.
-Confirm the Network panel has initial loads and push-driven refreshes but no
-periodic operational requests. Keep `PARTIAL` until that evidence is recorded.
+**Manual completion evidence (2026-07-19):** after restarting the local clients,
+the user reported successful Store/Driver activation and operational event smoke
+in Chrome and Opera with periodic polling disabled. Browser-specific failures in
+Firefox and Brave remain deferred; visible failure guidance and production
+polling fallback are preserved.
 
 ### NOT-PUSH-COR-02 — Repair Store/Driver push registration boundary
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Implementation branch:** `fix/store-driver-push-registration`
 **Automated progress (2026-07-18):** Tasks 1–4 implemented, including the
 permission-gesture race correction in `0652fba`. Full suites pass: shared 22
@@ -362,8 +370,8 @@ files/161 tests, API 87 files/914 tests, Web 20 files/88 tests, and Driver 9
 files/38 tests. Workspace typecheck, lint, production build, and `git diff
 --check` pass. The focused mounted-route, lifecycle, presentation, Store, and
 Driver contracts also pass. No provider mutation, deploy, database reset, or
-external Firebase call was performed. Manual browser smoke and final review
-remain required.
+external Firebase call was performed during implementation; later manual
+completion evidence is recorded below.
 **Priority:** P0; blocks completion of `NOT-PUSH-UI-01`, `NOT-CAN-01`, and the
 configured local Firebase smoke
 **Detailed spec:**
@@ -443,55 +451,56 @@ public values, existing `POST/DELETE /me/push-devices` contract.
 
 **Acceptance criteria:**
 
-- [ ] STORE + `STORE_WEB` and DRIVER + `DRIVER_WEB` registration return 201 and
+- [x] STORE + `STORE_WEB` and DRIVER + `DRIVER_WEB` registration return 201 and
       persist exactly one enabled device through the fully mounted application.
-- [ ] CUSTOMER address CRUD remains authorized only for CUSTOMER; Store/Driver
+- [x] CUSTOMER address CRUD remains authorized only for CUSTOMER; Store/Driver
       cannot access it; role/client push mismatches return 403.
-- [ ] Activation never returns or displays success before backend registration
+- [x] Activation never returns or displays success before backend registration
       succeeds; backend 4xx/5xx/network failures produce a safe retryable state.
-- [ ] `Notification.permission === 'granted'` plus unavailable browser Push
+- [x] `Notification.permission === 'granted'` plus unavailable browser Push
       Service produces actionable browser guidance, not success or an unhandled
       rejection.
-- [ ] Denied, unsupported, off, Push Service unavailable, backend rejected, and
+- [x] Denied, unsupported, off, Push Service unavailable, backend rejected, and
       unexpected failure have stable typed outcomes shared by Store and Driver.
-- [ ] VAPID rotation and reactivation execute cleanup then registration in a
+- [x] VAPID rotation and reactivation execute cleanup then registration in a
       deterministic order; a late unregister cannot delete the new device.
-- [ ] Repeated clicks, concurrent mount refresh, and account switch converge to
+- [x] Repeated clicks, concurrent mount refresh, and account switch converge to
       one active backend device without duplicate observers or API races.
-- [ ] Store and Driver controls expose equivalent active/error/retry behavior;
+- [x] Store and Driver controls expose equivalent active/error/retry behavior;
       provider bodies, credentials, FIDs, and subscription details never reach
       UI, logs, or task evidence.
-- [ ] With permission already granted, mounting either eligible authenticated
+- [x] With permission already granted, mounting either eligible authenticated
       app refreshes Push without showing a permission prompt or requiring the
       alert button.
-- [ ] The Driver's unavailable-to-available click and the Store's
+- [x] The Driver's unavailable-to-available click and the Store's
       paused-to-receiving click start the first permission request in the same
       browser gesture; denial/failure does not roll back the successful API
       availability change.
-- [ ] Store header exposes one accessible `Recebendo pedidos` / `Pedidos
+- [x] Store header exposes one accessible `Recebendo pedidos` / `Pedidos
       pausados` control using the existing `isPaused` source of truth; concurrent
       clicks are disabled and API failure restores the authoritative state.
-- [ ] Making Driver unavailable or pausing Store preserves an existing Push
+- [x] Making Driver unavailable or pausing Store preserves an existing Push
       registration for cancellation and active-work notifications.
-- [ ] Polling remains enabled by default and in production; local disabled
+- [x] Polling remains enabled by default and in production; local disabled
       polling remains a deliberate smoke condition rather than product state,
       and push failure does not re-enable it automatically during that smoke.
-- [ ] Focused API route, shared lifecycle, Store layout, Driver layout, VAPID
+- [x] Focused API route, shared lifecycle, Store layout, Driver layout, VAPID
       rotation, foreground event, and logout tests pass, followed by full
       typecheck, lint, test, build, and diff checks.
-- [ ] Manual clean-profile smoke proves one Store notification and one Driver
+- [x] Manual clean-profile smoke proves one Store notification and one Driver
       notification with background tabs; API state still converges when push is
       unavailable.
 
-**Verification still required:** RED
-tests for route collision, swallowed backend failure, Push Service failure,
-unhandled Driver rejection, and lifecycle race; automated repository gate; then
-sanitized Store/Driver browser smoke. No implementation or provider mutation is
-authorized by this entry.
+**Manual completion evidence (2026-07-19):** clean-profile Store and Driver Push
+registration, background delivery, invalidation, and authoritative refresh were
+reported PASS in Chrome and Opera. Failure classification was also observed in
+the incompatible browser cases without making Push the source of truth. Firefox
+and Brave delivery is deferred; production polling remains the supported
+convergence path when browser Push is unavailable.
 
 ### NOT-PUSH-MATRIX-03 — Expand Customer, Store, and Driver push events
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Implementation branch:** `feat/push-event-matrix`
 **Implementation worktree:** `.worktrees/push-event-matrix`
 **Priority:** P1 after the `NOT-PUSH-COR-02` automated gate; required before
@@ -578,7 +587,7 @@ machines, configured local Firebase values for manual smoke.
 - [x] Focused schema, authorization, catalog, outbox, domain producer, service
       worker, lifecycle, and view tests pass, followed by full typecheck, lint,
       test, build, migration-from-zero, and `git diff --check` gates.
-- [ ] Manual clean-profile smoke covers at least one visible and one silent or
+- [x] Manual clean-profile smoke covers at least one visible and one silent or
       invalidating event for each audience with background tabs, plus Firebase
       unavailable convergence through API state/production polling.
 
@@ -624,14 +633,16 @@ mislabeled as an amendment expiry. Existing rows without a persisted expiry
 use `created_at + current TTL` as a safe compatibility fallback; no backfill is
 required for disposable test databases.
 
-**Verification still required:** sanitized Customer/Store/Driver manual browser
-smoke. The amendment expiry producer and configurable TTL are now implemented;
-automated completion does not authorize provider mutation, deployment, database
-reset, or native application work.
+**Manual completion evidence (2026-07-19):** the user reported PASS in Chrome and
+Opera for the approved Customer, Store, and Driver visible, silent, invalidation,
+vacancy, cancellation, and focus-convergence routes. Tests used the deliberate
+local no-polling mode where applicable; production polling remains authoritative.
+Firefox and Brave Push compatibility is deferred and does not authorize native
+application work or production rollout.
 
 ### NOT-PUSH-COR-03 — Push convergence, Customer polling switch, and Driver vacancy offers
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Implementation branch:** `feat/push-convergence-vacancies`
 **Implementation worktree:** `.worktrees/push-convergence-vacancies`
 **Priority:** P1; required to complete local Push-isolation smoke for current web flows
@@ -655,29 +666,30 @@ an open staffing vacancy.
 
 **Acceptance criteria:**
 
-- [ ] Customer order tracking starts polling only when `VITE_DISABLE_POLLING` is not
+- [x] Customer order tracking starts polling only when `VITE_DISABLE_POLLING` is not
       explicitly `true`; focus/visibility recovery always performs one bounded load.
-- [ ] Store and Driver reload authoritative data on `focus` and
+- [x] Store and Driver reload authoritative data on `focus` and
       `visibilitychange` after background Push, including route changes and offer
       invalidation; no duplicate listeners or overlapping unbounded loads.
-- [ ] A Store-created open vacancy enqueues one visible Push per eligible active
+- [x] A Store-created open vacancy enqueues one visible Push per eligible active
       Driver `DRIVER_WEB` device; no Store, Customer, inactive, already-answered, or
       ineligible Driver receives it.
-- [ ] Vacancy close/expiry/full allocation invalidates queued/current vacancy Push;
+- [x] Vacancy close/expiry/full allocation invalidates queued/current vacancy Push;
       late acceptance remains atomically rejected and cannot create a second link.
-- [ ] Vacancy payloads contain only catalogued safe copy, typed reference/path/tag,
+- [x] Vacancy payloads contain only catalogued safe copy, typed reference/path/tag,
       and no address, phone, email, token, or private compensation data.
-- [ ] Focused frontend/API/shared tests, full typecheck/lint/test/build, migration
+- [x] Focused frontend/API/shared tests, full typecheck/lint/test/build, migration
       checks if needed, and `git diff --check` pass.
-- [ ] Manual clean-profile Push smoke records Customer/Store/Driver convergence and
+- [x] Manual clean-profile Push smoke records Customer/Store/Driver convergence and
       vacancy notification PASS/FAIL without secrets or PII.
 
 **Verification evidence (2026-07-18):** shared Push catalog/focus tests passed
 (24 files/165 tests); API vacancy suite passed (8 tests); web OrderTracking
 polling test passed (5 tests); Driver focus/delivery suites passed (2 tests);
 workspace typecheck, lint, production build, and `git diff --check` passed.
-Manual clean-profile Push convergence and vacancy smoke remain required before
-`DONE`; no provider mutation or deployment was performed.
+Manual completion evidence (2026-07-19): clean-profile Customer/Store/Driver
+focus recovery, visibility recovery, vacancy offer, and vacancy invalidation were
+reported PASS in Chrome and Opera. No provider deployment was performed.
 
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening
 
@@ -785,13 +797,12 @@ truth.
       schema changes.
 - [x] Focused API/web/driver/service-worker tests, full tests, typecheck, lint,
       build, `git diff --check`, and all three Wrangler staging dry-runs pass.
-- [x] `ORD-CAN-01`, `DSP-RET-01`, `NOT-CAN-01`, and this task remain `PARTIAL`
-      until the separate reset/manual matrix and configured Firebase smoke are
-      recorded with sanitized evidence.
+- [x] Local cancellation/return and Push browser matrices are recorded
+      independently; configured staging Firebase smoke remains isolated under
+      `PUSH-STAGING-01` and keeps only this hardening task `PARTIAL`.
 
-**Verification required:** RED/GREEN evidence for every failure class and race;
-clean migration-from-zero; complete repository gate; manual local multi-session
-smoke after explicit reset; configured staging Firebase smoke remains tracked by
+**Verification required:** configured staging Firebase delivery, retry,
+dead-target cleanup, revocation, and polling-fallback smoke remains tracked by
 `PUSH-STAGING-01` and is not authorized by this task.
 
 **Automated evidence (2026-07-17):** migration `0000`–`0032` passed from an
@@ -802,10 +813,10 @@ and all three Wrangler staging dry-runs passed. Payload/log searches found no
 PII or secret output. The isolated verification databases were not application
 or staging databases.
 
-**Still pending:** explicit reset confirmation followed by the local
-multi-session cancellation/return matrix, plus configured Firebase staging
-delivery/failure smoke under `PUSH-STAGING-01`. These manual gates keep all four
-program tasks `PARTIAL`.
+**Still pending:** configured Firebase staging delivery/failure smoke under
+`PUSH-STAGING-01`. Local cancellation/return and Chrome/Opera Push matrices were
+reported PASS on 2026-07-19; Firefox/Brave compatibility remains deferred with
+production polling as the fallback.
 
 ---
 
@@ -1020,6 +1031,14 @@ FCM service-account JSON, and Web Push VAPID value supplied locally. Web now
 declares Firebase `12.15.0`, matching Driver. Service-account material remains
 local-only and ignored; no credential value is recorded here.
 
+**Local smoke progress (2026-07-19):** Customer, Store, and Driver Push matrices,
+registration, revocation-facing UI, vacancy notifications, invalidations, and
+focus convergence were reported PASS in Chrome and Opera. Firefox and Brave are
+deferred because their browser Push Service behavior was unreliable in the local
+environment. This is useful compatibility evidence but does not satisfy the
+private-staging deployment, provider retry/dead-token, or polling-fallback smoke
+required to close this task.
+
 **Acceptance criteria:** least-privilege credentials; token registration/revocation;
 sanitized payloads; retry/dead-token cleanup; cancellation/dispatch smoke; polling
 fallback remains authoritative.
@@ -1153,11 +1172,308 @@ code entry; resend/cooldown/error tests; no dependency on final visual identity.
 
 ### FLOW-ROLES-01 — Complete ADMIN, CUSTOMER, STORE, and DRIVER product flows
 
-**Status:** `PROPOSED`
-**Priority:** P2.
+**Status:** `PARTIAL`
+**Priority:** P1 planning umbrella.
 
-**Scope gate:** decompose remaining gaps into separate stable tasks after a route/UI
-inventory. Do not use this umbrella entry as implementation authorization.
+**Objective:** keep the functional Customer, Store, Driver, and ADMIN roadmap
+complete without confusing competitor parity with mandatory MVP scope.
+
+**Scope:** route/UI/schema inventory and operational comparison against current
+iFood, Uber Eats, and aiqfome capabilities. Analytics, advertising, campaigns,
+recommendation engines, subscriptions, and other growth features are excluded.
+
+**Dependencies:** current order/payment/cancellation, dispatch, finance, Push,
+identity, and catalog flows.
+
+**Governing decision:** the product remains usable without an owned domain for
+now. New operational work must be locally testable and must not depend on broader
+Resend delivery unless an explicit task says otherwise.
+
+**Acceptance criteria:** every confirmed functional gap is either represented by
+a stable task below or explicitly classified as advanced/optional; current
+implemented capabilities are not duplicated; priorities favor a safe daily
+operation over competitor feature count.
+
+**Verification evidence (2026-07-19):** repository routes, views, database schema,
+and canonical ledger were inventoried and compared with official iFood Partner,
+Uber Eats/Uber Driver, and aiqfome customer/partner documentation. The resulting
+backlog is recorded below. The umbrella remains `PARTIAL` until the selected
+functional flows are implemented and validated.
+
+### FLOW-COMMS-01 — Order communication and operational support
+
+**Status:** `PROPOSED`
+**Priority:** P0 before a real multi-store pilot.
+**Objective:** let Customer, Store, and assigned Driver resolve an active-order
+problem without exposing personal contact data.
+**Scope:** order-scoped chat, role/time-bounded participants, unread indicators,
+Push/overlay events, safe attachments only if later approved, support escalation,
+and masked-call strategy. No marketing messaging.
+**Dependencies:** `SEC-UPLOAD-01` before attachments; Push catalog; order RBAC.
+**Governing decision:** the first slice may be text-only and local/staging; it
+must not depend on an owned email domain.
+**Acceptance criteria:** only current participants/support can read or send;
+history follows retention rules; cancellation/terminal orders close mutation;
+messages are rate-limited, sanitized, auditable, and covered by cross-tenant
+tests.
+**Verification evidence:** pending design and explicit implementation approval.
+
+### DSP-LIVE-02 — Live courier location, ETA, and navigation
+
+**Status:** `PROPOSED`
+**Priority:** P0 before a real Driver pilot.
+**Objective:** provide route guidance to Driver and an authoritative, privacy-
+bounded delivery position/ETA to Store and Customer.
+**Scope:** foreground web location first; Capacitor background tracking later;
+location sampling, freshness, route/deep-link navigation, arrival ETA, consent,
+retention, and automatic stop on terminal/unassigned work.
+**Dependencies:** `NATIVE-APP-01` for reliable background tracking; tenant/privacy
+authorization; map/routing provider decision.
+**Governing decision:** Push announces state changes; it does not carry continuous
+location. Polling or a dedicated real-time channel reads current position.
+**Acceptance criteria:** stale/unauthorized locations fail closed; tracking starts
+only for active assigned work; Customer sees location only after the approved
+milestone; Driver can open turn-by-turn navigation; battery/cost and retention
+budgets are explicit.
+**Verification evidence:** pending design and provider selection.
+
+### ORDER-HANDOFF-02 — Secure pickup and delivery confirmation
+
+**Status:** `PROPOSED`
+**Priority:** P0 before real-value deliveries.
+**Objective:** prove that the correct Driver collected the correct order and that
+the Customer received it.
+**Scope:** short-lived pickup locator/QR or PIN, Customer delivery PIN, optional
+photo/signature only by risk class, retry/lockout, offline exception, and audited
+support override.
+**Dependencies:** current delivery/return state machine; `SEC-MEDIA-01` and
+`SEC-UPLOAD-01` before photo proof.
+**Governing decision:** ordinary food delivery should use the least invasive proof
+that resolves disputes; identity documents are out of scope unless a regulated
+product is later introduced.
+**Acceptance criteria:** codes are scoped, expiring, hashed, rate-limited, and
+single-use; completion cannot bypass proof without a reasoned privileged flow;
+no raw code appears in logs or Push.
+**Verification evidence:** pending design and implementation.
+
+### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
+
+**Status:** `PROPOSED`
+**Priority:** P0 before a real multi-role pilot.
+**Objective:** replace ad-hoc cancellation/support behavior with explicit daily
+operations for customer unavailable, wrong address, missing/wrong/damaged item,
+store delay, Driver no-show, unsafe delivery, reassignment, and required return.
+**Scope:** actor-specific reason codes, allowed transitions, evidence rules,
+timers, notifications, reassignment, refund/compensation disposition, and support
+override.
+**Dependencies:** `ORD-CAN-01`, `DSP-RET-01`, `FLOW-COMMS-01`, payment operations.
+**Governing decision:** existing store-risk and Driver-compensation invariants
+remain unchanged unless explicitly revised.
+**Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
+financial disposition, audit trail, and race/idempotency tests; no actor can use
+an incident flow to cross tenant boundaries or double-pay/refund.
+**Verification evidence:** pending scenario matrix and design.
+
+### STORE-CAPACITY-02 — Preparation promises and temporary capacity control
+
+**Status:** `PROPOSED`
+**Priority:** P1 before expanding the Store pilot.
+**Objective:** let a Store publish realistic availability and react safely to
+operational load.
+**Scope:** per-order preparation estimate, ready-time adjustment/delay notice,
+busy mode, temporary closure with reason/reopen time, holiday/special hours, and
+configurable acceptance behavior. Existing pause and regular hours remain the
+base.
+**Dependencies:** order deadlines, Push matrix, public store availability.
+**Governing decision:** no demand forecasting or analytics is included.
+**Acceptance criteria:** quote/checkout and existing orders behave consistently
+across pauses/special hours; delay changes notify affected actors; expired
+temporary state recovers automatically; concurrent Store actions converge.
+**Verification evidence:** pending design and implementation.
+
+### DRIVER-ONBOARD-01 — Driver vehicle and eligibility lifecycle
+
+**Status:** `PROPOSED`
+**Priority:** P0 before onboarding real Drivers.
+**Objective:** ensure only an approved, currently eligible person/vehicle can
+receive delivery work.
+**Scope:** vehicle profile, required document types and expiries, review/rejection,
+renewal, suspension reason, and work eligibility. Provider-specific identity
+verification is a later decision.
+**Dependencies:** private media lifecycle, upload hardening, ADMIN audit/MFA.
+**Governing decision:** collect only information legally and operationally
+required for the chosen launch region.
+**Acceptance criteria:** expired/rejected eligibility blocks new work but preserves
+history and payout access; documents are private and retained minimally; every
+ADMIN decision is audited.
+**Verification evidence:** pending legal requirements and design.
+
+### ORDER-FLEX-01 — Scheduled orders and unavailable-item resolution
+
+**Status:** `PROPOSED`
+**Priority:** P1 after the immediate operational P0 flows.
+**Objective:** support planned delivery/pickup and resolve unavailable products
+without forcing a full cancellation.
+**Scope:** scheduled slots tied to Store/item hours and capacity; edit before
+acceptance; Customer preference for replace/contact/remove/cancel; Store proposal;
+price delta, refund, expiry, and notification. Existing amendment machinery must
+be reused.
+**Dependencies:** current amendments/payment operations; `STORE-CAPACITY-02`.
+**Governing decision:** no recurring/group order in this task.
+**Acceptance criteria:** item and Store availability are checked for the scheduled
+time; accepted changes are financially exact and idempotent; unanswered proposals
+expire safely; race with preparation/cancellation has one winner.
+**Verification evidence:** pending design and implementation.
+
+### ACCOUNT-ACCESS-01 — Store staff roles and multi-unit access
+
+**Status:** `PROPOSED`
+**Priority:** P1 before Stores share credentials operationally.
+**Objective:** give Store staff individual, least-privilege access and allow an
+authorized owner/operator to switch units safely.
+**Scope:** invitations, roles such as orders/catalog/finance/manager, revocation,
+unit membership, active-unit selection, audit, and session effects.
+**Dependencies:** `SEC-TENANCY-01`, `SEC-MFA-01`, `SEC-SESSIONS-01`.
+**Governing decision:** one user identity may hold memberships; Store ownership
+must no longer be modeled only as a single owner login before implementation.
+**Acceptance criteria:** no shared password is needed; every API uses explicit
+unit context and permission; removal takes effect immediately; cross-unit tests
+cover all Store surfaces.
+**Verification evidence:** pending tenancy design.
+
+### QUALITY-TRUST-01 — Ratings, feedback, and dispute-safe moderation
+
+**Status:** `PROPOSED`
+**Priority:** P1 after complete delivery proof and support flows.
+**Objective:** let Customers rate completed orders/Stores/Drivers and let affected
+actors respond or contest abusive/inaccurate feedback.
+**Scope:** one rating window per delivered order, structured reasons, optional
+comment, moderation/reporting, visibility policy, and rating aggregation.
+**Dependencies:** `ORDER-HANDOFF-02`, `FLOW-COMMS-01`, retention/privacy rules.
+**Governing decision:** ratings cannot directly automate suspension or pay without
+a separately approved policy.
+**Acceptance criteria:** only completed-order participants rate once; edits/window,
+moderation, appeal, anti-retaliation, and PII filtering are explicit and tested.
+**Verification evidence:** pending product policy and design.
+
+### DRIVER-SAFETY-OFFLINE-01 — Driver incidents and poor-connectivity resilience
+
+**Status:** `PROPOSED`
+**Priority:** P1 before broad native Driver rollout.
+**Objective:** keep the Driver safe and prevent state corruption when connectivity
+or delivery conditions fail.
+**Scope:** help/SOS escalation, unsafe-location/customer incident, contact failure,
+offline read cache for current assignment, queued idempotent actions, clear sync
+state, and recovery after app/process restart.
+**Dependencies:** `NATIVE-APP-01`, `OPS-EXCEPTIONS-01`, observability, support
+ownership.
+**Governing decision:** offline mode never fabricates authoritative acceptance,
+payment, cancellation, or delivery completion.
+**Acceptance criteria:** retries are idempotent and ordered; stale actions are
+rejected visibly; emergency/help path remains accessible; cached PII is encrypted
+and deleted after operational need.
+**Verification evidence:** pending native architecture and incident policy.
+
+### CX-CONVENIENCE-01 — Repeat ordering and delivery preferences
+
+**Status:** `PROPOSED`
+**Priority:** P2 after the operational pilot is stable.
+**Objective:** reduce routine Customer effort without adding marketing systems.
+**Scope:** favorite Stores/items, reorder from history with current price and
+availability revalidation, saved delivery instructions/contactless preference,
+optional Driver tip, and downloadable order receipt.
+**Dependencies:** catalog/quote, `ORDER-HANDOFF-02`, finance decision for tips.
+**Governing decision:** no recommendation engine, loyalty club, coupon campaign,
+or behavioral analytics.
+**Acceptance criteria:** reorder never trusts historical price/stock; delivery
+instructions have length/privacy controls; tip ownership/refund is explicit;
+receipt matches the immutable order snapshot.
+**Verification evidence:** pending decomposition and design.
+
+### STORE-INTEGRATIONS-01 — Kitchen, printing, POS, and stock integration
+
+**Status:** `PROPOSED`
+**Priority:** P2; earlier only if a pilot Store requires it.
+**Objective:** avoid duplicate manual entry in higher-volume Store operations.
+**Scope:** printable ticket first, then KDS/POS/API integration, idempotent order
+ingestion/status sync, quick item availability, optional stock count, and degraded
+mode.
+**Dependencies:** partner/provider selection, `SEC-PROVIDER-LIMITS-01`, tenancy.
+**Governing decision:** do not build a generic integration platform before a real
+pilot requirement identifies the first adapter.
+**Acceptance criteria:** one source-of-truth policy is documented; duplicate or
+out-of-order events do not duplicate orders; failures are visible and recoverable;
+credentials are per Store and least privilege.
+**Verification evidence:** pending pilot dependency.
+
+### DELIVERY-ONDEMAND-01 — Delivery for off-platform Store orders
+
+**Status:** `PROPOSED`
+**Priority:** P2 after core dispatch is stable.
+**Objective:** let a Store request the platform's Driver logistics for an order
+sold by phone, WhatsApp, counter, or its own site.
+**Scope:** Store-created delivery job, customer/address/payment declaration,
+quote, Driver dispatch, tracking, proof, return, and Store billing without
+creating a marketplace Customer account implicitly.
+**Dependencies:** `DSP-LIVE-02`, `ORDER-HANDOFF-02`, `OPS-EXCEPTIONS-01`, finance.
+**Governing decision:** this is a logistics product, not an alternate unverified
+path into marketplace payments or customer identity.
+**Acceptance criteria:** Store is liable for entered data/payment declaration;
+recipient sees a privacy-safe tracking path; all normal Driver compensation,
+return, proof, and tenant controls apply.
+**Verification evidence:** pending business and privacy design.
+
+### DELIVERY-ZONES-01 — Service areas, address pins, and delivery promises
+
+**Status:** `PROPOSED`
+**Priority:** P1 before opening more than one operational region.
+**Objective:** replace a single radial limit with an accurate serviceability and
+price promise for each Store.
+**Scope:** Customer entrance pin and instructions, configurable polygons or
+neighborhood zones, exclusions, fee/ETA by zone, boundary validation at quote
+and checkout, and versioned order snapshots. Existing fixed/distance fee remains
+the simple mode.
+**Dependencies:** map/geocoding provider decision, `DSP-LIVE-02`, Store profile.
+**Governing decision:** retain the current simple radius mode for small pilots;
+introduce zones only where real geography makes straight-line distance unsafe.
+**Acceptance criteria:** quote and create use the same versioned result; a moved
+pin/address is revalidated; boundary/overlap/closed-zone behavior is deterministic;
+provider failure cannot silently accept an unsupported address.
+**Verification evidence:** pending map/provider design.
+
+### FINANCE-SELF-SERVICE-01 — Payout destination and operational statements
+
+**Status:** `PROPOSED`
+**Priority:** P1 before recurring real payouts.
+**Objective:** let Store and Driver understand what they earned/owe and maintain
+their payout destination without informal operator intervention.
+**Scope:** verified payout account lifecycle, statement/download by period,
+delivery/order-level breakdown, payout status, failed-payment correction, and
+privileged change protection. Existing ledgers and ADMIN settlement remain the
+accounting source.
+**Dependencies:** `SEC-MFA-01`, `SEC-IDENTITY-CHANGE-01`, payment/payout provider
+decision, immutable finance audit.
+**Governing decision:** no instant cash-out or credit product is assumed.
+**Acceptance criteria:** destination changes require step-up and do not rewrite
+closed periods; statement totals reconcile exactly to ledger entries; payout
+failure/retry is idempotent and visible without exposing bank secrets.
+**Verification evidence:** pending payout provider and design.
+
+### ORDER-GROUP-01 — Group, split, and recurring orders
+
+**Status:** `PROPOSED`
+**Priority:** P3 advanced parity; not required for initial pilot.
+**Objective:** support shared carts, optional split payment, limits, deadlines,
+and recurring group orders.
+**Scope:** invitation link, participant isolation, cart locking, payment owner or
+split settlement, schedule, participant timeout, edits, cancellation, and refund.
+**Dependencies:** `ORDER-FLEX-01`, account linking/session controls, payment design.
+**Governing decision:** defer until single-customer scheduled ordering and payment
+operations are stable.
+**Acceptance criteria:** no participant can view another's private payment data;
+cart/payment transitions are atomic; partial failure/cancellation has a defined
+financial outcome.
+**Verification evidence:** intentionally deferred.
 
 ### NATIVE-APP-01 — Capacitor/native notification strategy
 
