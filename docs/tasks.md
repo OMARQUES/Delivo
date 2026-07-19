@@ -824,7 +824,7 @@ production polling as the fallback.
 
 ### SEC-WEBHOOK-01 — Webhook replay freshness and provider-cost control
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Priority:** P0 before production payments
 **Origin:** SEC-15.
 **Implementation branch:** `fix/mercado-pago-webhook-security`.
@@ -883,8 +883,7 @@ authoritative provider GET before financial transitions.
 - [x] A new request ID cannot create duplicate financial effects.
 - [x] Rate limiting occurs before expensive provider work and is observable
       without logging signature/body/secrets.
-- [ ] Official Mercado Pago webhook test and sandbox order notification pass.
-      (Manual provider smoke; external, requires explicit authorization.)
+- [x] Official Mercado Pago webhook test and sandbox order notification pass.
 
 **Post-review hardening (2026-07-19):**
 
@@ -913,12 +912,17 @@ authoritative provider GET before financial transitions.
   request ID for the same resource is coalesced into one provider lookup with no
   duplicate financial effect.
 
-**Exact evidence still required before `DONE`:** official Mercado Pago Order webhook
-simulator PASS; real sandbox Order notification PASS with authoritative GET and one
-applicable transition; identical-retry and distinct-request same-resource idempotency
-observed against the real provider; sanitized `payment-work-status.sql` and Worker log
-review (counts only). These are external actions requiring explicit authorization at
-execution time and were not performed by automated implementation.
+**Manual completion evidence (2026-07-19, source `78cdf32`):** the user reported PASS
+for repeated official Mercado Pago Order webhook simulations with HTTP `200`, sandbox
+PIX and card Orders, payment failure, delivery progression, and financial convergence,
+without an observed duplicate effect or runtime error. The sanitized operational query
+reported four `HEALTHY` payments and one succeeded payment operation. Two pending
+simulator receipts had `PROVIDER_RESPONSE_INVALID`, consistent with the simulator's
+non-authoritative synthetic resource and without a financial transition. Automated
+tests remain the evidence for exact-request replay, distinct-request same-resource
+coalescing, stale/future rejection, and 60/minute provider-budget pressure. No
+signature, request body, provider response, credential, or identifier is retained in
+this evidence.
 
 ### SEC-MEDIA-01 — Private return evidence lifecycle
 
@@ -972,11 +976,23 @@ migration; privileged accounts covered by `SEC-MFA-01`.
 **Origin:** remaining SEC-11 and SEC-18 scope.
 
 **Objective:** extend atomic refresh rotation with bounded, user-visible session
-management.
+management and remove long-lived bearer material from script-readable browser
+storage before public production use.
+
+**Verified gap (2026-07-19):** web and Driver currently persist both access and
+rotating refresh tokens in `localStorage`. An XSS can therefore exfiltrate a complete
+session family. `credentials: include` currently carries Cloudflare Access cookies;
+it does not mean the application refresh token is already cookie-backed.
 
 **Acceptance criteria:** active-session cap; minimal device metadata; list/revoke
 one/revoke-all; inactivity expiry; cleanup metrics; replay alert; password or
-identity changes revoke affected families.
+identity changes revoke affected families; refresh token is delivered only through
+an `HttpOnly`, `Secure` cookie with an explicit CSRF/SameSite design; web and Driver
+never persist access or refresh tokens in `localStorage`; refresh rotation, reuse
+detection, logout, logout-all, password reset, cross-origin staging, local development,
+and browser cookie-policy behavior have contract and smoke coverage. Prefer a
+same-site production API/front-end topology; do not assume third-party cookies on
+separate `workers.dev` sites are reliable.
 
 ### SEC-PROVIDER-LIMITS-01 — External call budgets and deadlines
 
@@ -1168,7 +1184,12 @@ safe OPTIONS behavior; rollback documented and tested.
 **Remaining acceptance criteria:** environment promotion workflow; migration gate;
 worker version rollback; structured metrics and alerts for auth abuse, payment
 review/retry age, webhook failures, email suppression, acceptance timeouts,
-cancel/refund SLA, returns, and provider budgets; no PII/secrets in logs.
+cancel/refund SLA, returns, and provider budgets; no PII/secrets in logs. Payment
+reconciliation stages, identity cleanup, and amendment expiry must retain a sanitized
+stage/failure classification instead of only incrementing a generic failure counter.
+Do not log payment, order, provider-resource, user, or amendment identifiers;
+aggregate stage, failure class, count, and age are sufficient for this project's
+operational scale.
 
 ### STAGING-REFRESH-01 — Bring private staging to current main
 
@@ -1287,6 +1308,51 @@ restored afterward; no other offer test regresses.
 **Verification evidence (2026-07-19):** the test now freezes `Date` to
 `2026-07-18T12:00:00Z` for that case and restores real timers afterward; the offers
 suite and the full `pnpm test` gate pass.
+
+### CODE-MAINT-01 — Consolidate duplicated operational helpers
+
+**Status:** `PROPOSED`
+**Priority:** P2 incremental maintenance; polling interval is P1 before a broader
+pilot.
+**Origin:** verified 2026-07-19 monorepo quality review.
+
+**Objective:** remove small duplicated contracts that are already diverging or can
+cause avoidable load, without a broad architecture rewrite.
+
+**Scope:**
+
+- create a shared API-client factory for web/Driver while keeping each application's
+  token provider and Vite configuration explicit;
+- share only the common Firebase/VAPID/service-worker bootstrap that is genuinely
+  identical, retaining audience and client-specific lifecycle behavior in each app;
+- centralize PostgreSQL unique-violation/cause-chain parsing in the API, including
+  optional constraint-name extraction;
+- centralize API-only push dispatch defaults and the safe Worker `waitUntil` wrapper;
+- centralize web API base/media URL construction and fail production builds closed
+  when the API URL is absent;
+- raise active operational polling from one second to a 10–15 second safety-net
+  interval while preserving Push and focus/visibility revalidation;
+- propagate Payment Brick initialization/runtime errors to checkout UI instead of
+  only `console.error`;
+- opportunistically extract clearly shared Brazilian WhatsApp URL normalization,
+  webhook/payment-operation lease constants, UUID validation, and safe typed Drizzle
+  status arrays when their files are touched.
+
+**Explicit non-goals:** no generic framework, no new service, no Queue, no broad DTO
+rewrite, no attempt to centralize unrelated 10-minute authentication policies, and no
+task solely to rename every numeric literal. The local base Wrangler Hyperdrive
+placeholder remains intentional; production environment provisioning stays under the
+existing staging/production tasks.
+
+**Acceptance criteria:** web/Driver auth refresh behavior and Push audiences remain
+unchanged; empty-body JSON handling remains centralized; polling fallback works when
+Push fails; production never silently targets localhost; background promises are
+always awaited or passed to `waitUntil`; unique-constraint translations retain their
+current user-facing conflicts; checkout displays a stable card-component error; focused
+tests plus full typecheck, lint, test, and build pass.
+
+**Verification evidence:** source duplication and call sites verified on `main` at
+`78cdf32`; implementation and regression evidence pending explicit approval.
 
 ### UX-EMAIL-01 — Email confirmation handoff
 
