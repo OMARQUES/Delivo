@@ -1,10 +1,12 @@
-import { PUSH_EVENT_CATALOG, PUSH_EVENT_KINDS, type PushEventKind } from '@delivery/shared'
+import { PUSH_EVENT_CATALOG, PUSH_EVENT_KINDS, saoPauloDate, type PushEventKind } from '@delivery/shared'
 import { and, eq, isNull } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import {
   deliveryBatches,
   driverShifts,
   drivers,
+  driverOffers,
+  offerAcceptances,
   orderAmendments,
   orders,
   paymentOperations,
@@ -14,6 +16,7 @@ import {
   shiftTermProposals,
   storeDrivers,
   stores,
+  users,
 } from '../db/schema'
 
 export type PushOutboxRow = typeof pushOutbox.$inferSelect
@@ -113,6 +116,13 @@ async function referenceRelationship(tx: Db | DbTransaction, row: PushOutboxRow)
       .innerJoin(stores, eq(stores.id, storeDrivers.storeId)).where(eq(shiftStartAuthorizations.id, row.referenceId)).limit(1)
     return !!auth && [auth.driverId, auth.ownerId].includes(row.recipientUserId)
   }
+  if (row.referenceKind === 'OFFER') {
+    const [offer] = await tx.select({ id: driverOffers.id }).from(driverOffers)
+      .where(eq(driverOffers.id, row.referenceId)).limit(1)
+    const [driver] = await tx.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, row.recipientUserId), eq(users.role, 'DRIVER'), eq(users.status, 'ACTIVE'))).limit(1)
+    return !!offer && !!driver
+  }
   const [terms] = await tx.select({ driverId: driverShifts.driverUserId, ownerId: stores.ownerUserId })
     .from(shiftTermProposals).innerJoin(driverShifts, eq(driverShifts.id, shiftTermProposals.shiftId))
     .innerJoin(stores, eq(stores.id, driverShifts.storeId)).where(eq(shiftTermProposals.id, row.referenceId)).limit(1)
@@ -150,6 +160,23 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
         && await driverMatchesTarget(tx, row.recipientUserId, batch.storeId, batch.target, batch.requestedDriverId)
     }
     return false
+  }
+  if (kind === 'DRIVER_SLOT_OFFER') {
+    const [offer] = await tx.select({
+      status: driverOffers.status,
+      slots: driverOffers.slots,
+      acceptedCount: driverOffers.acceptedCount,
+      recurrence: driverOffers.recurrence,
+    }).from(driverOffers).where(eq(driverOffers.id, row.referenceId)).limit(1)
+    if (!offer || offer.status !== 'OPEN' || offer.acceptedCount >= offer.slots) return false
+    const today = saoPauloDate()
+    if (offer.recurrence.kind === 'DATES' && !offer.recurrence.dates.some((date) => date >= today)) return false
+    const [driver] = await tx.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, row.recipientUserId), eq(users.role, 'DRIVER'), eq(users.status, 'ACTIVE'))).limit(1)
+    if (!driver) return false
+    const [answered] = await tx.select({ id: offerAcceptances.id }).from(offerAcceptances)
+      .where(and(eq(offerAcceptances.offerId, row.referenceId), eq(offerAcceptances.driverUserId, row.recipientUserId))).limit(1)
+    return !answered
   }
   if (kind === 'RETURN_REPORTED_BY_DRIVER') {
     const order = await orderRow(tx, row.referenceId)
@@ -215,6 +242,11 @@ export async function isPushStillRelevant(
       return Boolean(batch)
     }
     return false
+  }
+  if (row.kind === 'DRIVER_SLOT_OFFER_INVALIDATED' && row.referenceKind === 'OFFER') {
+    const [offer] = await tx.select({ id: driverOffers.id }).from(driverOffers)
+      .where(eq(driverOffers.id, row.referenceId)).limit(1)
+    return Boolean(offer)
   }
   if (row.kind === 'ASSIGNMENT_RELEASED' && row.referenceKind === 'ORDER') {
     const [order] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, row.referenceId)).limit(1)

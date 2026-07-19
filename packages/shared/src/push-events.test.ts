@@ -43,6 +43,8 @@ const POLICY_MATRIX = {
   SHIFT_REACTIVATED: ['STORE_WEB'],
   DRIVER_OFFER: ['DRIVER_WEB'],
   DRIVER_OFFER_INVALIDATED: ['DRIVER_WEB'],
+  DRIVER_SLOT_OFFER: ['DRIVER_WEB'],
+  DRIVER_SLOT_OFFER_INVALIDATED: ['DRIVER_WEB'],
   ASSIGNMENT_RELEASED: ['DRIVER_WEB'],
   RETURN_CONFIRMED: ['DRIVER_WEB'],
   STORE_INVITATION_RECEIVED: ['DRIVER_WEB'],
@@ -76,7 +78,7 @@ describe('push event catalog', () => {
     for (const kind of PUSH_EVENT_KINDS) {
       for (const policy of Object.values(PUSH_EVENT_CATALOG[kind].policies)) {
         if (!policy) continue
-        expect(policy.path).toMatch(/^(CUSTOMER_ORDER|\/pedidos|\/loja\/pedidos|\/loja\/entregadores|\/|\/entregas|\/lojas)$/)
+        expect(policy.path).toMatch(/^(CUSTOMER_ORDER|\/pedidos|\/loja\/pedidos|\/loja\/entregadores|\/|\/entregas|\/lojas|\/vagas)$/)
         if (policy.mode === 'VISIBLE') {
           expect(policy.title.trim().length).toBeGreaterThan(0)
           expect(policy.title.length).toBeLessThanOrEqual(80)
@@ -92,6 +94,7 @@ describe('push event catalog', () => {
     expect(invalidations.sort()).toEqual([
       'ACTIVE_SHIFT_TERMS_INVALIDATED',
       'DRIVER_OFFER_INVALIDATED',
+      'DRIVER_SLOT_OFFER_INVALIDATED',
       'SHIFT_START_AUTH_INVALIDATED',
     ])
   })

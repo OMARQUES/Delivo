@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { operationalPollingEnabled } from '@delivery/shared'
+import { installFocusRevalidation, operationalPollingEnabled } from '@delivery/shared'
 import { formatBRL, parseBRLToCents } from '@delivery/shared/constants'
 import { api } from '../../lib/api'
 
@@ -27,6 +27,7 @@ const saving = ref(false)
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
+let disposeFocusRevalidation: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 
 // convite (novo entregador) — agenda multi-dia: dias marcados usam o mesmo horário
@@ -180,11 +181,13 @@ async function allowReactivation(id: string) {
 }
 onMounted(() => {
   void load()
+  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
   window.addEventListener('delivery:push', onStorePush)
   if (pollingEnabled) refreshTimer = setInterval(() => { void load() }, 15_000)
 })
 onBeforeUnmount(() => {
   if (refreshTimer) clearInterval(refreshTimer)
+  disposeFocusRevalidation?.()
   window.removeEventListener('delivery:push', onStorePush)
 })
 </script>

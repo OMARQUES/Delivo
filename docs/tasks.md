@@ -5,7 +5,7 @@
 > recorded here. See `AGENTS.md` for the mandatory update protocol.
 
 **Last reviewed:** 2026-07-18
-**Current branch at review:** `main`
+**Current branch at review:** `feat/push-convergence-vacancies`
 **Production status:** blocked; private staging and Mercado Pago sandbox are not
 production authorization.
 
@@ -628,6 +628,56 @@ required for disposable test databases.
 smoke. The amendment expiry producer and configurable TTL are now implemented;
 automated completion does not authorize provider mutation, deployment, database
 reset, or native application work.
+
+### NOT-PUSH-COR-03 — Push convergence, Customer polling switch, and Driver vacancy offers
+
+**Status:** `PARTIAL`
+**Implementation branch:** `feat/push-convergence-vacancies`
+**Implementation worktree:** `.worktrees/push-convergence-vacancies`
+**Priority:** P1; required to complete local Push-isolation smoke for current web flows
+**Governing task:** `NOT-PUSH-MATRIX-03`
+
+**Objective:** make foreground/background Push converge UI on focus recovery, honor
+the local Customer polling switch, and notify eligible Drivers when a Store publishes
+an open staffing vacancy.
+
+**Scope:**
+
+- Add shared focus/visibility revalidation for Customer, Store, and Driver views;
+  preserve route-specific Push refresh and production-default polling.
+- Make Customer order tracking honor `VITE_DISABLE_POLLING` exactly as Store/Driver
+  views do; no hidden one-second timer while Push-isolation mode is enabled.
+- Add typed visible/invalidation Push events for Driver vacancy offers, with safe
+  recipient selection, transactional enqueue, deduplication, relevance checks, and
+  late-accept conflict behavior.
+- Add focused tests and update the canonical event matrix/evidence. Do not add
+  overlays, native Capacitor Push, provider changes, or remove production polling.
+
+**Acceptance criteria:**
+
+- [ ] Customer order tracking starts polling only when `VITE_DISABLE_POLLING` is not
+      explicitly `true`; focus/visibility recovery always performs one bounded load.
+- [ ] Store and Driver reload authoritative data on `focus` and
+      `visibilitychange` after background Push, including route changes and offer
+      invalidation; no duplicate listeners or overlapping unbounded loads.
+- [ ] A Store-created open vacancy enqueues one visible Push per eligible active
+      Driver `DRIVER_WEB` device; no Store, Customer, inactive, already-answered, or
+      ineligible Driver receives it.
+- [ ] Vacancy close/expiry/full allocation invalidates queued/current vacancy Push;
+      late acceptance remains atomically rejected and cannot create a second link.
+- [ ] Vacancy payloads contain only catalogued safe copy, typed reference/path/tag,
+      and no address, phone, email, token, or private compensation data.
+- [ ] Focused frontend/API/shared tests, full typecheck/lint/test/build, migration
+      checks if needed, and `git diff --check` pass.
+- [ ] Manual clean-profile Push smoke records Customer/Store/Driver convergence and
+      vacancy notification PASS/FAIL without secrets or PII.
+
+**Verification evidence (2026-07-18):** shared Push catalog/focus tests passed
+(24 files/165 tests); API vacancy suite passed (8 tests); web OrderTracking
+polling test passed (5 tests); Driver focus/delivery suites passed (2 tests);
+workspace typecheck, lint, production build, and `git diff --check` passed.
+Manual clean-profile Push convergence and vacancy smoke remain required before
+`DONE`; no provider mutation or deployment was performed.
 
 ### CAN-PUSH-COR-01 — Cancellation/push production hardening
 

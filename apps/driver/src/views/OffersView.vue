@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { inject, onMounted, ref } from 'vue'
+import { inject, onMounted, onUnmounted, ref } from 'vue'
 import { formatBRL } from '@delivery/shared/constants'
-import type { OfferRecurrence } from '@delivery/shared'
+import { installFocusRevalidation, type OfferRecurrence } from '@delivery/shared'
 import { api } from '../lib/api'
 
 type Offer = { id: string; storeName: string; storeAddressText: string; dailyRateCents: number; perDeliveryCents: number
@@ -31,7 +31,20 @@ async function dismiss(offer: Offer) {
   catch (e) { error.value = e instanceof Error ? e.message : 'Não foi possível dispensar' }
   finally { busy.value = null }
 }
-onMounted(load)
+let disposeFocusRevalidation: (() => void) | null = null
+function onPush(event: Event) {
+  const detail = (event as CustomEvent<{ topic?: string }>).detail
+  if (detail?.topic === 'driver-vacancies') void load()
+}
+onMounted(() => {
+  void load()
+  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
+  window.addEventListener('delivery:push', onPush)
+})
+onUnmounted(() => {
+  disposeFocusRevalidation?.()
+  window.removeEventListener('delivery:push', onPush)
+})
 </script>
 
 <template>

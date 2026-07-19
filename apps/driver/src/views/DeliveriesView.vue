@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { operationalPollingEnabled } from '@delivery/shared'
+import { installFocusRevalidation, operationalPollingEnabled } from '@delivery/shared'
 import {
   DELIVERY_FAIL_REASONS,
   DELIVERY_FAIL_REASON_LABELS,
@@ -53,6 +53,7 @@ const uploadingReturnFor = ref<string | null>(null)
 let timer: ReturnType<typeof setInterval> | undefined
 let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
+let disposeFocusRevalidation: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 
 function load(): Promise<void> {
@@ -84,11 +85,13 @@ function onPush(event: Event) {
 
 onMounted(() => {
   void load()
+  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
   window.addEventListener('delivery:push', onPush)
   if (pollingEnabled) timer = setInterval(load, 1_000)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
+  disposeFocusRevalidation?.()
   window.removeEventListener('delivery:push', onPush)
 })
 

@@ -1,5 +1,5 @@
 /* global importScripts, firebase, self, URLSearchParams, URL */
-const PATHS = new Set(['/', '/entregas', '/lojas'])
+const PATHS = new Set(['/', '/entregas', '/lojas', '/vagas'])
 const TAG = /^[A-Za-z0-9:_-]{1,180}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const DATA_KEYS = ['version', 'kind', 'mode', 'urgency', 'topic', 'referenceKind', 'referenceId', 'orderId', 'reasonCode', 'requiresReturn', 'path', 'tag']
@@ -8,6 +8,8 @@ const invalid = (path, tagPrefix) => ({ mode: 'INVALIDATE', path, tagPrefix, tit
 const EVENTS = {
   DRIVER_OFFER: visible('/', 'driver-offer', 'Nova entrega', 'Há uma nova oferta de entrega.'),
   DRIVER_OFFER_INVALIDATED: invalid('/', 'driver-offer'),
+  DRIVER_SLOT_OFFER: visible('/vagas', 'driver-vacancy', 'Nova vaga', 'Há uma nova vaga de entregador.'),
+  DRIVER_SLOT_OFFER_INVALIDATED: invalid('/vagas', 'driver-vacancy'),
   ASSIGNMENT_RELEASED: visible('/entregas', 'driver-delivery', 'Entrega removida', 'Você foi removido de uma entrega ativa.'),
   ORDER_READY_FOR_PICKUP: visible('/entregas', 'driver-delivery', 'Pedido pronto', 'O pedido está pronto para coleta.'),
   ORDER_CANCELLED: visible('/entregas', 'driver-delivery', 'Pedido cancelado', 'O pedido foi cancelado.'),

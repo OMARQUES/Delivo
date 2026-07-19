@@ -14,6 +14,7 @@ import {
   pushOutbox,
   storeDrivers,
   stores,
+  users,
 } from '../db/schema'
 
 export type PushRecipient = { userId: string; client: PushClient }
@@ -45,6 +46,11 @@ export type DriverOfferPushInput = {
   driverUserId?: string
   orderId?: string
   batchId?: string
+  occurrenceId?: string
+}
+
+export type DriverVacancyPushInput = {
+  offerId: string
   occurrenceId?: string
 }
 
@@ -202,6 +208,70 @@ export async function enqueueDriverOfferInvalidation(
     orderId: input.orderId ?? null,
     reasonCode: input.reasonCode ?? 'DRIVER_OFFER_INVALIDATED',
     requiresReturn: input.requiresReturn ?? false,
+    nextAttemptAt: input.nextAttemptAt,
+  }))).onConflictDoNothing({ target: [pushOutbox.eventKey, pushOutbox.deviceId] }).returning({ id: pushOutbox.id })
+  return inserted.map((row) => row.id)
+}
+
+export async function enqueueDriverVacancyPush(
+  tx: Db | DbTransaction,
+  input: DriverVacancyPushInput,
+): Promise<string[]> {
+  const recipients = await tx.select({ userId: users.id }).from(users)
+    .where(and(eq(users.role, 'DRIVER'), eq(users.status, 'ACTIVE')))
+  return enqueuePushEvent(tx, {
+    kind: 'DRIVER_SLOT_OFFER',
+    occurrenceId: input.occurrenceId ?? `${input.offerId}:published`,
+    recipients: recipients.map((row) => ({ userId: row.userId, client: 'DRIVER_WEB' as const })),
+    referenceKind: 'OFFER',
+    referenceId: input.offerId,
+    reasonCode: 'VACANCY_PUBLISHED',
+  })
+}
+
+export async function enqueueDriverVacancyInvalidation(
+  tx: Db | DbTransaction,
+  input: Omit<EnqueuePushEventInput, 'kind' | 'recipients' | 'referenceKind'> & {
+    recipientUserId?: string
+  },
+): Promise<string[]> {
+  const conditions = [
+    eq(pushOutbox.kind, 'DRIVER_SLOT_OFFER'),
+    eq(pushOutbox.referenceKind, 'OFFER'),
+    eq(pushOutbox.referenceId, input.referenceId),
+    eq(pushDevices.enabled, true),
+    eq(pushDevices.client, 'DRIVER_WEB'),
+  ]
+  if (input.recipientUserId) conditions.push(eq(pushOutbox.recipientUserId, input.recipientUserId))
+  const prior = await tx.select({
+    deviceId: pushOutbox.deviceId,
+    userId: pushOutbox.recipientUserId,
+    client: pushDevices.client,
+  }).from(pushOutbox).innerJoin(pushDevices, eq(pushDevices.id, pushOutbox.deviceId)).where(and(...conditions))
+  const devices = new Map(prior.map((row) => [row.deviceId, row]))
+  const recipients = [...devices.values()].map((row) => ({ userId: row.userId, client: row.client }))
+  validateInput({ ...input, kind: 'DRIVER_SLOT_OFFER_INVALIDATED', referenceKind: 'OFFER', recipients }, recipients)
+  if (devices.size === 0) return []
+  await tx.update(pushOutbox).set({
+    status: 'DISABLED', leasedUntil: null,
+    failureClass: 'SUPERSEDED_BY_DRIVER_SLOT_OFFER_INVALIDATED', updatedAt: new Date(),
+  }).where(and(
+    eq(pushOutbox.kind, 'DRIVER_SLOT_OFFER'),
+    eq(pushOutbox.referenceKind, 'OFFER'),
+    eq(pushOutbox.referenceId, input.referenceId),
+    ...(input.recipientUserId ? [eq(pushOutbox.recipientUserId, input.recipientUserId)] : []),
+    inArray(pushOutbox.status, [...NON_TERMINAL]),
+  ))
+  const inserted = await tx.insert(pushOutbox).values([...devices.values()].map((device) => ({
+    eventKey: `DRIVER_SLOT_OFFER_INVALIDATED:${input.occurrenceId}:DRIVER_WEB:${device.userId}`,
+    recipientUserId: device.userId,
+    deviceId: device.deviceId,
+    kind: 'DRIVER_SLOT_OFFER_INVALIDATED' as const,
+    referenceId: input.referenceId,
+    referenceKind: 'OFFER' as const,
+    orderId: null,
+    reasonCode: input.reasonCode ?? 'DRIVER_SLOT_OFFER_INVALIDATED',
+    requiresReturn: false,
     nextAttemptAt: input.nextAttemptAt,
   }))).onConflictDoNothing({ target: [pushOutbox.eventKey, pushOutbox.deviceId] }).returning({ id: pushOutbox.id })
   return inserted.map((row) => row.id)

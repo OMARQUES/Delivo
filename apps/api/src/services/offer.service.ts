@@ -3,7 +3,11 @@ import { datedScheduleExpiry, offerScheduleItems, saoPauloDate, type OfferCreate
 import type { Db } from '../db/client'
 import { driverOffers, offerAcceptances, storeDrivers, stores, users } from '../db/schema'
 import { assertNoScheduleConflict, StoreDriverError } from './store-driver.service'
-import { enqueueStorePushEvent } from '../push/enqueue.service'
+import {
+  enqueueDriverVacancyInvalidation,
+  enqueueDriverVacancyPush,
+  enqueueStorePushEvent,
+} from '../push/enqueue.service'
 
 export class OfferError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 400) { super(message) }
@@ -17,16 +21,45 @@ function uniqueViolation(error: unknown) {
   return false
 }
 export function createOffer(db: Db, storeId: string, input: OfferCreateInput) {
-  return db.insert(driverOffers).values({ storeId, dailyRateCents: input.dailyRateCents, perDeliveryCents: input.perDeliveryCents,
-    slots: input.slots, recurrence: input.recurrence, startTime: input.start, endTime: input.end, note: input.note || null,
-  }).returning().then((rows) => rows[0]!)
+  return db.transaction(async (tx) => {
+    const [offer] = await tx.insert(driverOffers).values({ storeId, dailyRateCents: input.dailyRateCents, perDeliveryCents: input.perDeliveryCents,
+      slots: input.slots, recurrence: input.recurrence, startTime: input.start, endTime: input.end, note: input.note || null,
+    }).returning()
+    await enqueueDriverVacancyPush(tx, { offerId: offer!.id })
+    return offer!
+  })
 }
 export async function closeOffer(db: Db, storeId: string, offerId: string) {
-  const [offer] = await db.update(driverOffers).set({ status: 'CLOSED', updatedAt: new Date() }).where(and(
-    eq(driverOffers.id, offerId), eq(driverOffers.storeId, storeId), eq(driverOffers.status, 'OPEN'),
-  )).returning()
-  if (!offer) throw new OfferError('Oferta aberta não encontrada', 404)
-  return offer
+  return db.transaction(async (tx) => {
+    const [offer] = await tx.update(driverOffers).set({ status: 'CLOSED', updatedAt: new Date() }).where(and(
+      eq(driverOffers.id, offerId), eq(driverOffers.storeId, storeId), eq(driverOffers.status, 'OPEN'),
+    )).returning()
+    if (!offer) throw new OfferError('Oferta aberta não encontrada', 404)
+    await enqueueDriverVacancyInvalidation(tx, {
+      occurrenceId: `${offer.id}:closed`, referenceId: offer.id, reasonCode: 'VACANCY_CLOSED',
+    })
+    return offer
+  })
+}
+
+export async function closeExpiredOffers(db: Db): Promise<number> {
+  const today = saoPauloDate()
+  const open = await db.select().from(driverOffers).where(eq(driverOffers.status, 'OPEN'))
+  let closed = 0
+  for (const offer of open) {
+    if (offer.recurrence.kind !== 'DATES' || offer.recurrence.dates.some((date) => date >= today)) continue
+    await db.transaction(async (tx) => {
+      const [updated] = await tx.update(driverOffers).set({ status: 'CLOSED', updatedAt: new Date() }).where(and(
+        eq(driverOffers.id, offer.id), eq(driverOffers.status, 'OPEN'),
+      )).returning({ id: driverOffers.id })
+      if (!updated) return
+      await enqueueDriverVacancyInvalidation(tx, {
+        occurrenceId: `${offer.id}:expired`, referenceId: offer.id, reasonCode: 'VACANCY_EXPIRED',
+      })
+      closed += 1
+    })
+  }
+  return closed
 }
 export async function listStoreOffers(db: Db, storeId: string) {
   const offers = await db.select().from(driverOffers).where(eq(driverOffers.storeId, storeId)).orderBy(desc(driverOffers.createdAt))
@@ -90,6 +123,18 @@ export async function acceptOffer(db: Db, driverUserId: string, offerId: string)
         kind: 'DRIVER_LINK_CONFIRMED', occurrenceId: `${link!.id}:confirmed`, storeId: offer.storeId,
         referenceKind: 'LINK', referenceId: link!.id,
       })
+      if (claimed!.status === 'CLOSED') {
+        await enqueueDriverVacancyInvalidation(tx, {
+          occurrenceId: `${claimed!.id}:filled`, referenceId: claimed!.id, reasonCode: 'VACANCY_FILLED',
+        })
+      } else {
+        await enqueueDriverVacancyInvalidation(tx, {
+          occurrenceId: `${claimed!.id}:accepted:${driverUserId}`,
+          referenceId: claimed!.id,
+          recipientUserId: driverUserId,
+          reasonCode: 'VACANCY_ACCEPTED',
+        })
+      }
       return { offer: claimed, link: link! }
     })
   } catch (error) {

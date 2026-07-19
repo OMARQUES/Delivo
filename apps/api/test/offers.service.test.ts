@@ -2,8 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createActiveStoreTestFixture, closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
 import { createVerifiedTestAccount } from './helpers/test-db'
-import { acceptOffer, createOffer, dismissOffer, listOpenOffers, listStoreOffers } from '../src/services/offer.service'
-import { driverOffers, offerAcceptances, storeDrivers, users } from '../src/db/schema'
+import { acceptOffer, closeExpiredOffers, closeOffer, createOffer, dismissOffer, listOpenOffers, listStoreOffers } from '../src/services/offer.service'
+import { driverOffers, offerAcceptances, pushDevices, pushOutbox, storeDrivers, users } from '../src/db/schema'
 import { listDriverLinks, listStoreDrivers } from '../src/services/store-driver.service'
 import { startShift } from '../src/services/shift.service'
 
@@ -39,6 +39,36 @@ describe('serviço de ofertas', () => {
     expect(accepted.link).toMatchObject({ status: 'CONFIRMED', dailyRateCents: 8_000, schedule: [{ dow: 1, start: '11:00', end: '15:00' }] })
     expect(await listOpenOffers(testDb, drivers[0]!)).toHaveLength(0)
     expect(await listStoreOffers(testDb, storeA)).toMatchObject([{ id: offer.id, acceptedCount: 1, acceptances: [{ driverName: 'Driver 0' }] }])
+  })
+
+  it('enqueues vacancy Push for active eligible Drivers', async () => {
+    for (const [index, userId] of drivers.entries()) {
+      await testDb.insert(pushDevices).values({
+        userId, client: 'DRIVER_WEB', installationId: `vacancy-install-${index}`,
+        targetId: `vacancy-fid-${index}`,
+      })
+    }
+    const offer = await weekly(storeA)
+    const outbox = await testDb.select().from(pushOutbox)
+      .where(eq(pushOutbox.referenceId, offer.id))
+    expect(outbox).toHaveLength(3)
+    expect(outbox.every((row) => row.kind === 'DRIVER_SLOT_OFFER')).toBe(true)
+  })
+
+  it('invalidates vacancy Push when closed or when dated recurrence expires', async () => {
+    for (const [index, userId] of drivers.entries()) {
+      await testDb.insert(pushDevices).values({ userId, client: 'DRIVER_WEB', installationId: `close-install-${index}`, targetId: `close-fid-${index}` })
+    }
+    const open = await weekly(storeA)
+    await closeOffer(testDb, storeA, open.id)
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.referenceId, open.id))).map((row) => row.kind)).toContain('DRIVER_SLOT_OFFER_INVALIDATED')
+
+    const expired = await createOffer(testDb, storeA, { dailyRateCents: 8_000, perDeliveryCents: 700, slots: 1,
+      start: '11:00', end: '15:00', recurrence: { kind: 'DATES', dates: ['2020-01-01'] },
+    })
+    await closeExpiredOffers(testDb)
+    expect((await testDb.select().from(driverOffers).where(eq(driverOffers.id, expired.id)))[0]!.status).toBe('CLOSED')
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.referenceId, expired.id))).map((row) => row.kind)).toContain('DRIVER_SLOT_OFFER_INVALIDATED')
   })
 
   it('bloqueia conflito antes de gastar vaga', async () => {

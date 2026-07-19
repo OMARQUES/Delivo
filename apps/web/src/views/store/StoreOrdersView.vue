@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { operationalPollingEnabled } from '@delivery/shared'
+import { installFocusRevalidation, operationalPollingEnabled } from '@delivery/shared'
 import {
   BATCH_STATUS_LABELS,
   formatBRL,
@@ -81,6 +81,7 @@ let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
 let knownPending = new Set<string>()
 let firstLoad = true
+let disposeFocusRevalidation: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
 
@@ -152,11 +153,13 @@ function onStorePush(event: Event) {
 
 onMounted(() => {
   void load()
+  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
   window.addEventListener('delivery:push', onStorePush)
   if (pollingEnabled) timer = setInterval(load, 1_000)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
+  disposeFocusRevalidation?.()
   window.removeEventListener('delivery:push', onStorePush)
 })
 

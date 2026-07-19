@@ -18,11 +18,22 @@ const baseOrder = {
 
 beforeEach(() => {
   mocks.api.mockReset()
+  vi.stubEnv('VITE_DISABLE_POLLING', 'true')
   vi.stubGlobal('confirm', vi.fn(() => true))
 })
 afterEach(() => vi.unstubAllGlobals())
 
 describe('OrderTrackingView online cancellation', () => {
+  it('does not poll while local polling isolation is enabled', async () => {
+    vi.useFakeTimers()
+    mocks.api.mockResolvedValue(baseOrder)
+    const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: true, CustomerPushControl: true } } })
+    await vi.runOnlyPendingTimersAsync()
+    expect(mocks.api).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
   it('reloads only matching customer push events and coalesces concurrent refreshes', async () => {
     let release!: (value: typeof baseOrder) => void
     mocks.api

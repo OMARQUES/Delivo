@@ -42,6 +42,8 @@ export const PUSH_EVENT_KINDS = [
   'SHIFT_REACTIVATED',
   'DRIVER_OFFER',
   'DRIVER_OFFER_INVALIDATED',
+  'DRIVER_SLOT_OFFER',
+  'DRIVER_SLOT_OFFER_INVALIDATED',
   'ASSIGNMENT_RELEASED',
   'RETURN_CONFIRMED',
   'STORE_INVITATION_RECEIVED',
@@ -59,12 +61,12 @@ export const PUSH_EVENT_KINDS = [
 export type PushEventKind = typeof PUSH_EVENT_KINDS[number]
 
 export const PUSH_REFERENCE_KINDS = [
-  'ORDER', 'BATCH', 'AMENDMENT', 'PAYMENT_OPERATION', 'LINK', 'SHIFT', 'SHIFT_AUTH', 'SHIFT_TERMS',
+  'ORDER', 'BATCH', 'AMENDMENT', 'PAYMENT_OPERATION', 'LINK', 'SHIFT', 'SHIFT_AUTH', 'SHIFT_TERMS', 'OFFER',
 ] as const
 export type PushReferenceKind = typeof PUSH_REFERENCE_KINDS[number]
 
 export const PUSH_REFRESH_TOPICS = [
-  'customer-orders', 'store-orders', 'store-drivers', 'driver-offers', 'driver-deliveries', 'driver-links',
+  'customer-orders', 'store-orders', 'store-drivers', 'driver-offers', 'driver-deliveries', 'driver-links', 'driver-vacancies',
 ] as const
 export type PushRefreshTopic = typeof PUSH_REFRESH_TOPICS[number]
 
@@ -72,10 +74,10 @@ export type PushClientPolicy = {
   mode: PushPresentationMode
   urgency: PushUrgency
   topic: PushRefreshTopic
-  path: '/pedidos' | '/loja/pedidos' | '/loja/entregadores' | '/' | '/entregas' | '/lojas' | 'CUSTOMER_ORDER'
+  path: '/pedidos' | '/loja/pedidos' | '/loja/entregadores' | '/' | '/entregas' | '/lojas' | '/vagas' | 'CUSTOMER_ORDER'
   title: string
   body: string
-  tagGroup: 'CUSTOMER_ORDER' | 'STORE_ORDER' | 'DRIVER_OFFER' | 'DRIVER_DELIVERY' | 'STORE_DRIVER' | 'DRIVER_LINK'
+  tagGroup: 'CUSTOMER_ORDER' | 'STORE_ORDER' | 'DRIVER_OFFER' | 'DRIVER_DELIVERY' | 'STORE_DRIVER' | 'DRIVER_LINK' | 'DRIVER_VACANCY'
 }
 
 export type PushEventDefinition = {
@@ -139,6 +141,13 @@ const driverLink = (
   body: string,
   urgency: PushUrgency = 'normal',
 ) => policy({ mode, urgency, topic: 'driver-links', path: '/lojas', tagGroup: 'DRIVER_LINK', title, body })
+
+const driverVacancy = (
+  mode: PushPresentationMode,
+  title: string,
+  body: string,
+  urgency: PushUrgency = 'high',
+) => policy({ mode, urgency, topic: 'driver-vacancies', path: '/vagas', tagGroup: 'DRIVER_VACANCY', title, body })
 
 function definition(
   referenceKind: PushReferenceKind,
@@ -208,6 +217,8 @@ export const PUSH_EVENT_CATALOG = {
   SHIFT_REACTIVATED: definition('SHIFT', { STORE_WEB: storeDriver('Turno reativado', 'O entregador reativou o turno.') }),
   DRIVER_OFFER: definition('ORDER', { DRIVER_WEB: policy({ mode: 'VISIBLE', urgency: 'high', topic: 'driver-offers', path: '/', tagGroup: 'DRIVER_OFFER', title: 'Nova entrega', body: 'Há uma nova oferta de entrega.' }) }, 'CURRENT'),
   DRIVER_OFFER_INVALIDATED: definition('ORDER', { DRIVER_WEB: policy({ mode: 'INVALIDATE', urgency: 'normal', topic: 'driver-offers', path: '/', tagGroup: 'DRIVER_OFFER' }) }, 'OCCURRED', ['DRIVER_OFFER']),
+  DRIVER_SLOT_OFFER: definition('OFFER', { DRIVER_WEB: driverVacancy('VISIBLE', 'Nova vaga', 'Há uma nova vaga de entregador.') }, 'CURRENT'),
+  DRIVER_SLOT_OFFER_INVALIDATED: definition('OFFER', { DRIVER_WEB: driverVacancy('INVALIDATE', '', '', 'normal') }, 'OCCURRED', ['DRIVER_SLOT_OFFER']),
   ASSIGNMENT_RELEASED: definition('ORDER', { DRIVER_WEB: driverDelivery('Entrega removida', 'Você foi removido de uma entrega ativa.') }),
   RETURN_CONFIRMED: definition('ORDER', { DRIVER_WEB: driverDelivery('Devolução confirmada', 'A loja confirmou a devolução e a compensação.', 'normal') }),
   STORE_INVITATION_RECEIVED: definition('LINK', { DRIVER_WEB: driverLink('VISIBLE', 'Convite de loja', 'Uma loja convidou você para um vínculo.') }, 'CURRENT'),
@@ -227,7 +238,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const REASON = /^[A-Z][A-Z0-9_]{0,63}$/
 const TAG = /^[A-Za-z0-9:_-]{1,180}$/
 const ORDER_PATH = /^\/pedido\/[0-9a-f-]{36}$/i
-const STATIC_PATHS = new Set(['/pedidos', '/loja/pedidos', '/loja/entregadores', '/', '/entregas', '/lojas'])
+const STATIC_PATHS = new Set(['/pedidos', '/loja/pedidos', '/loja/entregadores', '/', '/entregas', '/lojas', '/vagas'])
 const KEYS: readonly (keyof PushEventData)[] = [
   'version', 'kind', 'mode', 'urgency', 'topic', 'referenceKind', 'referenceId',
   'orderId', 'reasonCode', 'requiresReturn', 'path', 'tag',

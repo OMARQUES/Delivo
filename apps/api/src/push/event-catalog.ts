@@ -23,6 +23,7 @@ const TAG_PREFIX = {
   DRIVER_DELIVERY: 'driver-delivery',
   STORE_DRIVER: 'store-driver',
   DRIVER_LINK: 'driver-link',
+  DRIVER_VACANCY: 'driver-vacancy',
 } as const
 
 export function buildPushPayload(input: PushRenderInput): PushPayload {

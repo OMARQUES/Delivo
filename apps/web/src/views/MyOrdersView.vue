@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { installFocusRevalidation } from '@delivery/shared'
 import { formatBRL, ORDER_STATUS_LABELS, type OrderStatus } from '@delivery/shared/constants'
 import { api } from '../lib/api'
 import CustomerPushControl from '../components/CustomerPushControl.vue'
@@ -8,6 +9,7 @@ type Order = { id: string; status: OrderStatus; totalCents: number; createdAt: s
 const orders = ref<Order[]>([])
 const loading = ref(true)
 let loadInFlight: Promise<void> | null = null
+let disposeFocusRevalidation: (() => void) | undefined
 
 function load(): Promise<void> {
   if (loadInFlight) return loadInFlight
@@ -29,9 +31,13 @@ function onPush(event: Event) {
 
 onMounted(() => {
   void load()
+  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
   window.addEventListener('delivery:push', onPush)
 })
-onBeforeUnmount(() => window.removeEventListener('delivery:push', onPush))
+onBeforeUnmount(() => {
+  disposeFocusRevalidation?.()
+  window.removeEventListener('delivery:push', onPush)
+})
 
 const dt = (iso: string) =>
   new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { installFocusRevalidation } from '@delivery/shared'
 import { formatBRL } from '@delivery/shared/constants'
 import { api } from '../lib/api'
 
@@ -29,6 +30,7 @@ const links = ref<Link[]>([])
 const error = ref('')
 let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
+let disposeFocusRevalidation: (() => void) | undefined
 function load(): Promise<void> {
   if (loadInFlight) { trailingLoad = true; return loadInFlight }
   loadInFlight = (async () => {
@@ -57,8 +59,15 @@ async function decideTerms(id: string, decision: 'confirm' | 'reject') {
     await reloadDriverBar()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
-onMounted(() => { void load(); window.addEventListener('delivery:push', onPush) })
-onBeforeUnmount(() => window.removeEventListener('delivery:push', onPush))
+onMounted(() => {
+  void load()
+  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
+  window.addEventListener('delivery:push', onPush)
+})
+onBeforeUnmount(() => {
+  disposeFocusRevalidation?.()
+  window.removeEventListener('delivery:push', onPush)
+})
 </script>
 
 <template>

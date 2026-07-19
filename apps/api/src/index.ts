@@ -15,6 +15,7 @@ import { deleteExpiredRateLimitBuckets } from './security/rate-limit-cleanup'
 import { resolvePayerEmail } from './lib/payer-email'
 import { dispatchDuePushOutbox } from './push/outbox.service'
 import { expireDueAmendments } from './services/amendment.service'
+import { closeExpiredOffers } from './services/offer.service'
 
 function emailFailureClass(error: unknown): string {
   if (error instanceof EmailDeliveryError) return error.failureClass
@@ -66,6 +67,8 @@ export default {
       if (acceptance.cancelled > 0 || acceptance.failed > 0) console.log('cron: aceite de pedidos processado', acceptance)
       const amendments = await expireDueAmendments(db, scheduledNow)
       if (amendments.expired > 0 || amendments.failed > 0) console.log('cron: alterações expiradas', amendments)
+      const offers = await closeExpiredOffers(db)
+      if (offers > 0) console.log(`cron: vagas expiradas encerradas: ${offers}`)
       const push = await dispatchDuePushOutbox(db, env, {
         limit: 10,
         externalRequestBudget: 11,
