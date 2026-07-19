@@ -76,6 +76,8 @@ export const paymentWebhookInbox = pgTable('payment_webhook_inbox', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 }, (t) => [
   uniqueIndex('payment_webhook_inbox_dedupe_unique').on(t.provider, t.topic, t.resourceId, t.requestId),
+  // Serializes active provider work: at most one PROCESSING row per resource.
+  uniqueIndex('payment_webhook_inbox_active_resource_unique').on(t.provider, t.topic, t.resourceId).where(sql`${t.status} = 'PROCESSING'`),
   index('payment_webhook_inbox_status_next_attempt_idx').on(t.status, t.nextAttemptAt),
   check('payment_webhook_inbox_attempt_count_valid', sql`${t.attemptCount} >= 0`),
 ])

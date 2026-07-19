@@ -854,9 +854,20 @@ constant-time HMAC verification; deduplicate request/resource IDs durably; rate
 limit valid and invalid traffic without dropping legitimate retries; continue
 authoritative provider GET before financial transitions.
 
+**Implementation progress:**
+
+- Task 1 done (`5f06454`): fixed 30-minute age / 5-minute future skew window on the
+  signed timestamp; seconds and milliseconds supported; stale/future follow the
+  generic invalid path with no inbox or background work.
+- Task 2 done: partial unique index `payment_webhook_inbox_active_resource_unique`
+  serializes one active `PROCESSING` row per `(provider, topic, resource_id)`; the
+  claimant captures the pending cohort and shared max-attempt so one provider GET
+  reconciles all duplicate request IDs; migration `0036_tan_echo` includes a narrow
+  legacy-`PROCESSING` normalization ahead of the index.
+
 **Acceptance criteria:**
 
-- [ ] Correct current signatures pass; stale/future timestamps outside tolerance
+- [x] Correct current signatures pass; stale/future timestamps outside tolerance
       fail with stable response and no provider call.
 - [ ] Identical notification retry is idempotent.
 - [ ] A new request ID cannot create duplicate financial effects.

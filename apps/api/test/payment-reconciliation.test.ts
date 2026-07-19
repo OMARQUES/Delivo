@@ -5,7 +5,7 @@ import { createCategory, createProduct } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
 import { updateStore } from '../src/services/store.service'
 import { orderEvents, orders, paymentOperations, paymentWebhookInbox, payments, pushOutbox } from '../src/db/schema'
-import { enqueueWebhook } from '../src/payments/webhook-inbox.service'
+import { enqueueWebhook, processWebhookInboxItem } from '../src/payments/webhook-inbox.service'
 import { runPaymentReconciliation, type ReconciliationOptions, type ReconciliationStage } from '../src/payments/reconciliation.service'
 import { PaymentProviderError, type PaymentProvider, type ProviderOrderSnapshot } from '../src/payments/provider'
 import { enqueuePaymentOperation } from '../src/payments/operation-queue.service'
@@ -728,5 +728,135 @@ describe('payment reconciliation', () => {
     const summary = await runPaymentReconciliation(testDb, broken, new Date(), context, only('snapshots', 'expirations'))
     expect(summary.stageFailures).toBe(1)
     expect(summary.operationsProcessed).toBe(0)
+  })
+})
+
+describe('webhook resource serialization and coalescing', () => {
+  const approvedPatch = { orderStatus: 'processed', orderStatusDetail: 'accredited', transactionStatus: 'processed' } as const
+
+  async function enqueueFor(resourceId: string, requestId: string, now: Date) {
+    return enqueueWebhook(testDb, { topic: 'order', resourceId, requestId, signatureTimestamp: '1' }, now)
+  }
+
+  async function inboxByResource(resourceId: string) {
+    return testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.resourceId, resourceId))
+  }
+
+  it('coalesces two receipts for one resource into a single provider lookup', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const r1 = await enqueueFor(resourceId, 'coalesce-1', now)
+    const r2 = await enqueueFor(resourceId, 'coalesce-2', now)
+    const getOrder = vi.fn(async () => snapshot(payment, approvedPatch))
+    const fake = provider({ getOrder }, payment)
+
+    expect(await processWebhookInboxItem(testDb, fake, r1.id, 'A', now)).toBe('CLAIMED')
+    expect(await processWebhookInboxItem(testDb, fake, r2.id, 'B', now)).toBe('NOT_CLAIMED')
+
+    expect(getOrder).toHaveBeenCalledTimes(1)
+    const rows = await inboxByResource(resourceId)
+    expect(rows.map((row) => row.status).sort()).toEqual(['PROCESSED', 'PROCESSED'])
+    expect(rows.every((row) => row.attemptCount === 1)).toBe(true)
+  })
+
+  it('lets only one processor own provider work for a shared resource', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const r1 = await enqueueFor(resourceId, 'race-1', now)
+    const r2 = await enqueueFor(resourceId, 'race-2', now)
+    const getOrder = vi.fn(async () => snapshot(payment, approvedPatch))
+    const fake = provider({ getOrder }, payment)
+
+    const results = await Promise.all([
+      processWebhookInboxItem(testDb, fake, r1.id, 'A', now),
+      processWebhookInboxItem(testDb, fake, r2.id, 'B', now),
+    ])
+
+    expect(results.filter((r) => r === 'CLAIMED')).toHaveLength(1)
+    expect(results.filter((r) => r === 'NOT_CLAIMED')).toHaveLength(1)
+    expect(getOrder).toHaveBeenCalledTimes(1)
+    const rows = await inboxByResource(resourceId)
+    expect(rows.every((row) => row.status === 'PROCESSED')).toBe(true)
+  })
+
+  it('completes only the captured cohort and leaves a late receipt for a later refresh', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const r1 = await enqueueFor(resourceId, 'late-1', now)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const getOrder = vi.fn(async () => { await gate; return snapshot(payment, approvedPatch) })
+    const fake = provider({ getOrder }, payment)
+
+    const inFlight = processWebhookInboxItem(testDb, fake, r1.id, 'A', now)
+    await vi.waitFor(() => expect(getOrder).toHaveBeenCalledTimes(1))
+    const r2 = await enqueueFor(resourceId, 'late-2', now)
+    release()
+    expect(await inFlight).toBe('CLAIMED')
+
+    const afterFirst = Object.fromEntries((await inboxByResource(resourceId)).map((row) => [row.requestId, row.status]))
+    expect(afterFirst['late-1']).toBe('PROCESSED')
+    expect(afterFirst['late-2']).toBe('PENDING')
+
+    expect(await processWebhookInboxItem(testDb, fake, r2.id, 'B', now)).toBe('CLAIMED')
+    expect(getOrder).toHaveBeenCalledTimes(2)
+  })
+
+  it('schedules the whole captured cohort together on a transient provider failure', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    await enqueueFor(resourceId, 'retry-1', now)
+    const r2 = await enqueueFor(resourceId, 'retry-2', now)
+    const getOrder = vi.fn(async () => { throw new PaymentProviderError('PROVIDER_UNAVAILABLE') })
+    const fake = provider({ getOrder }, payment)
+
+    await expect(processWebhookInboxItem(testDb, fake, r2.id, 'A', now)).rejects.toBeInstanceOf(PaymentProviderError)
+
+    expect(getOrder).toHaveBeenCalledTimes(1)
+    const rows = await inboxByResource(resourceId)
+    expect(rows.every((row) => row.status === 'PENDING' && row.attemptCount === 1 && row.leaseOwner === null && row.leasedUntil === null)).toBe(true)
+    expect(rows.every((row) => row.nextAttemptAt !== null && row.nextAttemptAt.getTime() > now.getTime())).toBe(true)
+  })
+
+  it('uses the max cohort attempt so a duplicate cannot reset retry exhaustion', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const r1 = await enqueueFor(resourceId, 'exhaust-1', now)
+    const r2 = await enqueueFor(resourceId, 'exhaust-2', now)
+    await testDb.update(paymentWebhookInbox).set({ attemptCount: 7 }).where(eq(paymentWebhookInbox.id, r1.id))
+    await testDb.update(paymentWebhookInbox).set({ attemptCount: 2 }).where(eq(paymentWebhookInbox.id, r2.id))
+    const getOrder = vi.fn(async () => { throw new PaymentProviderError('PROVIDER_UNAVAILABLE') })
+    const fake = provider({ getOrder }, payment)
+
+    // Claim via the lower-attempt duplicate; the cohort still exhausts at eight.
+    expect(await processWebhookInboxItem(testDb, fake, r2.id, 'B', now)).toBe('CLAIMED')
+    const rows = await inboxByResource(resourceId)
+    expect(rows.every((row) => row.status === 'REVIEW_REQUIRED' && row.attemptCount === 8 && row.failureClass === 'RETRY_EXHAUSTED')).toBe(true)
+  })
+
+  it('blocks a second claim until the active lease is recovered', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const active = await enqueueFor(resourceId, 'lease-active', now)
+    const waiting = await enqueueFor(resourceId, 'lease-waiting', now)
+    await testDb.update(paymentWebhookInbox).set({ status: 'PROCESSING', leaseOwner: 'holder', leasedUntil: new Date(now.getTime() + 5 * 60_000) }).where(eq(paymentWebhookInbox.id, active.id))
+    const getOrder = vi.fn(async () => snapshot(payment, approvedPatch))
+    const fake = provider({ getOrder }, payment)
+
+    expect(await processWebhookInboxItem(testDb, fake, waiting.id, 'B', now)).toBe('NOT_CLAIMED')
+    expect(getOrder).not.toHaveBeenCalled()
+
+    await testDb.update(paymentWebhookInbox).set({ leasedUntil: new Date(now.getTime() - 1) }).where(eq(paymentWebhookInbox.id, active.id))
+    await runPaymentReconciliation(testDb, provider({ getOrder }, payment), now, context, only('leases'))
+
+    expect(await processWebhookInboxItem(testDb, fake, waiting.id, 'B', now)).toBe('CLAIMED')
+    expect(getOrder).toHaveBeenCalledTimes(1)
+    expect((await inboxByResource(resourceId)).every((row) => row.status === 'PROCESSED')).toBe(true)
   })
 })
