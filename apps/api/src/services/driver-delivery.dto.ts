@@ -29,7 +29,9 @@ export function toActiveDriverDelivery(row: DriverDetailRow, items: { nameSnapsh
     returnPendingAt: order.returnPendingAt,
     returnedAt: order.returnedAt,
     driverReturnedAt: order.driverReturnedAt,
-    returnPhotoCount: order.returnPhotoKeys.length,
+    // SEC-MEDIA-01 Task 1 (transitório): return_photo_keys removido; Task 2
+    // projeta a contagem a partir de return_evidence.
+    returnPhotoCount: 0,
     storeName: row.storeName,
     storeAddressText: row.storeAddressText,
     storeLat: row.storeLat,
@@ -68,7 +70,8 @@ export function toDriverReturnDelivery(row: Pick<DriverDetailRow, 'order' | 'sto
     storeAddressText: row.storeAddressText,
     returnPendingAt: order.returnPendingAt,
     driverReturnedAt: order.driverReturnedAt,
-    returnPhotoCount: order.returnPhotoKeys.length,
+    // SEC-MEDIA-01 Task 1 (transitório): idem toActiveDriverDelivery.
+    returnPhotoCount: 0,
     totalPayCents: order.returnTotalPayCents ?? 0,
   }
 }

@@ -150,21 +150,19 @@ describe('rotas de devolução', () => {
     expect((await upload('image/webp')).status).toBe(400)
     expect(bucketPut).toHaveBeenCalledTimes(2)
 
-    const [saved] = await testDb.select().from(orders)
-    expect(saved!.returnPhotoKeys).toHaveLength(2)
-    expect(saved!.returnPhotoKeys.every((key) => key.startsWith('returns/'))).toBe(true)
-
+    // SEC-MEDIA-01 Task 1 (transitório): asserções sobre orders.return_photo_keys
+    // removidas com a coluna; o Task 2 reescreve este teste sobre return_evidence.
     const adminList = await req('/admin/returns', {}, adminToken)
     expect(await adminList.json()).toEqual([
-      expect.objectContaining({ id: order.id, returnPhotoKeys: saved!.returnPhotoKeys }),
+      expect.objectContaining({ id: order.id }),
     ])
     const storeList = await req('/store/me/orders?scope=returns', {}, storeToken)
     expect(await storeList.json()).toEqual([
-      expect.objectContaining({ id: order.id, returnPhotoKeys: saved!.returnPhotoKeys }),
+      expect.objectContaining({ id: order.id }),
     ])
     const driverList = await req('/driver/deliveries?scope=returns', {}, driverToken)
     expect(await driverList.json()).toEqual([
-      expect.objectContaining({ id: order.id, returnPhotoCount: saved!.returnPhotoKeys.length }),
+      expect.objectContaining({ id: order.id, returnPhotoCount: 0 }),
     ])
 
     const other = await failedOrder()
@@ -197,7 +195,7 @@ describe('rotas de devolução', () => {
     expect(responses.filter((response) => response.status === 200)).toHaveLength(2)
     expect(responses.filter((response) => response.status === 400)).toHaveLength(1)
     expect(bucketPut.mock.calls.length - bucketDelete.mock.calls.length).toBe(2)
-    const [saved] = await testDb.select().from(orders)
-    expect(saved!.returnPhotoKeys).toHaveLength(2)
+    // SEC-MEDIA-01 Task 1 (transitório): a contagem persistida volta no Task 2
+    // via return_evidence (a coluna orders.return_photo_keys foi removida).
   })
 })

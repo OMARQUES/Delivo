@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { orders, stores, users } from '../db/schema'
 import { addEvent } from './order-events'
@@ -39,10 +39,11 @@ export async function markDriverReturned(db: Db, driverUserId: string, orderId: 
   })
 }
 
+// SEC-MEDIA-01 Task 1: orders.return_photo_keys foi removido; o slot lifetime
+// e a persistência migram para return_evidence no Task 2 (appendReturnPhotoKey apagado).
 export async function getDriverPendingReturn(db: Db, driverUserId: string, orderId: string) {
   const [order] = await db.select({
     id: orders.id,
-    returnPhotoKeys: orders.returnPhotoKeys,
   }).from(orders).where(and(
     eq(orders.id, orderId),
     eq(orders.driverId, driverUserId),
@@ -51,23 +52,7 @@ export async function getDriverPendingReturn(db: Db, driverUserId: string, order
     isNull(orders.returnedAt),
   )).limit(1)
   if (!order) throw new ReturnError('Devolução pendente não encontrada', 404)
-  if (order.returnPhotoKeys.length >= 2) throw new ReturnError('Limite de 2 fotos atingido', 400)
   return order
-}
-
-export async function appendReturnPhotoKey(db: Db, driverUserId: string, orderId: string, key: string) {
-  const [updated] = await db.update(orders).set({
-    returnPhotoKeys: sql`${orders.returnPhotoKeys} || ${JSON.stringify([key])}::jsonb`,
-  }).where(and(
-    eq(orders.id, orderId),
-    eq(orders.driverId, driverUserId),
-    inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
-    isNotNull(orders.returnPendingAt),
-    isNull(orders.returnedAt),
-    sql`jsonb_array_length(${orders.returnPhotoKeys}) < 2`,
-  )).returning({ returnPhotoKeys: orders.returnPhotoKeys })
-  if (!updated) throw new ReturnError('Limite de fotos atingido ou devolução encerrada', 400)
-  return updated
 }
 
 async function confirmReturn(db: Db, orderId: string, actorId: string, storeId?: string) {

@@ -926,9 +926,16 @@ this evidence.
 
 ### SEC-MEDIA-01 — Private return evidence lifecycle
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
 **Priority:** P0 before real return evidence
 **Origin:** SEC-06.
+
+**Execution evidence (2026-07-19):** implementation started on branch
+`feat/private-return-evidence` (isolated worktree). Baseline before any change:
+full test suites green — API 967/967, web 103/103, driver 42/42. Pre-existing
+ignored/untracked local files (`apps/driver/.env.development`,
+`apps/web/.env.development`, `localhostDriver.har`, `localhostStore.har`) were
+recorded and left untouched.
 
 **Implementation plan:**
 [`docs/superpowers/plans/2026-07-19-private-return-evidence-lifecycle-implementation.md`](superpowers/plans/2026-07-19-private-return-evidence-lifecycle-implementation.md)

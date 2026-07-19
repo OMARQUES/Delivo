@@ -1,6 +1,5 @@
-import { sql } from 'drizzle-orm'
 import {
-  doublePrecision, integer, jsonb, pgEnum, pgTable, real, text, timestamp, uniqueIndex, uuid, index,
+  doublePrecision, integer, pgEnum, pgTable, real, text, timestamp, uniqueIndex, uuid, index,
 } from 'drizzle-orm/pg-core'
 import { CANCELLATION_CODES, DRIVER_ASSIGNMENT_MODES, DRIVER_REQUEST_TARGETS, ORDER_STATUSES, RETURN_COMPENSATION_MODES, RETURN_REASONS } from '@delivery/shared/constants'
 import { stores } from './stores'
@@ -91,7 +90,6 @@ export const orders = pgTable(
     returnConfirmedBy: uuid('return_confirmed_by'),
     /** Declaração/evidência do entregador; pagamento continua dependendo da confirmação. */
     driverReturnedAt: timestamp('driver_returned_at', { withTimezone: true }),
-    returnPhotoKeys: jsonb('return_photo_keys').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
     /** DELIVERY_FAILED: motivo (enum em shared) */
     failReason: text('fail_reason'),
     idempotencyKey: text('idempotency_key').notNull(),

@@ -94,6 +94,7 @@ function cronEnv(overrides: Partial<Env> = {}): Env {
     APP_ENV: 'local',
     HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
     BUCKET: {} as R2Bucket,
+    EVIDENCE_BUCKET: {} as R2Bucket,
     JWT_SECRET: 'jwt-secret',
     RATE_LIMIT_HMAC_SECRET: 'rate-secret',
     TURNSTILE_SECRET_KEY: 'turnstile-secret',

@@ -16,13 +16,19 @@
     "MP_PUBLIC_KEY": "",
     "MP_APPLICATION_ID": "",
     "MP_ACCOUNT_ID": "",
-    "MP_LIVE_MODE": "false"
+    "MP_LIVE_MODE": "false",
+    "RETURN_EVIDENCE_RETENTION_DAYS": "90"
   },
   "r2_buckets": [
     {
       "binding": "BUCKET",
       // bucket real criado no deploy prod; wrangler dev usa armazenamento local
       "bucket_name": "delivo-media"
+    },
+    {
+      "binding": "EVIDENCE_BUCKET",
+      // SEC-MEDIA-01: bucket privado de evidência de devolução (nunca servido por /media/*)
+      "bucket_name": "delivo-private-evidence"
     }
   ],
   "hyperdrive": [
@@ -48,10 +54,12 @@
         "MP_PUBLIC_KEY": "",
         "MP_APPLICATION_ID": "",
         "MP_ACCOUNT_ID": "",
-        "MP_LIVE_MODE": "false"
+        "MP_LIVE_MODE": "false",
+        "RETURN_EVIDENCE_RETENTION_DAYS": "90"
       },
       "r2_buckets": [
-        { "binding": "BUCKET", "bucket_name": "delivo-media-staging" }
+        { "binding": "BUCKET", "bucket_name": "delivo-media-staging" },
+        { "binding": "EVIDENCE_BUCKET", "bucket_name": "delivo-private-evidence-staging" }
       ],
       "hyperdrive": [
         { "binding": "HYPERDRIVE", "id": "ee44ff9aa75d4b57826982d04a569c1d" }

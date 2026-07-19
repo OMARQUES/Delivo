@@ -35,7 +35,6 @@ import {
 import { endShift, getActiveShift, listDriverRecentShifts, reactivateShift, ShiftError, startShift } from '../services/shift.service'
 import { PaymentError } from '../services/payment.service'
 import {
-  appendReturnPhotoKey,
   getDriverPendingReturn,
   markDriverReturned,
   ReturnError,
@@ -375,14 +374,11 @@ driverRoutes.put('/driver/orders/:id/return-photo', async (c) => {
     throw new HTTPException(400, { message: 'Imagem vazia ou maior que 5MB' })
   }
 
+  // SEC-MEDIA-01 Task 1 (transitório): orders.return_photo_keys foi removido.
+  // Task 2 grava em EVIDENCE_BUCKET com registro return_evidence, slot atômico
+  // e compensação; até lá o upload não persiste vínculo nem impõe o limite de 2.
   const key = `returns/${crypto.randomUUID()}.${ext}`
   await c.env.BUCKET.put(key, body, { httpMetadata: { contentType: type } })
-  try {
-    await appendReturnPhotoKey(c.get('db'), driverId, orderId, key)
-  } catch (error) {
-    await c.env.BUCKET.delete(key).catch(() => undefined)
-    rethrow(error)
-  }
   return c.json({ key }, 200)
 })
 
