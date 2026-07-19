@@ -93,13 +93,13 @@ describe('devolução após falha', () => {
     expect(await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, order.id))).toEqual([])
     expect(await listPendingReturns(testDb)).toMatchObject([{ id: order.id, storeName: 'Loja Retorno', driverName: 'Driver' }])
 
-    await confirmOrderReturn(testDb, storeId, order.id, ownerId)
+    await confirmOrderReturn(testDb, storeId, order.id, ownerId, 90)
     const ledger = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, order.id))
     expect(ledger.map((entry) => [entry.type, entry.amountCents])).toEqual([
       ['DRIVER_DELIVERY_CREDIT', 501], ['STORE_DRIVER_FEE_DEBIT', -501],
       ['DRIVER_RETURN_ROUTE_CREDIT', 251], ['STORE_RETURN_ROUTE_DEBIT', -251],
     ])
-    await expect(confirmOrderReturn(testDb, storeId, order.id, ownerId)).rejects.toMatchObject({ status: 409 })
+    await expect(confirmOrderReturn(testDb, storeId, order.id, ownerId, 90)).rejects.toMatchObject({ status: 409 })
   })
 
   it('congela o extra do fixo na falha e suporte pode confirmar a devolução', async () => {
@@ -110,7 +110,7 @@ describe('devolução após falha', () => {
     await failDelivery(testDb, driverId, order.id, { reason: 'WRONG_ADDRESS' })
     const proposal = await proposeActiveShiftTerms(testDb, storeId, shift.id, { dailyRateCents: 5_000, perDeliveryCents: 900, applyRetroactive: false })
     await decideActiveShiftTerms(testDb, driverId, shift.id, proposal.id, true)
-    await adminConfirmOrderReturn(testDb, order.id, crypto.randomUUID())
+    await adminConfirmOrderReturn(testDb, order.id, crypto.randomUUID(), 90)
     const ledger = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, order.id))
     expect(ledger.map((entry) => [entry.type, entry.amountCents])).toEqual([
       ['DRIVER_PER_DELIVERY_CREDIT', 700], ['STORE_PER_DELIVERY_DEBIT', -700],

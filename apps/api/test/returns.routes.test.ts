@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
+import { z } from 'zod'
 import { createActiveStoreTestFixture, type StoreFixtureInput, closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
 
 vi.mock('../src/db/client', async () => {
@@ -9,13 +10,15 @@ vi.mock('../src/db/client', async () => {
 
 import { app } from '../src/app'
 import { createTestSession } from './helpers/test-db'
-import { ledgerEntries, orderEvents, orders, users } from '../src/db/schema'
+import { ledgerEntries, orderEvents, orders, returnEvidence, users } from '../src/db/schema'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { POLICIES, type RateLimitPolicy } from '../src/security/rate-limit-policies'
 
 const bucketPut = vi.fn(async () => undefined)
 const bucketDelete = vi.fn(async () => undefined)
+const evidencePut = vi.fn(async (_key: string, ..._rest: unknown[]) => undefined)
+const evidenceDelete = vi.fn(async (_key: string) => undefined)
 const env = {
   APP_ENV: 'local' as const,
   JWT_SECRET: 'test-secret',
@@ -23,8 +26,10 @@ const env = {
   TURNSTILE_SECRET_KEY: 'turnstile-secret',
   TURNSTILE_EXPECTED_HOSTNAMES: 'localhost',
   ALLOWED_ORIGINS: 'http://localhost:5173',
+  RETURN_EVIDENCE_RETENTION_DAYS: '90',
   HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
   BUCKET: { put: bucketPut, delete: bucketDelete } as unknown as R2Bucket,
+  EVIDENCE_BUCKET: { put: evidencePut, delete: evidenceDelete } as unknown as R2Bucket,
 }
 const input: StoreFixtureInput = {
   name: 'Loja', slug: 'loja-return-route', category: 'MERCADO', phone: '4433334444', city: 'C',
@@ -44,6 +49,7 @@ beforeAll(migrateTestDb)
 beforeEach(async () => {
   await truncateAll()
   bucketPut.mockClear(); bucketDelete.mockClear()
+  evidencePut.mockClear(); evidenceDelete.mockClear()
   const store = await createActiveStoreTestFixture(input)
   const other = await createActiveStoreTestFixture({
     ...input, name: 'Outra', slug: 'outra-return-route', phone: '4433335555',
@@ -137,7 +143,7 @@ describe('rotas de devolução', () => {
     ])
   })
 
-  it('aceita no máximo 2 imagens válidas e somente na devolução do próprio driver', async () => {
+  it('grava evidência só no bucket privado, com no máximo 2 imagens do próprio driver', async () => {
     const order = await failedOrder()
     const upload = (type = 'image/jpeg', body: BodyInit = new Uint8Array([1, 2, 3]), headers = {}) =>
       req(`/driver/orders/${order.id}/return-photo`, { method: 'PUT', body, headers: { 'Content-Type': type, ...headers } }, driverToken)
@@ -145,31 +151,132 @@ describe('rotas de devolução', () => {
     expect((await upload('image/svg+xml')).status).toBe(400)
     expect((await upload('image/jpeg', new Uint8Array())).status).toBe(400)
     expect((await upload('image/jpeg', new Uint8Array([1]), { 'Content-Length': String(5 * 1024 * 1024 + 1) })).status).toBe(400)
-    expect((await upload()).status).toBe(200)
-    expect((await upload('image/png')).status).toBe(200)
-    expect((await upload('image/webp')).status).toBe(400)
-    expect(bucketPut).toHaveBeenCalledTimes(2)
+    expect(evidencePut).not.toHaveBeenCalled()
 
-    // SEC-MEDIA-01 Task 1 (transitório): asserções sobre orders.return_photo_keys
-    // removidas com a coluna; o Task 2 reescreve este teste sobre return_evidence.
-    const adminList = await req('/admin/returns', {}, adminToken)
-    expect(await adminList.json()).toEqual([
-      expect.objectContaining({ id: order.id }),
-    ])
-    const storeList = await req('/store/me/orders?scope=returns', {}, storeToken)
-    expect(await storeList.json()).toEqual([
-      expect.objectContaining({ id: order.id }),
-    ])
-    const driverList = await req('/driver/deliveries?scope=returns', {}, driverToken)
-    expect(await driverList.json()).toEqual([
-      expect.objectContaining({ id: order.id, returnPhotoCount: 0 }),
-    ])
+    const first = await upload()
+    expect(first.status).toBe(201)
+    const firstBody = await first.json() as Record<string, unknown>
+    expect(Object.keys(firstBody).sort()).toEqual(['contentType', 'createdAt', 'id'])
+    expect(firstBody).toMatchObject({ contentType: 'image/jpeg' })
+    expect(z.uuid().safeParse(firstBody.id).success).toBe(true)
+    expect(z.iso.datetime().safeParse(firstBody.createdAt).success).toBe(true)
+    expect(JSON.stringify(firstBody)).not.toContain('returns/')
+
+    expect((await upload('image/png')).status).toBe(201)
+    expect((await upload('image/webp')).status).toBe(400)
+    expect(evidencePut).toHaveBeenCalledTimes(2)
+    expect(bucketPut).not.toHaveBeenCalled()
+    expect(bucketDelete).not.toHaveBeenCalled()
+
+    const rows = await testDb.select().from(returnEvidence)
+    expect(rows).toHaveLength(2)
+    const stored = rows.find((row) => row.id === firstBody.id)!
+    expect(stored).toMatchObject({
+      orderId: order.id, objectKey: `returns/${firstBody.id}.jpg`,
+      contentType: 'image/jpeg', sizeBytes: 3, deletedAt: null,
+    })
+    expect(stored.expiresAt.getTime() - stored.createdAt.getTime()).toBe(90 * 86_400_000)
+    expect(evidencePut).toHaveBeenNthCalledWith(1, stored.objectKey, expect.anything(), {
+      httpMetadata: { contentType: 'image/jpeg' },
+    })
 
     const other = await failedOrder()
     await testDb.update(orders).set({ driverId: crypto.randomUUID() }).where(eq(orders.id, other.id))
     expect((await req(`/driver/orders/${other.id}/return-photo`, {
       method: 'PUT', body: new Uint8Array([1]), headers: { 'Content-Type': 'image/jpeg' },
     }, driverToken)).status).toBe(404)
+
+    const done = await failedOrder()
+    await testDb.update(orders).set({ returnedAt: new Date() }).where(eq(orders.id, done.id))
+    expect((await req(`/driver/orders/${done.id}/return-photo`, {
+      method: 'PUT', body: new Uint8Array([1]), headers: { 'Content-Type': 'image/jpeg' },
+    }, driverToken)).status).toBe(404)
+    expect(evidencePut).toHaveBeenCalledTimes(2)
+  })
+
+  it('projeta descritores seguros para driver, loja e admin sem vazar chave bruta', async () => {
+    const order = await failedOrder()
+    const upload = (type: string) => req(`/driver/orders/${order.id}/return-photo`, {
+      method: 'PUT', body: new Uint8Array([1, 2, 3]), headers: { 'Content-Type': type },
+    }, driverToken)
+    expect((await upload('image/jpeg')).status).toBe(201)
+    expect((await upload('image/png')).status).toBe(201)
+
+    const descriptor = { id: expect.any(String), contentType: expect.any(String), createdAt: expect.any(String) }
+    for (const [path, token] of [
+      ['/admin/returns', adminToken],
+      ['/store/me/orders?scope=returns', storeToken],
+      ['/driver/deliveries?scope=returns', driverToken],
+    ] as const) {
+      const res = await req(path, {}, token)
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      expect(text).not.toContain('returns/')
+      expect(text).not.toContain('objectKey')
+      expect(text).not.toContain('expiresAt')
+      expect(text).not.toContain('returnPhotoKeys')
+      const [row] = JSON.parse(text) as Record<string, unknown>[]
+      expect(row).toMatchObject({ id: order.id, returnEvidence: [descriptor, descriptor] })
+    }
+    const driverList = await req('/driver/deliveries?scope=returns', {}, driverToken)
+    expect(await driverList.json()).toMatchObject([{ id: order.id, returnPhotoCount: 2 }])
+  })
+
+  it('falha fechada com erro sanitizado quando bucket, banco ou retenção quebram', async () => {
+    const order = await failedOrder()
+    const upload = () => req(`/driver/orders/${order.id}/return-photo`, {
+      method: 'PUT', body: new Uint8Array([1, 2, 3]), headers: { 'Content-Type': 'image/jpeg' },
+    }, driverToken)
+
+    // Retenção inválida falha fechada antes de qualquer escrita.
+    const badEnv = { ...env, RETURN_EVIDENCE_RETENTION_DAYS: 'nope' }
+    const badConfig = await app.request(`/driver/orders/${order.id}/return-photo`, {
+      method: 'PUT', body: new Uint8Array([1]), headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${driverToken}` },
+    }, badEnv)
+    expect(badConfig.status).toBe(500)
+    expect(evidencePut).not.toHaveBeenCalled()
+
+    // Falha do bucket: erro sanitizado, sem linha no banco e sem chave no corpo.
+    evidencePut.mockRejectedValueOnce(new Error('r2 down returns/leaked-key.jpg'))
+    const bucketFail = await upload()
+    expect(bucketFail.status).toBe(503)
+    expect(await bucketFail.text()).not.toContain('returns/')
+    expect(await testDb.select().from(returnEvidence)).toHaveLength(0)
+
+    // Falha do attach no banco: limpeza best-effort do objeto recém-gravado.
+    const txSpy = vi.spyOn(testDb, 'transaction').mockImplementationOnce(async () => {
+      throw new Error('banco indisponível')
+    })
+    const dbFail = await upload()
+    txSpy.mockRestore()
+    expect(dbFail.status).toBe(500)
+    expect(await dbFail.text()).not.toContain('returns/')
+    expect(evidencePut).toHaveBeenCalledTimes(2)
+    expect(evidenceDelete).toHaveBeenCalledTimes(1)
+    expect(evidenceDelete.mock.calls[0]![0]).toBe(evidencePut.mock.calls[1]![0])
+    expect(await testDb.select().from(returnEvidence)).toHaveLength(0)
+    expect(bucketPut).not.toHaveBeenCalled()
+  })
+
+  it('renova expiresAt das evidências ativas só na primeira confirmação da devolução', async () => {
+    const order = await failedOrder()
+    const upload = () => req(`/driver/orders/${order.id}/return-photo`, {
+      method: 'PUT', body: new Uint8Array([1, 2, 3]), headers: { 'Content-Type': 'image/jpeg' },
+    }, driverToken)
+    expect((await upload()).status).toBe(201)
+    expect((await upload()).status).toBe(201)
+
+    expect((await req(`/store/me/orders/${order.id}/confirm-return`, { method: 'POST' }, storeToken)).status).toBe(200)
+    const [confirmed] = await testDb.select().from(orders).where(eq(orders.id, order.id))
+    const returnedAt = confirmed!.returnedAt!
+    const rows = await testDb.select().from(returnEvidence)
+    expect(rows).toHaveLength(2)
+    for (const row of rows) expect(row.expiresAt.getTime()).toBe(returnedAt.getTime() + 90 * 86_400_000)
+
+    // Repetição idempotente não estende o prazo de novo.
+    expect((await req(`/store/me/orders/${order.id}/confirm-return`, { method: 'POST' }, storeToken)).status).toBe(409)
+    const again = await testDb.select().from(returnEvidence)
+    for (const row of again) expect(row.expiresAt.getTime()).toBe(returnedAt.getTime() + 90 * 86_400_000)
   })
 
   it('rate-limits return photo before reading body or writing R2', async () => {
@@ -183,19 +290,27 @@ describe('rotas de devolução', () => {
     }), driverToken)
     expect(res.status).toBe(429)
     expect(bucketPut).not.toHaveBeenCalled()
+    expect(evidencePut).not.toHaveBeenCalled()
   })
 
-  it('mantém dois slots sob uploads concorrentes e remove objetos que perderem a corrida', async () => {
+  it('serializa a corrida pelo último slot e remove o objeto do perdedor', async () => {
     const order = await failedOrder()
-    const responses = await Promise.all(Array.from({ length: 3 }, () => req(
+    // Ocupa um slot: sobra exatamente um para a corrida (tombstones também contam).
+    await testDb.insert(returnEvidence).values({
+      orderId: order.id, objectKey: 'returns/seed.jpg', contentType: 'image/jpeg',
+      sizeBytes: 3, expiresAt: new Date(Date.now() + 86_400_000),
+    })
+    const responses = await Promise.all(Array.from({ length: 2 }, () => req(
       `/driver/orders/${order.id}/return-photo`,
       { method: 'PUT', body: new Uint8Array([1]), headers: { 'Content-Type': 'image/jpeg' } },
       driverToken,
     )))
-    expect(responses.filter((response) => response.status === 200)).toHaveLength(2)
-    expect(responses.filter((response) => response.status === 400)).toHaveLength(1)
-    expect(bucketPut.mock.calls.length - bucketDelete.mock.calls.length).toBe(2)
-    // SEC-MEDIA-01 Task 1 (transitório): a contagem persistida volta no Task 2
-    // via return_evidence (a coluna orders.return_photo_keys foi removida).
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 400])
+    // Ambos passaram do pré-check (1 slot livre) e gravaram; o perdedor da
+    // transação limpa o próprio objeto: nunca ficam mais de 2 linhas.
+    const rows = await testDb.select().from(returnEvidence)
+    expect(rows).toHaveLength(2)
+    expect(evidencePut.mock.calls.length - evidenceDelete.mock.calls.length).toBe(1)
+    expect(bucketPut).not.toHaveBeenCalled()
   })
 })

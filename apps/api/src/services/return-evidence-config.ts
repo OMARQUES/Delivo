@@ -11,6 +11,20 @@ export const RETURN_EVIDENCE_RETENTION_MIN_DAYS = 1
 export const RETURN_EVIDENCE_RETENTION_MAX_DAYS = 365
 /** Teto de 5 MiB por objeto de evidência (espelha o CHECK do schema). */
 export const RETURN_EVIDENCE_MAX_SIZE_BYTES = 5 * 1024 * 1024
+/** Limite vitalício de evidências por pedido (tombstones contam). */
+export const RETURN_EVIDENCE_SLOT_LIMIT = 2
+
+/**
+ * Allowlist de Content-Type declarado → extensão validada da chave interna.
+ * Validação de conteúdo (magic bytes) é escopo do SEC-UPLOAD-01, não daqui.
+ */
+export const RETURN_EVIDENCE_CONTENT_TYPE_EXTENSIONS = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+} as const
+
+export type ReturnEvidenceContentType = keyof typeof RETURN_EVIDENCE_CONTENT_TYPE_EXTENSIONS
 
 const DAY_MS = 86_400_000
 

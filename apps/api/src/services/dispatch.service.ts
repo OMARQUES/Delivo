@@ -7,6 +7,7 @@ import { addEvent } from './order-status.service'
 import { recordHalfFee, recordOrderLedger } from './finance.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery } from './driver-delivery.dto'
+import { listReturnEvidenceDescriptors } from './return.service'
 import { createReturnObligation } from './return-obligation.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
 
@@ -442,9 +443,13 @@ export async function listDriverDeliveries(db: Db, driverUserId: string, scope: 
     ))
     .orderBy(desc(orders.createdAt))
     .limit(scope === 'active' ? 50 : scope === 'done' ? 30 : 500)
+  // SEC-MEDIA-01: descritores carregados em uma query só (sem N+1).
+  const evidence = scope === 'done'
+    ? new Map<string, never[]>()
+    : await listReturnEvidenceDescriptors(db, rows.map((row) => row.order.id))
   return rows.map((row) => scope === 'returns'
-    ? toDriverReturnDelivery(row)
+    ? toDriverReturnDelivery(row, evidence.get(row.order.id) ?? [])
     : scope === 'done'
     ? toDriverHistoryDelivery(row)
-    : toActiveDriverDelivery(row, []))
+    : toActiveDriverDelivery(row, [], evidence.get(row.order.id) ?? []))
 }
