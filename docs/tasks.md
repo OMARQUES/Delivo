@@ -930,17 +930,69 @@ this evidence.
 **Priority:** P0 before real return evidence
 **Origin:** SEC-06.
 
+**Implementation plan:**
+[`docs/superpowers/plans/2026-07-19-private-return-evidence-lifecycle-implementation.md`](superpowers/plans/2026-07-19-private-return-evidence-lifecycle-implementation.md)
+
 **Objective:** replace the current emergency public-read block with authenticated,
 tenant-scoped evidence access and retention.
 
+**Approved decisions (2026-07-19):**
+
+- Evidence uses a dedicated private `EVIDENCE_BUCKET`; `BUCKET` remains limited to
+  public logos/products. Local and staging resource names are respectively
+  `delivo-private-evidence` and `delivo-private-evidence-staging`.
+- The application streams evidence through an authenticated Worker endpoint by
+  logical evidence ID. It never exposes the R2 object key, presigned URL, S3
+  credential, or direct R2 address.
+- Access is limited to the assigned Driver while return is pending, the owning Store
+  until deletion, and any active Admin until deletion. Customer, anonymous, unrelated
+  Driver/Store, expired, and deleted access all fail as generic `404`.
+- Evidence is immutable and has two lifetime upload slots per return. There is no
+  user-visible replacement or deletion; a mistaken upload consumes one slot.
+- Default retention is configurable and 90 days, with safe bounds. An unconfirmed
+  return expires 90 days after upload; confirmation resets expiry to 90 days after
+  `returnedAt`. A future dispute task may extend it to 90 days after dispute closure.
+  No legal hold is included because disputes are expected to close within 30 days.
+- Reads and deletion outcomes use a dedicated data-minimized audit table. Audit rows
+  and evidence tombstones remain for 90 days after object deletion and are then purged.
+- Existing `orders.return_photo_keys` data is not backfilled or copied. The local
+  database will be reset before validation, and legacy `returns/*` objects may only be
+  removed through a later controlled cleanup after the new flow is verified.
+- Remote bucket creation, deploy, destructive reset, and provider smoke are external
+  actions requiring separate authorization; this `READY` plan authorizes none of them.
+
+**Dependencies and boundaries:** `SEC-UPLOAD-01` remains responsible for magic-byte
+validation, decode/re-encode, quotas, and generalized orphan reconciliation. Those
+improvements are desirable but do not block replacing public storage and raw keys.
+Public logo/product behavior, legal-hold workflow, disputes, direct browser upload,
+presigned URLs, manual evidence mutation, and legacy backfill are outside this task.
+
 **Acceptance criteria:**
 
-- [ ] Return evidence is never reachable through public `/media/*`.
-- [ ] Only assigned driver during need, owning store, and authorized admin can
-      access evidence.
-- [ ] Access is short-lived or streamed through authorization and audited.
-- [ ] Retention and deletion jobs have idempotent tests and sanitized logs.
-- [ ] Cross-customer/store/driver authorization matrix remains negative.
+- [ ] Return evidence is stored only in `EVIDENCE_BUCKET` and is never reachable
+      through public `/media/*`; public logos/products retain current behavior.
+- [ ] A normalized evidence record replaces `orders.return_photo_keys`; API responses
+      expose only safe descriptors (`id`, `contentType`, `createdAt`) and never R2 keys.
+- [ ] The exact approved role/state matrix is enforced through an authenticated,
+      `private, no-store` streaming response; all negative cases are generic `404`.
+- [ ] Upload ownership and the two-slot lifetime limit remain atomic under concurrent
+      attempts, and return confirmation atomically advances evidence expiry.
+- [ ] Every authenticated read attempt and every deletion result is audited without
+      object key, bytes, IP address, payload, token, or unrelated PII.
+- [ ] Expired evidence becomes inaccessible immediately even before physical cleanup;
+      R2 deletion is leased, idempotent, retryable, and safe across crashes.
+- [ ] Audit and tombstone retention/purge behavior has deterministic tests; cron logs
+      only sanitized aggregate counts and failure classes.
+- [ ] Web, Store/Admin, and Driver render authenticated object URLs and revoke them
+      when stale/unmounted, without embedding bearer tokens or raw evidence paths.
+- [ ] Cross-customer/store/driver authorization, expired/deleted access, missing R2
+      objects, concurrent upload, cleanup retry, and crash recovery are negative-tested.
+- [ ] Focused suites, full repository gates, API staging dry-run, migration-from-empty,
+      and `git diff --check` pass. `DONE` additionally requires authorized staging
+      bucket/privacy and role-matrix smoke evidence; until then status remains `PARTIAL`.
+
+**Verification still required:** all automated and external evidence listed in the
+linked plan. No implementation or provider verification has started.
 
 ### SEC-PRIVACY-01 — Store/admin response minimization
 
