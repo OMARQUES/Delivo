@@ -36,3 +36,43 @@ silently start product, infrastructure, provider, or production changes.
 Each task entry must contain, at minimum: status, priority, objective, scope,
 dependencies, governing decisions or linked spec, acceptance criteria, and
 verification evidence or the exact evidence still required.
+
+## Planning workflow
+
+Use one approval cycle by default. Ask the questions needed to resolve scope,
+behavior, security, and product decisions one at a time. Once those decisions
+are resolved, proceed directly to one detailed implementation plan; do not first
+write a separate spec, wait for approval, and then repeat the same material in a
+second plan unless the user explicitly requests both documents.
+
+The implementation plan is the executable specification for that task. It must
+contain enough context for an agent with no conversation history: problem and
+current behavior, root cause when applicable, approved decisions, scope and
+non-scope, invariants, affected interfaces/data, failure and security behavior,
+exact files, TDD steps, verification commands, commits, and ledger updates.
+After the last necessary decision, summarize the settled design briefly and
+write the plan without another approval pause. A `READY` plan still does not
+authorize implementation.
+
+A separate design/spec document is justified only when explicitly requested or
+when the work contains multiple independently decidable subsystems, a major
+architectural migration, or unresolved high-risk/regulated decisions that cannot
+be represented clearly in one implementation plan. Avoid duplicating identical
+requirements across a spec and plan.
+
+## Proportional engineering
+
+Design for the stated operating target of roughly 5,000–10,000 orders per month.
+Implement the smallest coherent change that fully satisfies the current task and
+its acceptance criteria, following existing repository patterns. Do not add
+speculative abstractions, infrastructure, services, queues, caches, sharding,
+generic frameworks, or unrelated refactors merely for hypothetical millions of
+users. Prefer the existing PostgreSQL inbox/outbox/lease/cron patterns when they
+meet the requirement.
+
+Proportional scope never weakens correctness or security. Preserve strict
+authorization and tenant isolation, data minimization, secret hygiene, bounded
+external I/O, financial idempotency, transactional consistency, race handling,
+safe retries, sanitized observability, accessibility, and focused automated
+tests. When future scale may require a different architecture, document the
+measurable trigger and defer the extra machinery instead of implementing it now.

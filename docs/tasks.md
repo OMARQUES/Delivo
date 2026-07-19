@@ -1155,6 +1155,38 @@ sandbox validation and remaining live boundary are distinguished; superseded
 plans remain clearly historical; no old unchecked checkbox is treated as current
 task state.
 
+### DOC-AGENT-01 — Single-stage planning and proportional engineering guidance
+
+**Status:** `DONE`
+**Priority:** P0 repository workflow.
+
+**Objective:** prevent duplicated spec/plan approval cycles and keep solutions
+appropriate for the projected 5,000–10,000 monthly orders without weakening
+security or correctness.
+
+**Scope:** repository-wide planning workflow and engineering proportionality in
+`AGENTS.md`; no product behavior or infrastructure mutation.
+
+**Dependencies:** canonical ledger rules and explicit user instruction on
+2026-07-19.
+
+**Governing decisions:** after resolving necessary questions, write one detailed
+implementation plan that acts as the executable specification. A separate spec
+is exceptional, not the default. Prefer the smallest coherent implementation
+using existing patterns; retain robust security, privacy, financial idempotency,
+race safety, bounded I/O, observability, accessibility, and tests.
+
+**Acceptance criteria:** agents have explicit rules against duplicated approval
+stages, speculative million-user architecture, and unrelated refactors; plans
+remain sufficient for context-free implementation; `READY` remains documentation
+state rather than implementation authorization.
+
+**Verification evidence (2026-07-19):** `AGENTS.md` now requires one planning
+approval cycle by default, a context-complete executable plan, explicit
+implementation authorization, and proportional engineering for 5,000–10,000
+monthly orders while preserving security and correctness. Documentation diff
+review and `git diff --check` passed.
+
 ---
 
 ## Product-flow backlog retained from prior planning
