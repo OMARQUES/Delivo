@@ -16,6 +16,7 @@ import { driverRoutes } from './routes/driver'
 import { financeRoutes } from './routes/finance'
 import { healthRoutes } from './routes/health'
 import { mediaRoutes } from './routes/media'
+import { returnEvidenceRoutes } from './routes/return-evidence'
 import { menuPublicRoutes } from './routes/menu-public'
 import { orderRoutes } from './routes/orders'
 import { storeCatalogRoutes } from './routes/store-catalog'
@@ -60,6 +61,7 @@ app.route('/', financeRoutes)
 app.route('/', addressRoutes)
 app.route('/', orderRoutes)
 app.route('/', mediaRoutes)
+app.route('/', returnEvidenceRoutes)
 app.route('/', adminDriverRoutes)
 app.route('/', adminStoreRoutes)
 app.route('/', adminReturnRoutes)
