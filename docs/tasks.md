@@ -1167,6 +1167,38 @@ inventory. Do not use this umbrella entry as implementation authorization.
 **Scope gate:** decide native packaging, background push, deep links, token
 lifecycle, store distribution, and polling fallback in a dedicated design.
 
+### PUSH-OVERLAY-01 — Custom contextual notification overlays
+
+**Status:** `PROPOSED`
+**Priority:** P2 after `PUSH-STAGING-01` and web Push smoke
+**Dependencies:** `NOT-PUSH-MATRIX-03`, `NOT-PUSH-COR-03`, `NATIVE-APP-01`
+
+**Objective:** show actionable, accessible in-app alerts when a relevant event
+arrives while the user is on another route, without replacing Push, API state,
+or production polling.
+
+**Scope:** contextual overlays for new Store orders, Driver delivery/vacancy
+offers, and important Customer milestones; route-independent event handling;
+deduplication by Push event tag; focus/keyboard/accessibility behavior; safe
+copy and existing authorization rules. Capacitor-native overlays and final visual
+identity remain separate design decisions.
+
+**Acceptance criteria:**
+
+- [ ] Store, Driver, and Customer receive the correct overlay from the existing
+      typed Push event contract on every authenticated route.
+- [ ] Each event produces at most one visible overlay and one bounded refresh.
+- [ ] Overlay actions revalidate server state before mutating anything.
+- [ ] Dismissal, navigation, reload, duplicate Push, and stale events converge
+      without duplicate actions or stale confirmations.
+- [ ] Focus trap, Escape/dismiss, keyboard operation, screen-reader announcement,
+      reduced motion, and mobile viewport behavior are tested.
+- [ ] No PII, provider payload, token, or private compensation data is shown.
+- [ ] Browser Push, production polling fallback, and future Capacitor adapters
+      continue using the same event contract.
+
+**Verification evidence:** pending design approval and implementation plan.
+
 ---
 
 ## Completed security and staging baseline
