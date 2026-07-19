@@ -230,6 +230,29 @@ describe('scheduled identity maintenance', () => {
     expect(scheduledClientEnd).toHaveBeenCalledTimes(1)
   })
 
+  it('fails the evidence stage closed on invalid retention config and continues the cron', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    await testDb.insert(returnEvidence).values({
+      orderId: order.id,
+      objectKey: `returns/${crypto.randomUUID()}.jpg`,
+      contentType: 'image/jpeg',
+      sizeBytes: 3,
+      expiresAt: new Date(Date.now() - 1_000),
+    })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await worker.scheduled({ scheduledTime: Date.now() } as ScheduledEvent, cronEnv({
+      RETURN_EVIDENCE_RETENTION_DAYS: 'invalid',
+    }))
+
+    expect(evidenceDelete).not.toHaveBeenCalled()
+    expect(await testDb.select().from(returnEvidence)).toHaveLength(1)
+    expect(errorSpy).toHaveBeenCalledWith('cron: falha na limpeza de evidência privada', {
+      failureClass: 'UNEXPECTED',
+    })
+    expect(scheduledClientEnd).toHaveBeenCalledTimes(1)
+  })
+
   it('does not resolve email configuration when no outbox row is due', async () => {
     await truncateAll()
     const fetchSpy = vi.fn<typeof fetch>()

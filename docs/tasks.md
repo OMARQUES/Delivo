@@ -935,7 +935,7 @@ this evidence.
 `9fc5b50`, `b9dfec9`, `804c079`, `21e0592`, `f7e78d6`, and `930e901` cover schema/config, private
 uploads and projections, authenticated audited reads, leased cleanup, secure
 frontend blobs, and verification-only test fixes. Automated evidence: shared
-165/165, API 1,017/1,017, Driver 44/44, Web 106/106; `pnpm typecheck`,
+165/165, API 1,022/1,022, Driver 45/45, Web 108/108; `pnpm typecheck`,
 `pnpm lint`, `pnpm build`, `git diff --check`, API `cf-typegen`, and staging
 dry-run all pass. A disposable empty local database migrated successfully;
 `return_evidence` and `return_evidence_audit` were created and the legacy
@@ -946,6 +946,13 @@ dry-run all pass. A disposable empty local database migrated successfully;
 a secret binding concern, not a code change). Pre-existing ignored/untracked
 local files (`apps/driver/.env.development`, `apps/web/.env.development`,
 `localhostDriver.har`, `localhostStore.har`) were left untouched.
+
+Inline pre-merge review added fail-closed retention validation to the cron and
+deterministic coverage for incomplete/crashed leases, capped retry, concurrent
+cleanup ownership, stale object-URL revocation, inaccessible evidence, and
+unmount during an in-flight private read. The affected focused suites pass:
+API 21/21, Web 5/5, and Driver 3/3. Source/bundle searches found no raw evidence
+key in a frontend or API DTO and no public return-evidence URL.
 
 Remote staging bucket provisioning, deployment, role-matrix smoke, expiry/delete
 smoke, and sanitized operational evidence remain unauthorized/not executed;

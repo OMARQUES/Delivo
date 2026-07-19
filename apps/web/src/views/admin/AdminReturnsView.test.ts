@@ -7,6 +7,7 @@ const apiBlob = vi.hoisted(() => vi.fn<(path: string, init?: RequestInit) => Pro
 vi.mock('../../lib/api', () => ({ api, apiBlob }))
 
 beforeEach(() => {
+  vi.restoreAllMocks()
   api.mockReset()
   apiBlob.mockReset()
   apiBlob.mockResolvedValue(new Blob(['evidence'], { type: 'image/jpeg' }))
@@ -30,4 +31,23 @@ it('loads return evidence through authenticated blob API and revokes it on unmou
   expect(createUrl).toHaveBeenCalled()
   wrapper.unmount()
   expect(revokeUrl).toHaveBeenCalledWith('blob:admin-evidence')
+})
+
+it('renders a neutral placeholder when private evidence is inaccessible', async () => {
+  const descriptor = { id: 'evidence-1', contentType: 'image/jpeg', createdAt: '2026-07-19T12:00:00Z' }
+  api.mockResolvedValue([{
+    id: 'order-1', storeName: 'Loja', driverName: 'Driver', driverPhone: null,
+    returnPendingAgeMinutes: 2, returnBasePayCents: 500, returnBonusCents: 250,
+    returnTotalPayCents: 750, failReason: 'NO_ANSWER', driverReturnedAt: null,
+    returnEvidence: [descriptor],
+  }])
+  apiBlob.mockRejectedValueOnce(new Error('Not Found'))
+  const createUrl = vi.spyOn(URL, 'createObjectURL')
+
+  const wrapper = mount(AdminReturnsView)
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('Comprovante indisponível')
+  expect(createUrl).not.toHaveBeenCalled()
+  wrapper.unmount()
 })

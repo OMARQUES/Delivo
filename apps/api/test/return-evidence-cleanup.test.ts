@@ -122,6 +122,63 @@ describe('runReturnEvidenceCleanup', () => {
     expect(deleteObject).not.toHaveBeenCalledWith(live.objectKey)
   })
 
+  it('recovers rows when either lease component is missing', async () => {
+    const missingOwner = await seedEvidence({
+      deleteLeaseOwner: null,
+      deleteLeasedUntil: new Date(Date.now() + 60_000),
+    })
+    const missingDeadline = await seedEvidence({
+      deleteLeaseOwner: 'interrupted-run',
+      deleteLeasedUntil: null,
+    })
+
+    const summary = await runReturnEvidenceCleanup(testDb, bucket, new Date())
+
+    expect(summary.deleted).toBe(2)
+    expect(deleteObject).toHaveBeenCalledWith(missingOwner.objectKey)
+    expect(deleteObject).toHaveBeenCalledWith(missingDeadline.objectKey)
+  })
+
+  it('caps repeated deletion failures at a six-hour retry delay', async () => {
+    const evidence = await seedEvidence({ deleteAttemptCount: 99 })
+    deleteObject.mockRejectedValueOnce(new Error('provider unavailable'))
+    const now = new Date()
+
+    await runReturnEvidenceCleanup(testDb, bucket, now)
+
+    const [row] = await testDb.select().from(returnEvidence).where(eq(returnEvidence.id, evidence.id))
+    expect(row?.deleteAttemptCount).toBe(100)
+    expect(row?.nextDeleteAttemptAt?.getTime()).toBe(now.getTime() + 6 * 60 * 60_000)
+  })
+
+  it('recovers safely after a crash deleted R2 but left an expired database lease', async () => {
+    const evidence = await seedEvidence({
+      deleteAttemptCount: 1,
+      deleteLeaseOwner: 'crashed-run',
+      deleteLeasedUntil: new Date(Date.now() - 1_000),
+    })
+    // R2 delete is idempotent: undefined also represents an already-missing key.
+    deleteObject.mockResolvedValueOnce(undefined)
+
+    await runReturnEvidenceCleanup(testDb, bucket, new Date())
+
+    const [row] = await testDb.select().from(returnEvidence).where(eq(returnEvidence.id, evidence.id))
+    expect(row).toMatchObject({ objectKey: null, deletedAt: expect.any(Date), deleteAttemptCount: 2 })
+  })
+
+  it('lets two cleanup workers claim a due row only once', async () => {
+    const evidence = await seedEvidence()
+
+    const summaries = await Promise.all([
+      runReturnEvidenceCleanup(testDb, bucket, new Date(), 1),
+      runReturnEvidenceCleanup(testDb, bucket, new Date(), 1),
+    ])
+
+    expect(summaries.reduce((total, summary) => total + summary.claimed, 0)).toBe(1)
+    expect(deleteObject).toHaveBeenCalledTimes(1)
+    expect(deleteObject).toHaveBeenCalledWith(evidence.objectKey)
+  })
+
   it('treats a missing R2 object as successful idempotent deletion', async () => {
     const evidence = await seedEvidence()
     deleteObject.mockResolvedValueOnce(undefined)

@@ -516,8 +516,11 @@ repeats deletion safely. Never mark deleted before the R2 call succeeds.
 
 Local Tasks 1–6 are implemented and verified on branch `feat/private-return-evidence`.
 Inline review was performed because repository instructions explicitly prohibit
-subagents. The boundary below remains the only unfinished portion; it requires a
-separate user authorization and must not be inferred from local green tests.
+subagents. The final local gate passed with Shared 165/165, API 1,022/1,022,
+Web 108/108, and Driver 45/45 tests, plus typecheck, lint, build, type generation,
+staging dry-run, and diff checks. The boundary below remains the only unfinished
+portion; it requires a separate user authorization and must not be inferred from
+local green tests.
 
 These actions are not part of normal plan execution. After code review and explicit
 authorization, the operator may:
