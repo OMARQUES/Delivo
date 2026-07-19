@@ -1312,7 +1312,8 @@ appropriate for the projected 5,000–10,000 monthly orders without weakening
 security or correctness.
 
 **Scope:** repository-wide planning workflow and engineering proportionality in
-`AGENTS.md`; no product behavior or infrastructure mutation.
+`AGENTS.md` and tool-specific repository instruction files; no product behavior or
+infrastructure mutation.
 
 **Dependencies:** canonical ledger rules and explicit user instruction on
 2026-07-19.
@@ -1326,13 +1327,17 @@ race safety, bounded I/O, observability, accessibility, and tests.
 **Acceptance criteria:** agents have explicit rules against duplicated approval
 stages, speculative million-user architecture, and unrelated refactors; plans
 remain sufficient for context-free implementation; `READY` remains documentation
-state rather than implementation authorization.
+state rather than implementation authorization; all work is performed inline by the
+primary agent without creating, dispatching, delegating to, or using subagents.
 
 **Verification evidence (2026-07-19):** `AGENTS.md` now requires one planning
 approval cycle by default, a context-complete executable plan, explicit
 implementation authorization, and proportional engineering for 5,000–10,000
 monthly orders while preserving security and correctness. Documentation diff
-review and `git diff --check` passed.
+review and `git diff --check` passed. A later explicit user decision added a
+repository-wide no-subagent rule to root `AGENTS.md`, `.codex/AGENTS.md`,
+`.claude/rules/no-subagents.md`, and `.agents/AGENTS.md`; tool-specific rules defer to
+the root authority and allow reversal only by a later explicit user instruction.
 
 ---
 

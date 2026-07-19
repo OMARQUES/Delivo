@@ -1,5 +1,14 @@
 # Repository agent instructions
 
+## No subagents
+
+Never create, dispatch, delegate to, or use subagents in this repository. Perform all
+planning, research, review, implementation, and verification inline in the primary
+agent. Do not call subagent or delegation tools even when work could be parallelized or
+a skill recommends multi-agent execution. If a skill or plan offers a subagent workflow,
+use its inline equivalent instead. Only a later explicit user instruction that
+specifically revokes this repository rule may change it.
+
 ## Task source of truth
 
 `docs/tasks.md` is the canonical source of truth for all planned, active,
