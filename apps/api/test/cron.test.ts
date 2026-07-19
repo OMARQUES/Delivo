@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, afterEach, afterAll, describe, expect, it, vi } 
 import { createActiveStoreTestFixture, type StoreFixtureInput, migrateTestDb, truncateAll, testDb, closeTestDb } from './helpers/test-db'
 
 const scheduledClientEnd = vi.hoisted(() => vi.fn(async () => {}))
+const evidenceDelete = vi.hoisted(() => vi.fn(async (_key: string) => undefined))
 vi.mock('../src/db/client', async () => {
   const actual = await vi.importActual<typeof import('../src/db/client')>('../src/db/client')
   return { ...actual, createDb: () => ({ db: testDb, client: { end: scheduledClientEnd } }) }
@@ -16,7 +17,7 @@ import { createCategory, createProduct, replaceProductOptions } from '../src/ser
 import { createOrder, getCustomerOrder } from '../src/services/order.service'
 import { cancelStalePendingOrders } from '../src/services/order-status.service'
 import { updateStore } from '../src/services/store.service'
-import { emailOutbox, rateLimitBuckets } from '../src/db/schema'
+import { emailOutbox, rateLimitBuckets, returnEvidence } from '../src/db/schema'
 import { deleteExpiredRateLimitBuckets } from '../src/security/rate-limit-cleanup'
 
 const storeInput: StoreFixtureInput = {
@@ -40,6 +41,7 @@ let groupIds: { varId: string; varG: string; adId: string; adBorda: string }
 beforeAll(migrateTestDb)
 beforeEach(async () => {
   scheduledClientEnd.mockClear()
+  evidenceDelete.mockClear()
   await truncateAll()
   const store = await createActiveStoreTestFixture(storeInput)
   await updateStore(testDb, store.id, {
@@ -94,7 +96,7 @@ function cronEnv(overrides: Partial<Env> = {}): Env {
     APP_ENV: 'local',
     HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
     BUCKET: {} as R2Bucket,
-    EVIDENCE_BUCKET: {} as R2Bucket,
+    EVIDENCE_BUCKET: { delete: evidenceDelete } as unknown as R2Bucket,
     JWT_SECRET: 'jwt-secret',
     RATE_LIMIT_HMAC_SECRET: 'rate-secret',
     TURNSTILE_SECRET_KEY: 'turnstile-secret',
@@ -211,6 +213,23 @@ describe('deleteExpiredRateLimitBuckets', () => {
 })
 
 describe('scheduled identity maintenance', () => {
+  it('runs private evidence cleanup in the scheduled handler', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    const key = `returns/${crypto.randomUUID()}.jpg`
+    await testDb.insert(returnEvidence).values({
+      orderId: order.id,
+      objectKey: key,
+      contentType: 'image/jpeg',
+      sizeBytes: 3,
+      expiresAt: new Date(Date.now() - 1_000),
+    })
+
+    await worker.scheduled({ scheduledTime: Date.now() } as ScheduledEvent, cronEnv())
+
+    expect(evidenceDelete).toHaveBeenCalledWith(key)
+    expect(scheduledClientEnd).toHaveBeenCalledTimes(1)
+  })
+
   it('does not resolve email configuration when no outbox row is due', async () => {
     await truncateAll()
     const fetchSpy = vi.fn<typeof fetch>()
