@@ -64,6 +64,7 @@ export const POLICIES = Object.freeze({
   orderCreateUserDay: policy({ scope: 'order-create-user-day', subjectKind: 'opaque', limit: 30, windowMs: DAY, retentionMs: 2 * DAY }),
   orderCreateIpHour: policy({ scope: 'order-create-ip-hour', subjectKind: 'opaque', limit: 30, windowMs: HOUR, retentionMs: DAY }),
   paymentWebhookInvalidIpMinute: policy({ scope: 'payment-webhook-invalid-ip-minute', subjectKind: 'opaque', limit: 120, windowMs: MINUTE, retentionMs: HOUR }),
+  paymentWebhookProviderGetGlobalMinute: policy({ scope: 'payment-webhook-provider-get-global-minute', subjectKind: 'opaque', limit: 60, windowMs: MINUTE, retentionMs: HOUR }),
 
   logoUploadPrincipalHour: policy({ scope: 'logo-upload-principal-hour', subjectKind: 'opaque', limit: 20, windowMs: HOUR, retentionMs: DAY }),
   logoUploadPrincipalDay: policy({ scope: 'logo-upload-principal-day', subjectKind: 'opaque', limit: 100, windowMs: DAY, retentionMs: 2 * DAY }),

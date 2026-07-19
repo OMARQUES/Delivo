@@ -7,6 +7,7 @@ import { resolveEmailConfig } from './email/config'
 import { dispatchDueOutbox } from './email/outbox.service'
 import { EmailDeliveryError, createResendSender } from './email/resend-sender'
 import { createPaymentProvider } from './payments/mercadopago'
+import { createProviderGetBudget } from './payments/provider-budget'
 import { cleanupIdentityState } from './services/identity-cleanup.service'
 import { cancelDueStoreAcceptanceOrders } from './services/order-status.service'
 import { runPaymentReconciliation } from './payments/reconciliation.service'
@@ -80,6 +81,7 @@ export default {
       if (provider) {
         const reconciliation = await runPaymentReconciliation(db, provider, now, {
           resolvePayerEmail: (email, userId) => resolvePayerEmail(env, email, userId),
+          providerBudget: createProviderGetBudget(db, env.RATE_LIMIT_HMAC_SECRET),
         }, { eagerPendingPix: shouldEagerlyRefreshPendingPix(env) })
         if (Object.values(reconciliation).some((count) => count > 0)) console.log('cron: pagamentos reconciliados', reconciliation)
       }

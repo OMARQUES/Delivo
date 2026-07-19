@@ -4,6 +4,7 @@ import type { Env } from '../env'
 import { paymentWebhookInbox, payments } from '../db/schema'
 import { createPaymentProvider } from './mercadopago'
 import { PaymentProviderError, type PaymentProvider } from './provider'
+import { createProviderGetBudget, type ProviderBudget } from './provider-budget'
 import { retryDisposition } from './retry'
 import { applyProviderSnapshot } from './transition.service'
 import { dispatchDuePushOutbox } from '../push/outbox.service'
@@ -65,6 +66,15 @@ async function markCohortRetry(db: Db, cohort: ResourceCohort, nextAttemptAt: Da
 }
 
 /**
+ * Release a cohort that could not consume provider budget. This is not a provider
+ * attempt: attempt counts and failure classification stay untouched; only the lease
+ * is cleared and the whole cohort is rescheduled for the next budget window.
+ */
+async function releaseCohortForBudget(db: Db, cohort: ResourceCohort, nextAttemptAt: Date, now: Date) {
+  await db.update(paymentWebhookInbox).set({ status: 'PENDING', nextAttemptAt, leaseOwner: null, leasedUntil: null, updatedAt: now }).where(inArray(paymentWebhookInbox.id, cohort.cohortIds))
+}
+
+/**
  * Claim exclusive active work for a resource. Marks a single representative row
  * PROCESSING (guarded by the partial unique index) and captures the immutable set of
  * currently-pending receipts for the resource plus their shared next attempt number.
@@ -97,11 +107,19 @@ async function claimResourceCohort(db: Db, inboxId: string, leaseOwner: string, 
   }
 }
 
-export type WebhookInboxProcessResult = 'CLAIMED' | 'NOT_CLAIMED'
+export type WebhookInboxProcessResult = 'CLAIMED' | 'NOT_CLAIMED' | 'BUDGET_DEFERRED'
 
-export async function processWebhookInboxItem(db: Db, provider: PaymentProvider, inboxId: string, leaseOwner: string, now: Date): Promise<WebhookInboxProcessResult> {
+export async function processWebhookInboxItem(db: Db, provider: PaymentProvider, budget: ProviderBudget, inboxId: string, leaseOwner: string, now: Date): Promise<WebhookInboxProcessResult> {
   const cohort = await claimResourceCohort(db, inboxId, leaseOwner, now)
   if (!cohort) return 'NOT_CLAIMED'
+
+  // One budget unit covers the whole authoritative refresh (getAccountId + getOrder).
+  // Charged only after a successful claim, immediately before the first provider call.
+  const decision = await budget.consume(now)
+  if (!decision.allowed) {
+    await releaseCohortForBudget(db, cohort, new Date(now.getTime() + decision.retryAfterSeconds * 1000), now)
+    return 'BUDGET_DEFERRED'
+  }
 
   try {
     const providerAccount = await provider.getAccountId()
@@ -138,7 +156,10 @@ export async function processWebhookInBackground(env: Env, inboxId: string, now:
   const { db, client } = createDb(env)
   try {
     const provider = createPaymentProvider(env)
-    if (provider) await processWebhookInboxItem(db, provider, inboxId, crypto.randomUUID(), now)
+    if (provider) {
+      const budget = createProviderGetBudget(db, env.RATE_LIMIT_HMAC_SECRET)
+      await processWebhookInboxItem(db, provider, budget, inboxId, crypto.randomUUID(), now)
+    }
     await dispatchDuePushOutbox(db, env, {
       limit: 10, externalRequestBudget: 11, concurrency: 3, now: new Date(),
     })

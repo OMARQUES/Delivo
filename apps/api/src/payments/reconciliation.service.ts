@@ -8,11 +8,13 @@ import type { PaymentProvider } from './provider'
 import { PaymentProviderError } from './provider'
 import { applyProviderSnapshot } from './transition.service'
 import { processWebhookInboxItem } from './webhook-inbox.service'
+import type { ProviderBudget } from './provider-budget'
 import { retryDisposition } from './retry'
 import { expireAwaitingPayment } from './cancellation.service'
 
 export type ReconciliationContext = {
   resolvePayerEmail: (userEmail: string | null, userId: string) => string
+  providerBudget: ProviderBudget
 }
 
 export type ReconciliationStage =
@@ -37,6 +39,7 @@ export type ReconciliationSummary = {
   dependenciesReviewed: number
   operationsReleased: number
   inboxProcessed: number
+  inboxDeferred: number
   operationsProcessed: number
   createsRecovered: number
   snapshotsRefreshed: number
@@ -145,7 +148,7 @@ export async function runPaymentReconciliation(
   const limits = options.limits ?? {}
   const eagerPendingPix = options.eagerPendingPix === true
   const capBy = (key: BoundedStage) => cap(limits[key], DEFAULT_RECONCILIATION_LIMITS[key])
-  const summary: ReconciliationSummary = { leasesRecovered: 0, dependenciesReviewed: 0, operationsReleased: 0, inboxProcessed: 0, operationsProcessed: 0, createsRecovered: 0, snapshotsRefreshed: 0, paymentsExpired: 0, reviewsRechecked: 0, stageFailures: 0 }
+  const summary: ReconciliationSummary = { leasesRecovered: 0, dependenciesReviewed: 0, operationsReleased: 0, inboxProcessed: 0, inboxDeferred: 0, operationsProcessed: 0, createsRecovered: 0, snapshotsRefreshed: 0, paymentsExpired: 0, reviewsRechecked: 0, stageFailures: 0 }
 
   if (stages.has('leases')) await runStage(summary, async () => { summary.leasesRecovered = await recoverLeases(db, now) })
   if (stages.has('dependencies')) await runStage(summary, async () => { summary.dependenciesReviewed = await propagateReviewedDependencies(db, now, capBy('operations')) })
@@ -153,8 +156,9 @@ export async function runPaymentReconciliation(
     const due = await db.select({ id: paymentWebhookInbox.id }).from(paymentWebhookInbox).where(and(eq(paymentWebhookInbox.status, 'PENDING'), or(isNull(paymentWebhookInbox.nextAttemptAt), lte(paymentWebhookInbox.nextAttemptAt, now)))).orderBy(asc(paymentWebhookInbox.nextAttemptAt), asc(paymentWebhookInbox.createdAt)).limit(capBy('inbox'))
     for (const row of due) {
       try {
-        const result = await processWebhookInboxItem(db, provider, row.id, crypto.randomUUID(), now)
+        const result = await processWebhookInboxItem(db, provider, context.providerBudget, row.id, crypto.randomUUID(), now)
         if (result === 'CLAIMED') summary.inboxProcessed++
+        else if (result === 'BUDGET_DEFERRED') summary.inboxDeferred++
       } catch { summary.stageFailures++ }
     }
   })

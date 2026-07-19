@@ -18,6 +18,7 @@ vi.mock('../src/db/client', async () => {
 import { app } from '../src/app'
 import { paymentWebhookInbox } from '../src/db/schema'
 import { enqueueWebhook, processWebhookInboxItem } from '../src/payments/webhook-inbox.service'
+import { createProviderGetBudget } from '../src/payments/provider-budget'
 import { PaymentProviderError } from '../src/payments/provider'
 import { verifyMercadoPagoSignature } from '../src/payments/webhook-signature'
 import type { PaymentProvider, ProviderOrderSnapshot } from '../src/payments/provider'
@@ -78,6 +79,8 @@ function req(type: string, signature: string, dataId = 'order-1', requestId = 'r
     body: JSON.stringify(officialNotificationBody()),
   }, env)
 }
+
+const allowBudget = { consume: async () => ({ allowed: true, retryAfterSeconds: 0 }) }
 
 function provider(overrides: Partial<PaymentProvider> = {}): PaymentProvider {
   const snapshot: ProviderOrderSnapshot = {
@@ -201,6 +204,32 @@ describe('POST /webhooks/mercadopago', () => {
     expect(noSecret.status).toBe(503)
   })
 
+  it('still returns 200 and durably persists when the provider budget is exhausted', async () => {
+    // A configured provider whose background refresh will be deferred by the budget.
+    const budgetEnv = { ...env, MP_ACCESS_TOKEN: 'test-token', MP_APPLICATION_ID: 'app', MP_ACCOUNT_ID: 'acct', MP_LIVE_MODE: 'false' as const }
+    const now = new Date()
+    const budget = createProviderGetBudget(testDb, env.RATE_LIMIT_HMAC_SECRET)
+    for (let i = 0; i < 60; i++) await budget.consume(now)
+    // Any external provider call would be a bug: the budget must defer first.
+    const fetchSpy = vi.fn<typeof fetch>(async () => { throw new Error('provider must not be called when budget is exhausted') })
+    vi.stubGlobal('fetch', fetchSpy)
+
+    const signature = await freshSignature('order-1', 'budget-exhausted')
+    const pending: Promise<unknown>[] = []
+    const executionCtx = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise) }, passThroughOnException: () => {} } as ExecutionContext
+    const response = await app.fetch(new Request('http://localhost/webhooks/mercadopago?type=order&data.id=order-1', {
+      method: 'POST',
+      headers: { 'x-signature': signature, 'x-request-id': 'budget-exhausted' },
+    }), budgetEnv, executionCtx)
+    await Promise.all(pending)
+
+    expect(response.status).toBe(200)
+    const rows = await testDb.select().from(paymentWebhookInbox)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.status).toBe('PENDING')
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it('uses and closes a distinct background database client', async () => {
     const signature = await freshSignature('order-1', 'background-1')
     const pending: Promise<unknown>[] = []
@@ -220,7 +249,7 @@ describe('webhook inbox processor', () => {
   it('marks unknown provider Order for review', async () => {
     const now = new Date()
     const queued = await enqueueWebhook(testDb, { topic: 'order', resourceId: 'order-1', requestId: 'req-1', signatureTimestamp: '1' }, now)
-    await processWebhookInboxItem(testDb, provider(), queued.id, 'lease-1', now)
+    await processWebhookInboxItem(testDb, provider(), allowBudget, queued.id, 'lease-1', now)
     const [row] = await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.id, queued.id))
     expect(row?.status).toBe('REVIEW_REQUIRED')
     expect(row?.failureClass).toBe('UNKNOWN_ORDER')
@@ -231,7 +260,7 @@ describe('webhook inbox processor', () => {
     const queued = await enqueueWebhook(testDb, { topic: 'order', resourceId: 'order-1', requestId: 'attempt-eight', signatureTimestamp: '1' }, now)
     await testDb.update(paymentWebhookInbox).set({ attemptCount: 7 }).where(eq(paymentWebhookInbox.id, queued.id))
     const failing = provider({ getOrder: vi.fn(async () => { throw new PaymentProviderError('PROVIDER_UNAVAILABLE') }) })
-    await expect(processWebhookInboxItem(testDb, failing, queued.id, 'worker-a', now)).resolves.toBe('CLAIMED')
+    await expect(processWebhookInboxItem(testDb, failing, allowBudget, queued.id, 'worker-a', now)).resolves.toBe('CLAIMED')
     expect((await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.id, queued.id)))[0]).toMatchObject({
       status: 'REVIEW_REQUIRED',
       attemptCount: 8,

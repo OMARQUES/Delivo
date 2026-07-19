@@ -6,6 +6,9 @@ import { createOrder } from '../src/services/order.service'
 import { updateStore } from '../src/services/store.service'
 import { orderEvents, orders, paymentOperations, paymentWebhookInbox, payments, pushOutbox } from '../src/db/schema'
 import { enqueueWebhook, processWebhookInboxItem } from '../src/payments/webhook-inbox.service'
+import { createProviderGetBudget, PROVIDER_BUDGET_SUBJECT } from '../src/payments/provider-budget'
+import { POLICIES } from '../src/security/rate-limit-policies'
+import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { runPaymentReconciliation, type ReconciliationOptions, type ReconciliationStage } from '../src/payments/reconciliation.service'
 import { PaymentProviderError, type PaymentProvider, type ProviderOrderSnapshot } from '../src/payments/provider'
 import { enqueuePaymentOperation } from '../src/payments/operation-queue.service'
@@ -46,7 +49,8 @@ function provider(overrides: Partial<PaymentProvider> = {}, payment?: typeof pay
   return { getAccountId: vi.fn(async () => 'account-test'), getOrder: vi.fn(async () => base), searchOrders: vi.fn(async () => []), createOrder: vi.fn(), cancelOrder: vi.fn(), refundOrder: vi.fn(), refundPartial: vi.fn(), ...overrides } as PaymentProvider
 }
 
-const context = { resolvePayerEmail: (email: string | null) => email ?? 'masked@test.local' }
+const allowBudget = { consume: async () => ({ allowed: true, retryAfterSeconds: 0 }) }
+const context = { resolvePayerEmail: (email: string | null) => email ?? 'masked@test.local', providerBudget: allowBudget }
 const only = (...stages: ReconciliationStage[]): ReconciliationOptions => ({ stages, limits: { inbox: 1, operations: 1, creates: 1, snapshots: 1, expirations: 1, reviews: 1 } })
 const stages = ['leases', 'dependencies', 'inbox', 'creates', 'snapshots', 'expirations', 'operations', 'reviews'] as const
 
@@ -373,6 +377,7 @@ describe('payment reconciliation', () => {
       dependenciesReviewed: 0,
       operationsReleased: 0,
       inboxProcessed: 0,
+      inboxDeferred: 0,
       operationsProcessed: 0,
       createsRecovered: 0,
       snapshotsRefreshed: 0,
@@ -751,8 +756,8 @@ describe('webhook resource serialization and coalescing', () => {
     const getOrder = vi.fn(async () => snapshot(payment, approvedPatch))
     const fake = provider({ getOrder }, payment)
 
-    expect(await processWebhookInboxItem(testDb, fake, r1.id, 'A', now)).toBe('CLAIMED')
-    expect(await processWebhookInboxItem(testDb, fake, r2.id, 'B', now)).toBe('NOT_CLAIMED')
+    expect(await processWebhookInboxItem(testDb, fake, allowBudget, r1.id, 'A', now)).toBe('CLAIMED')
+    expect(await processWebhookInboxItem(testDb, fake, allowBudget, r2.id, 'B', now)).toBe('NOT_CLAIMED')
 
     expect(getOrder).toHaveBeenCalledTimes(1)
     const rows = await inboxByResource(resourceId)
@@ -770,8 +775,8 @@ describe('webhook resource serialization and coalescing', () => {
     const fake = provider({ getOrder }, payment)
 
     const results = await Promise.all([
-      processWebhookInboxItem(testDb, fake, r1.id, 'A', now),
-      processWebhookInboxItem(testDb, fake, r2.id, 'B', now),
+      processWebhookInboxItem(testDb, fake, allowBudget, r1.id, 'A', now),
+      processWebhookInboxItem(testDb, fake, allowBudget, r2.id, 'B', now),
     ])
 
     expect(results.filter((r) => r === 'CLAIMED')).toHaveLength(1)
@@ -791,7 +796,7 @@ describe('webhook resource serialization and coalescing', () => {
     const getOrder = vi.fn(async () => { await gate; return snapshot(payment, approvedPatch) })
     const fake = provider({ getOrder }, payment)
 
-    const inFlight = processWebhookInboxItem(testDb, fake, r1.id, 'A', now)
+    const inFlight = processWebhookInboxItem(testDb, fake, allowBudget, r1.id, 'A', now)
     await vi.waitFor(() => expect(getOrder).toHaveBeenCalledTimes(1))
     const r2 = await enqueueFor(resourceId, 'late-2', now)
     release()
@@ -801,7 +806,7 @@ describe('webhook resource serialization and coalescing', () => {
     expect(afterFirst['late-1']).toBe('PROCESSED')
     expect(afterFirst['late-2']).toBe('PENDING')
 
-    expect(await processWebhookInboxItem(testDb, fake, r2.id, 'B', now)).toBe('CLAIMED')
+    expect(await processWebhookInboxItem(testDb, fake, allowBudget, r2.id, 'B', now)).toBe('CLAIMED')
     expect(getOrder).toHaveBeenCalledTimes(2)
   })
 
@@ -814,7 +819,7 @@ describe('webhook resource serialization and coalescing', () => {
     const getOrder = vi.fn(async () => { throw new PaymentProviderError('PROVIDER_UNAVAILABLE') })
     const fake = provider({ getOrder }, payment)
 
-    await expect(processWebhookInboxItem(testDb, fake, r2.id, 'A', now)).rejects.toBeInstanceOf(PaymentProviderError)
+    await expect(processWebhookInboxItem(testDb, fake, allowBudget, r2.id, 'A', now)).rejects.toBeInstanceOf(PaymentProviderError)
 
     expect(getOrder).toHaveBeenCalledTimes(1)
     const rows = await inboxByResource(resourceId)
@@ -834,7 +839,7 @@ describe('webhook resource serialization and coalescing', () => {
     const fake = provider({ getOrder }, payment)
 
     // Claim via the lower-attempt duplicate; the cohort still exhausts at eight.
-    expect(await processWebhookInboxItem(testDb, fake, r2.id, 'B', now)).toBe('CLAIMED')
+    expect(await processWebhookInboxItem(testDb, fake, allowBudget, r2.id, 'B', now)).toBe('CLAIMED')
     const rows = await inboxByResource(resourceId)
     expect(rows.every((row) => row.status === 'REVIEW_REQUIRED' && row.attemptCount === 8 && row.failureClass === 'RETRY_EXHAUSTED')).toBe(true)
   })
@@ -849,14 +854,116 @@ describe('webhook resource serialization and coalescing', () => {
     const getOrder = vi.fn(async () => snapshot(payment, approvedPatch))
     const fake = provider({ getOrder }, payment)
 
-    expect(await processWebhookInboxItem(testDb, fake, waiting.id, 'B', now)).toBe('NOT_CLAIMED')
+    expect(await processWebhookInboxItem(testDb, fake, allowBudget, waiting.id, 'B', now)).toBe('NOT_CLAIMED')
     expect(getOrder).not.toHaveBeenCalled()
 
     await testDb.update(paymentWebhookInbox).set({ leasedUntil: new Date(now.getTime() - 1) }).where(eq(paymentWebhookInbox.id, active.id))
     await runPaymentReconciliation(testDb, provider({ getOrder }, payment), now, context, only('leases'))
 
-    expect(await processWebhookInboxItem(testDb, fake, waiting.id, 'B', now)).toBe('CLAIMED')
+    expect(await processWebhookInboxItem(testDb, fake, allowBudget, waiting.id, 'B', now)).toBe('CLAIMED')
     expect(getOrder).toHaveBeenCalledTimes(1)
     expect((await inboxByResource(resourceId)).every((row) => row.status === 'PROCESSED')).toBe(true)
+  })
+})
+
+describe('webhook provider budget', () => {
+  async function enqueueFor(resourceId: string, requestId: string, now: Date) {
+    return enqueueWebhook(testDb, { topic: 'order', resourceId, requestId, signatureTimestamp: '1' }, now)
+  }
+
+  it('does not consume budget for a duplicate or lost claim', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const active = await enqueueFor(resourceId, 'budget-active', now)
+    const waiting = await enqueueFor(resourceId, 'budget-waiting', now)
+    // An active lease already owns the resource, so the second claim loses.
+    await testDb.update(paymentWebhookInbox).set({ status: 'PROCESSING', leaseOwner: 'holder', leasedUntil: new Date(now.getTime() + 5 * 60_000) }).where(eq(paymentWebhookInbox.id, active.id))
+    const consume = vi.fn(async () => ({ allowed: true, retryAfterSeconds: 0 }))
+
+    expect(await processWebhookInboxItem(testDb, provider({}, payment), { consume }, waiting.id, 'B', now)).toBe('NOT_CLAIMED')
+    expect(consume).not.toHaveBeenCalled()
+  })
+
+  it('consumes exactly one unit per claimed cohort before any provider call', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const r1 = await enqueueFor(resourceId, 'budget-one-1', now)
+    await enqueueFor(resourceId, 'budget-one-2', now)
+    const getAccountId = vi.fn(async () => 'account-test')
+    const getOrder = vi.fn(async () => snapshot(payment, { orderStatus: 'processed', orderStatusDetail: 'accredited', transactionStatus: 'processed' }))
+    let consumedBefore = 0
+    const consume = vi.fn(async () => { consumedBefore = getAccountId.mock.calls.length + getOrder.mock.calls.length; return { allowed: true, retryAfterSeconds: 0 } })
+
+    expect(await processWebhookInboxItem(testDb, provider({ getAccountId, getOrder }, payment), { consume }, r1.id, 'A', now)).toBe('CLAIMED')
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(consumedBefore).toBe(0) // charged before the first provider call
+    expect(getOrder).toHaveBeenCalledTimes(1)
+    expect((await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.resourceId, resourceId))).every((row) => row.status === 'PROCESSED')).toBe(true)
+  })
+
+  it('defers a claimed cohort when budget is denied without touching provider or attempts', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const r1 = await enqueueFor(resourceId, 'deny-1', now)
+    const r2 = await enqueueFor(resourceId, 'deny-2', now)
+    await testDb.update(paymentWebhookInbox).set({ attemptCount: 3 }).where(eq(paymentWebhookInbox.id, r1.id))
+    const getAccountId = vi.fn(async () => 'account-test')
+    const getOrder = vi.fn()
+    const fake = provider({ getAccountId, getOrder }, payment)
+    const consume = vi.fn(async () => ({ allowed: false, retryAfterSeconds: 42 }))
+
+    expect(await processWebhookInboxItem(testDb, fake, { consume }, r1.id, 'A', now)).toBe('BUDGET_DEFERRED')
+
+    expect(getAccountId).not.toHaveBeenCalled()
+    expect(getOrder).not.toHaveBeenCalled()
+    const rows = await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.resourceId, resourceId))
+    expect(rows.every((row) => row.status === 'PENDING' && row.leaseOwner === null && row.leasedUntil === null)).toBe(true)
+    // Attempt counts unchanged: this was not a provider attempt.
+    expect(rows.find((row) => row.id === r1.id)!.attemptCount).toBe(3)
+    expect(rows.find((row) => row.id === r2.id)!.attemptCount).toBe(0)
+    // Rescheduled from the limiter retry delay.
+    expect(rows.every((row) => row.nextAttemptAt!.getTime() === now.getTime() + 42_000)).toBe(true)
+    expect((await testDb.select().from(payments).where(eq(payments.id, payment.id)))[0]).toMatchObject({ status: 'PENDING', reconciliationState: 'PENDING' })
+  })
+
+  it('reports a scheduled budget defer separately from stage failures', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    await enqueueFor(payment.providerOrderId!, 'defer-count', now)
+    const denyContext = { ...context, providerBudget: { consume: async () => ({ allowed: false, retryAfterSeconds: 5 }) } }
+    const getOrder = vi.fn()
+    const summary = await runPaymentReconciliation(testDb, provider({ getOrder }, payment), now, denyContext, only('inbox'))
+    expect(summary.inboxDeferred).toBe(1)
+    expect(summary.inboxProcessed).toBe(0)
+    expect(summary.stageFailures).toBe(0)
+    expect(getOrder).not.toHaveBeenCalled()
+  })
+
+  it('shares one global bucket of 60 units per minute and reopens the next minute', async () => {
+    const budget = createProviderGetBudget(testDb, 'budget-secret')
+    const minute = new Date('2026-07-19T12:00:00.000Z')
+    for (let i = 0; i < 60; i++) {
+      expect((await budget.consume(minute)).allowed).toBe(true)
+    }
+    const denied = await budget.consume(minute)
+    expect(denied.allowed).toBe(false)
+    expect(denied.retryAfterSeconds).toBeGreaterThan(0)
+    // A fresh isolate over the same DB and subject sees the same exhausted bucket.
+    const other = createProviderGetBudget(testDb, 'budget-secret')
+    expect((await other.consume(minute)).allowed).toBe(false)
+    // The following minute reopens.
+    expect((await budget.consume(new Date(minute.getTime() + 60_000))).allowed).toBe(true)
+  })
+
+  it('binds the global budget to the fixed policy and opaque subject', async () => {
+    const limiter = new PostgresRateLimiter(testDb, 'budget-secret')
+    const minute = new Date('2026-07-19T13:00:00.000Z')
+    // Draining the raw policy/subject exhausts the adapter: they are the same bucket.
+    for (let i = 0; i < 60; i++) await limiter.consume(POLICIES.paymentWebhookProviderGetGlobalMinute, PROVIDER_BUDGET_SUBJECT, minute)
+    const budget = createProviderGetBudget(testDb, 'budget-secret')
+    expect((await budget.consume(minute)).allowed).toBe(false)
   })
 })
