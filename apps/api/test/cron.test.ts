@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, afterEach, afterAll, describe, expect, it, vi } 
 import { createActiveStoreTestFixture, type StoreFixtureInput, migrateTestDb, truncateAll, testDb, closeTestDb } from './helpers/test-db'
 
 const scheduledClientEnd = vi.hoisted(() => vi.fn(async () => {}))
-const evidenceDelete = vi.hoisted(() => vi.fn(async (_key: string) => undefined))
+const evidenceDelete = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock('../src/db/client', async () => {
   const actual = await vi.importActual<typeof import('../src/db/client')>('../src/db/client')
   return { ...actual, createDb: () => ({ db: testDb, client: { end: scheduledClientEnd } }) }

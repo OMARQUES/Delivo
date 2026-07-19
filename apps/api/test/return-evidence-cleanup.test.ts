@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser,
   migrateTestDb, testDb, truncateAll,
@@ -17,7 +17,7 @@ let storeId: string
 let customerId: string
 let driverId: string
 
-const deleteObject = vi.fn(async (_key: string) => undefined)
+const deleteObject = vi.fn(async () => undefined)
 const bucket = { delete: deleteObject } as unknown as R2Bucket
 
 beforeAll(async () => {
