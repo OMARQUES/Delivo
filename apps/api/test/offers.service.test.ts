@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createActiveStoreTestFixture, closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
 import { createVerifiedTestAccount } from './helpers/test-db'
@@ -99,20 +99,28 @@ describe('serviço de ofertas', () => {
   })
 
   it('dispensa sem ocupar vaga e cria novo vínculo preservando removido', async () => {
-    const dismissed = await weekly(storeA)
-    await dismissOffer(testDb, drivers[0]!, dismissed.id)
-    expect((await testDb.select().from(driverOffers).where(eq(driverOffers.id, dismissed.id)))[0]!.acceptedCount).toBe(0)
-    expect(await listOpenOffers(testDb, drivers[0]!)).toHaveLength(0)
+    // Freeze only the civil-date clock so the dated recurrence stays current regardless
+    // of the real date. postgres.js timers stay real; restore in finally.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-07-18T12:00:00.000Z'))
+    try {
+      const dismissed = await weekly(storeA)
+      await dismissOffer(testDb, drivers[0]!, dismissed.id)
+      expect((await testDb.select().from(driverOffers).where(eq(driverOffers.id, dismissed.id)))[0]!.acceptedCount).toBe(0)
+      expect(await listOpenOffers(testDb, drivers[0]!)).toHaveLength(0)
 
-    const old = await testDb.insert(storeDrivers).values({ storeId: storeB, driverUserId: drivers[0]!, status: 'REMOVED' }).returning()
-    const dated = await createOffer(testDb, storeB, { dailyRateCents: 9_000, perDeliveryCents: 900, slots: 1,
-      start: '17:00', end: '03:00', recurrence: { kind: 'DATES', dates: ['2026-07-18'] },
-    })
-    const accepted = await acceptOffer(testDb, drivers[0]!, dated.id)
-    expect(accepted.link.id).not.toBe(old[0]!.id)
-    expect(accepted.link).toMatchObject({ status: 'CONFIRMED', schedule: [{ date: '2026-07-18', start: '17:00', end: '03:00' }] })
-    expect(accepted.link.expiresAt).toEqual(new Date('2026-07-19T06:00:00.000Z'))
-    expect(await testDb.select().from(storeDrivers).where(eq(storeDrivers.driverUserId, drivers[0]!))).toHaveLength(2)
+      const old = await testDb.insert(storeDrivers).values({ storeId: storeB, driverUserId: drivers[0]!, status: 'REMOVED' }).returning()
+      const dated = await createOffer(testDb, storeB, { dailyRateCents: 9_000, perDeliveryCents: 900, slots: 1,
+        start: '17:00', end: '03:00', recurrence: { kind: 'DATES', dates: ['2026-07-18'] },
+      })
+      const accepted = await acceptOffer(testDb, drivers[0]!, dated.id)
+      expect(accepted.link.id).not.toBe(old[0]!.id)
+      expect(accepted.link).toMatchObject({ status: 'CONFIRMED', schedule: [{ date: '2026-07-18', start: '17:00', end: '03:00' }] })
+      expect(accepted.link.expiresAt).toEqual(new Date('2026-07-19T06:00:00.000Z'))
+      expect(await testDb.select().from(storeDrivers).where(eq(storeDrivers.driverUserId, drivers[0]!))).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('oculta vínculo expirado e impede novo turno', async () => {

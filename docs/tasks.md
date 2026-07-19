@@ -886,17 +886,28 @@ authoritative provider GET before financial transitions.
 - [ ] Official Mercado Pago webhook test and sandbox order notification pass.
       (Manual provider smoke; external, requires explicit authorization.)
 
-**Verification evidence (2026-07-19, commit `acddb05`, branch
-`fix/mercado-pago-webhook-security`):**
+**Post-review hardening (2026-07-19):**
+
+- Crash safety: the shared cohort attempt is now persisted (`stampCohortAttempt`)
+  after the budget is granted and before the first provider call, so a Worker crash
+  mid-refresh recovers to `PENDING` with the advanced count instead of replaying the
+  same attempt forever. A denied budget still does not increment.
+- Lease recovery: `recoverLeases` now also returns `PROCESSING` rows with a null owner
+  or null expiry to `PENDING`, and migration `0036_tan_echo` preserves as `PROCESSING`
+  only a valid, still-future lease; every invalid/duplicate lease is normalized to
+  `PENDING`. This prevents a broken lease from blocking a resource via the partial
+  unique index.
+
+**Verification evidence (2026-07-19, branch `fix/mercado-pago-webhook-security`):**
 
 - Migration `0036_tan_echo` applied to the local dev database; partial index present.
-- Focused suites PASS: `webhooks.routes.test.ts`, `payment-reconciliation.test.ts`,
-  `rate-limit.test.ts`, `rate-limit-key.test.ts`, `mercadopago.test.ts`,
-  `payment-snapshot-validation.test.ts`, `payment-operation.service.test.ts`,
-  `cron.test.ts` (230 tests).
-- Repository gate PASS: `pnpm typecheck`, `pnpm lint`, `pnpm build`,
-  `git diff --check`. Full `pnpm test` PASS except one pre-existing, date-flaky
-  `offers.service.test.ts` failure unrelated to this task (present at baseline).
+- Focused payment/security suites PASS — 8 files, **229 tests**:
+  `webhooks.routes.test.ts`, `payment-reconciliation.test.ts`, `rate-limit.test.ts`,
+  `rate-limit-key.test.ts`, `mercadopago.test.ts`, `payment-snapshot-validation.test.ts`,
+  `payment-operation.service.test.ts`, `cron.test.ts`.
+- Repository gate PASS: `pnpm typecheck`, `pnpm lint`, `pnpm build`, `git diff --check`,
+  full `pnpm test` (green after `TEST-CLOCK-01` fixed the previously failing
+  `offers.service.test.ts`).
 - API staging dry-run PASS: `wrangler deploy --env staging --dry-run` (no deploy).
 - Idempotency PASS in tests: identical request retry keeps one receipt; a distinct
   request ID for the same resource is coalesced into one provider lookup with no
@@ -1252,7 +1263,30 @@ review and `git diff --check` passed.
 
 ---
 
-## Product-flow backlog retained from prior planning
+### TEST-CLOCK-01 — Temporal determinism in offer acceptance test
+
+**Status:** `DONE`
+**Priority:** P1 test hygiene (blocked the full `pnpm test` gate).
+**Origin:** discovered during SEC-WEBHOOK-01 review on 2026-07-19.
+
+**Objective:** make `offers.service.test.ts` deterministic regardless of the real
+date so the full test gate is not falsely red.
+
+**Root cause:** the test "dispensa sem ocupar vaga e cria novo vínculo preservando
+removido" pinned the dated recurrence to `2026-07-18`. `acceptOffer` rejects dated
+offers whose only date is before the São Paulo civil date, so once the wall clock
+passed 2026-07-18 the test failed with `Oferta expirada` (also reproducible on
+`main`).
+
+**Scope:** the single affected test; no product behavior change. Freeze the clock
+rather than substitute another future fixed date.
+
+**Acceptance criteria:** the test passes at any real date; the frozen clock is
+restored afterward; no other offer test regresses.
+
+**Verification evidence (2026-07-19):** the test now freezes `Date` to
+`2026-07-18T12:00:00Z` for that case and restores real timers afterward; the offers
+suite and the full `pnpm test` gate pass.
 
 ### UX-EMAIL-01 — Email confirmation handoff
 

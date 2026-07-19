@@ -205,29 +205,37 @@ describe('POST /webhooks/mercadopago', () => {
   })
 
   it('still returns 200 and durably persists when the provider budget is exhausted', async () => {
-    // A configured provider whose background refresh will be deferred by the budget.
-    const budgetEnv = { ...env, MP_ACCESS_TOKEN: 'test-token', MP_APPLICATION_ID: 'app', MP_ACCOUNT_ID: 'acct', MP_LIVE_MODE: 'false' as const }
-    const now = new Date()
-    const budget = createProviderGetBudget(testDb, env.RATE_LIMIT_HMAC_SECRET)
-    for (let i = 0; i < 60; i++) await budget.consume(now)
-    // Any external provider call would be a bug: the budget must defer first.
-    const fetchSpy = vi.fn<typeof fetch>(async () => { throw new Error('provider must not be called when budget is exhausted') })
-    vi.stubGlobal('fetch', fetchSpy)
+    // Freeze only Date so the pre-exhaust window and the route's real-clock read land in
+    // the same rate-limit minute; postgres.js timers stay real. Restore in finally.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-07-19T12:00:00.000Z'))
+    try {
+      // A configured provider whose background refresh will be deferred by the budget.
+      const budgetEnv = { ...env, MP_ACCESS_TOKEN: 'test-token', MP_APPLICATION_ID: 'app', MP_ACCOUNT_ID: 'acct', MP_LIVE_MODE: 'false' as const }
+      const now = new Date()
+      const budget = createProviderGetBudget(testDb, env.RATE_LIMIT_HMAC_SECRET)
+      for (let i = 0; i < 60; i++) await budget.consume(now)
+      // Any external provider call would be a bug: the budget must defer first.
+      const fetchSpy = vi.fn<typeof fetch>(async () => { throw new Error('provider must not be called when budget is exhausted') })
+      vi.stubGlobal('fetch', fetchSpy)
 
-    const signature = await freshSignature('order-1', 'budget-exhausted')
-    const pending: Promise<unknown>[] = []
-    const executionCtx = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise) }, passThroughOnException: () => {} } as ExecutionContext
-    const response = await app.fetch(new Request('http://localhost/webhooks/mercadopago?type=order&data.id=order-1', {
-      method: 'POST',
-      headers: { 'x-signature': signature, 'x-request-id': 'budget-exhausted' },
-    }), budgetEnv, executionCtx)
-    await Promise.all(pending)
+      const signature = await freshSignature('order-1', 'budget-exhausted')
+      const pending: Promise<unknown>[] = []
+      const executionCtx = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise) }, passThroughOnException: () => {} } as ExecutionContext
+      const response = await app.fetch(new Request('http://localhost/webhooks/mercadopago?type=order&data.id=order-1', {
+        method: 'POST',
+        headers: { 'x-signature': signature, 'x-request-id': 'budget-exhausted' },
+      }), budgetEnv, executionCtx)
+      await Promise.all(pending)
 
-    expect(response.status).toBe(200)
-    const rows = await testDb.select().from(paymentWebhookInbox)
-    expect(rows).toHaveLength(1)
-    expect(rows[0]!.status).toBe('PENDING')
-    expect(fetchSpy).not.toHaveBeenCalled()
+      expect(response.status).toBe(200)
+      const rows = await testDb.select().from(paymentWebhookInbox)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]!.status).toBe('PENDING')
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('uses and closes a distinct background database client', async () => {

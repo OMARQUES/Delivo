@@ -59,7 +59,10 @@ function cap(value: number | undefined, fallback: number) {
 }
 
 async function recoverLeases(db: Db, now: Date): Promise<number> {
-  const inbox = await db.update(paymentWebhookInbox).set({ status: 'PENDING', leaseOwner: null, leasedUntil: null, nextAttemptAt: now, updatedAt: now }).where(and(eq(paymentWebhookInbox.status, 'PROCESSING'), lte(paymentWebhookInbox.leasedUntil, now))).returning({ id: paymentWebhookInbox.id })
+  // Recover any PROCESSING row that is not protected by a live lease: an expired lease,
+  // or a malformed lease with a null owner/expiry. Otherwise the partial unique index
+  // would let one broken row block its resource forever.
+  const inbox = await db.update(paymentWebhookInbox).set({ status: 'PENDING', leaseOwner: null, leasedUntil: null, nextAttemptAt: now, updatedAt: now }).where(and(eq(paymentWebhookInbox.status, 'PROCESSING'), or(isNull(paymentWebhookInbox.leasedUntil), isNull(paymentWebhookInbox.leaseOwner), lte(paymentWebhookInbox.leasedUntil, now)))).returning({ id: paymentWebhookInbox.id })
   const ops = await db.update(paymentOperations).set({ status: 'PENDING', leaseOwner: null, leasedUntil: null, nextAttemptAt: now, updatedAt: now }).where(and(eq(paymentOperations.status, 'PROCESSING'), lte(paymentOperations.leasedUntil, now))).returning({ id: paymentOperations.id })
   return inbox.length + ops.length
 }

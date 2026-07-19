@@ -75,6 +75,16 @@ async function releaseCohortForBudget(db: Db, cohort: ResourceCohort, nextAttemp
 }
 
 /**
+ * Persist the shared cohort attempt number BEFORE any external provider call. If the
+ * Worker dies mid-flight, lease recovery then returns the row to PENDING with the
+ * already-advanced count, so repeated interruptions still march toward the retry limit
+ * instead of re-issuing provider calls forever at the same attempt.
+ */
+async function stampCohortAttempt(db: Db, cohort: ResourceCohort, now: Date) {
+  await db.update(paymentWebhookInbox).set({ attemptCount: cohort.attempt, updatedAt: now }).where(inArray(paymentWebhookInbox.id, cohort.cohortIds))
+}
+
+/**
  * Claim exclusive active work for a resource. Marks a single representative row
  * PROCESSING (guarded by the partial unique index) and captures the immutable set of
  * currently-pending receipts for the resource plus their shared next attempt number.
@@ -120,6 +130,10 @@ export async function processWebhookInboxItem(db: Db, provider: PaymentProvider,
     await releaseCohortForBudget(db, cohort, new Date(now.getTime() + decision.retryAfterSeconds * 1000), now)
     return 'BUDGET_DEFERRED'
   }
+
+  // Durably advance the attempt before spending the external call, so a crash after the
+  // call cannot replay it indefinitely at the same attempt.
+  await stampCohortAttempt(db, cohort, now)
 
   try {
     const providerAccount = await provider.getAccountId()

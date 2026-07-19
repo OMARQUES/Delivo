@@ -967,3 +967,67 @@ describe('webhook provider budget', () => {
     expect((await budget.consume(minute)).allowed).toBe(false)
   })
 })
+
+describe('webhook lease recovery and crash safety', () => {
+  const approvedPatch = { orderStatus: 'processed', orderStatusDetail: 'accredited', transactionStatus: 'processed' } as const
+
+  async function enqueueFor(resourceId: string, requestId: string, now: Date) {
+    return enqueueWebhook(testDb, { topic: 'order', resourceId, requestId, signatureTimestamp: '1' }, now)
+  }
+
+  it('persists the advanced attempt before the first provider call', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const resourceId = payment.providerOrderId!
+    const r1 = await enqueueFor(resourceId, 'stamp-1', now)
+    await enqueueFor(resourceId, 'stamp-2', now)
+    let attemptWhenProviderCalled = -1
+    const getAccountId = vi.fn(async () => {
+      const [row] = await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.id, r1.id))
+      attemptWhenProviderCalled = row!.attemptCount
+      return 'account-test'
+    })
+    const getOrder = vi.fn(async () => snapshot(payment, approvedPatch))
+
+    await processWebhookInboxItem(testDb, provider({ getAccountId, getOrder }, payment), allowBudget, r1.id, 'A', now)
+
+    expect(attemptWhenProviderCalled).toBe(1)
+    const rows = await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.resourceId, resourceId))
+    expect(rows.every((row) => row.attemptCount === 1)).toBe(true)
+  })
+
+  it('does not lose the attempt increment when a crash interrupts an in-flight refresh', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const r1 = await enqueueFor(payment.providerOrderId!, 'crash-1', now)
+    // Crash mid-refresh: attempt already stamped, lease expired, still PROCESSING.
+    await testDb.update(paymentWebhookInbox).set({ status: 'PROCESSING', attemptCount: 3, leaseOwner: 'dead-worker', leasedUntil: new Date(now.getTime() - 1) }).where(eq(paymentWebhookInbox.id, r1.id))
+
+    await runPaymentReconciliation(testDb, provider({}, payment), now, context, only('leases'))
+    const recovered = (await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.id, r1.id)))[0]!
+    expect(recovered.status).toBe('PENDING')
+    expect(recovered.attemptCount).toBe(3) // preserved, not reset
+
+    const getOrder = vi.fn(async () => { throw new PaymentProviderError('PROVIDER_UNAVAILABLE') })
+    await expect(processWebhookInboxItem(testDb, provider({ getOrder }, payment), allowBudget, r1.id, 'B', now)).rejects.toBeInstanceOf(PaymentProviderError)
+    // The interrupted attempt advanced durably: the next real attempt is 4, not a replay of 3.
+    expect((await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.id, r1.id)))[0]!.attemptCount).toBe(4)
+  })
+
+  it('recovers a PROCESSING row with a missing lease so its resource is processable again', async () => {
+    const now = new Date()
+    const payment = await pendingPayment()
+    const r1 = await enqueueFor(payment.providerOrderId!, 'no-lease-1', now)
+    // A PROCESSING row with a null lease would otherwise block the resource forever
+    // through the partial unique index.
+    await testDb.update(paymentWebhookInbox).set({ status: 'PROCESSING', leaseOwner: null, leasedUntil: null }).where(eq(paymentWebhookInbox.id, r1.id))
+
+    const summary = await runPaymentReconciliation(testDb, provider({}, payment), now, context, only('leases'))
+    expect(summary.leasesRecovered).toBeGreaterThanOrEqual(1)
+    expect((await testDb.select().from(paymentWebhookInbox).where(eq(paymentWebhookInbox.id, r1.id)))[0]!.status).toBe('PENDING')
+
+    const getOrder = vi.fn(async () => snapshot(payment, approvedPatch))
+    expect(await processWebhookInboxItem(testDb, provider({ getOrder }, payment), allowBudget, r1.id, 'B', now)).toBe('CLAIMED')
+    expect(getOrder).toHaveBeenCalledTimes(1)
+  })
+})
