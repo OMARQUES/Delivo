@@ -926,16 +926,30 @@ this evidence.
 
 ### SEC-MEDIA-01 — Private return evidence lifecycle
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P0 before real return evidence
 **Origin:** SEC-06.
 
-**Execution evidence (2026-07-19):** implementation started on branch
-`feat/private-return-evidence` (isolated worktree). Baseline before any change:
-full test suites green — API 967/967, web 103/103, driver 42/42. Pre-existing
-ignored/untracked local files (`apps/driver/.env.development`,
-`apps/web/.env.development`, `localhostDriver.har`, `localhostStore.har`) were
-recorded and left untouched.
+**Execution evidence (2026-07-19):** implementation completed on isolated branch
+`feat/private-return-evidence`. Commits `307ec96`, `655b104`, `0b9f5a9`,
+`9fc5b50`, `b9dfec9`, `804c079`, and `21e0592` cover schema/config, private
+uploads and projections, authenticated audited reads, leased cleanup, secure
+frontend blobs, and verification-only test fixes. Automated evidence: shared
+165/165, API 1,017/1,017, Driver 44/44, Web 106/106; `pnpm typecheck`,
+`pnpm lint`, `pnpm build`, `git diff --check`, API `cf-typegen`, and staging
+dry-run all pass. A disposable empty local database migrated successfully;
+`return_evidence` and `return_evidence_audit` were created and the legacy
+`orders.return_photo_keys` column count was 0. The staging dry-run confirms
+`EVIDENCE_BUCKET` points to `delivo-private-evidence-staging` and retention is
+`90`; Wrangler emitted only the pre-existing warning that
+`EMAIL_ALLOWED_RECIPIENTS` is not inherited into `env.staging.vars` (it remains
+a secret binding concern, not a code change). Pre-existing ignored/untracked
+local files (`apps/driver/.env.development`, `apps/web/.env.development`,
+`localhostDriver.har`, `localhostStore.har`) were left untouched.
+
+Remote staging bucket provisioning, deployment, role-matrix smoke, expiry/delete
+smoke, and sanitized operational evidence remain unauthorized/not executed;
+therefore this task is `PARTIAL`, not `DONE`.
 
 **Implementation plan:**
 [`docs/superpowers/plans/2026-07-19-private-return-evidence-lifecycle-implementation.md`](superpowers/plans/2026-07-19-private-return-evidence-lifecycle-implementation.md)
@@ -998,8 +1012,10 @@ presigned URLs, manual evidence mutation, and legacy backfill are outside this t
       and `git diff --check` pass. `DONE` additionally requires authorized staging
       bucket/privacy and role-matrix smoke evidence; until then status remains `PARTIAL`.
 
-**Verification still required:** all automated and external evidence listed in the
-linked plan. No implementation or provider verification has started.
+**Verification still required:** authorized staging privacy/role-matrix smoke,
+public `/media/returns/*` denial against the deployed Worker, controlled expiry
+and deletion retry/purge smoke, and sanitized aggregate evidence. No remote
+bucket, deployment, secret, or provider action was performed in this branch.
 
 ### SEC-PRIVACY-01 — Store/admin response minimization
 
