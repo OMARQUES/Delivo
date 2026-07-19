@@ -342,6 +342,8 @@ Only the Mercado Pago `order` topic is part of this integration. Ingress require
 
 The signature timestamp must be a syntactically valid bounded integer. It is stored for evidence but is not used as a strict short replay window: Mercado Pago can legitimately retry notifications much later. A replay can only insert once and trigger a fresh credential-scoped `GET /v1/orders/{id}`, so it cannot replay old financial content.
 
+> **Superseded (SEC-WEBHOOK-01, 2026-07-19):** the "no strict replay window" decision above no longer holds. The signed `ts` is now validated against a fixed freshness window (at most 30 minutes old, at most 5 minutes of future skew) so a captured request cannot be replayed indefinitely. See `docs/superpowers/plans/2026-07-19-mercado-pago-webhook-replay-cost-control-implementation.md` and the `SEC-WEBHOOK-01` ledger entry.
+
 Outcomes:
 
 - malformed or invalid signature: return `401`, do not insert;

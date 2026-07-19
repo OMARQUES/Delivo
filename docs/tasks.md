@@ -824,7 +824,7 @@ production polling as the fallback.
 
 ### SEC-WEBHOOK-01 — Webhook replay freshness and provider-cost control
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P0 before production payments
 **Origin:** SEC-15.
 **Implementation branch:** `fix/mercado-pago-webhook-security`.
@@ -859,29 +859,55 @@ authoritative provider GET before financial transitions.
 - Task 1 done (`5f06454`): fixed 30-minute age / 5-minute future skew window on the
   signed timestamp; seconds and milliseconds supported; stale/future follow the
   generic invalid path with no inbox or background work.
-- Task 2 done: partial unique index `payment_webhook_inbox_active_resource_unique`
-  serializes one active `PROCESSING` row per `(provider, topic, resource_id)`; the
-  claimant captures the pending cohort and shared max-attempt so one provider GET
-  reconciles all duplicate request IDs; migration `0036_tan_echo` includes a narrow
-  legacy-`PROCESSING` normalization ahead of the index.
+- Task 2 done (`9220cf2`): partial unique index
+  `payment_webhook_inbox_active_resource_unique` serializes one active `PROCESSING`
+  row per `(provider, topic, resource_id)`; the claimant captures the pending cohort
+  and shared max-attempt so one provider GET reconciles all duplicate request IDs;
+  migration `0036_tan_echo` includes a narrow legacy-`PROCESSING` normalization ahead
+  of the index.
+- Task 3 done (`acddb05`): fixed policy
+  `payment-webhook-provider-get-global-minute` (60/min, opaque subject
+  `mercado-pago-orders`) over the existing `PostgresRateLimiter`; one budget unit per
+  claimed cohort charged before `getAccountId`/`getOrder`; a denied budget releases the
+  cohort to `PENDING` with cleared leases and no attempt increment (`BUDGET_DEFERRED`),
+  reported as `inboxDeferred` separate from `stageFailures`; the HTTP webhook still
+  returns `200` and is drained by the existing cron. Budget wired into both background
+  processing and scheduled reconciliation via `RATE_LIMIT_HMAC_SECRET`; the 2026-07-15
+  orders-hardening "no strict replay window" statement is marked superseded.
 
 **Acceptance criteria:**
 
 - [x] Correct current signatures pass; stale/future timestamps outside tolerance
       fail with stable response and no provider call.
-- [ ] Identical notification retry is idempotent.
-- [ ] A new request ID cannot create duplicate financial effects.
-- [ ] Rate limiting occurs before expensive provider work and is observable
+- [x] Identical notification retry is idempotent.
+- [x] A new request ID cannot create duplicate financial effects.
+- [x] Rate limiting occurs before expensive provider work and is observable
       without logging signature/body/secrets.
 - [ ] Official Mercado Pago webhook test and sandbox order notification pass.
+      (Manual provider smoke; external, requires explicit authorization.)
 
-**Exact evidence still required:** focused signature/inbox/rate-limit/cron tests;
-complete repository typecheck, lint, test, and build; API staging dry-run;
-generated migration review; official Mercado Pago Order webhook simulator PASS;
-real sandbox Order notification PASS; identical retry and distinct-request
-same-resource idempotency PASS; sanitized operational logs PASS. Automated
-verification without the two provider smokes may move this task only to
-`PARTIAL`.
+**Verification evidence (2026-07-19, commit `acddb05`, branch
+`fix/mercado-pago-webhook-security`):**
+
+- Migration `0036_tan_echo` applied to the local dev database; partial index present.
+- Focused suites PASS: `webhooks.routes.test.ts`, `payment-reconciliation.test.ts`,
+  `rate-limit.test.ts`, `rate-limit-key.test.ts`, `mercadopago.test.ts`,
+  `payment-snapshot-validation.test.ts`, `payment-operation.service.test.ts`,
+  `cron.test.ts` (230 tests).
+- Repository gate PASS: `pnpm typecheck`, `pnpm lint`, `pnpm build`,
+  `git diff --check`. Full `pnpm test` PASS except one pre-existing, date-flaky
+  `offers.service.test.ts` failure unrelated to this task (present at baseline).
+- API staging dry-run PASS: `wrangler deploy --env staging --dry-run` (no deploy).
+- Idempotency PASS in tests: identical request retry keeps one receipt; a distinct
+  request ID for the same resource is coalesced into one provider lookup with no
+  duplicate financial effect.
+
+**Exact evidence still required before `DONE`:** official Mercado Pago Order webhook
+simulator PASS; real sandbox Order notification PASS with authoritative GET and one
+applicable transition; identical-retry and distinct-request same-resource idempotency
+observed against the real provider; sanitized `payment-work-status.sql` and Worker log
+review (counts only). These are external actions requiring explicit authorization at
+execution time and were not performed by automated implementation.
 
 ### SEC-MEDIA-01 — Private return evidence lifecycle
 
