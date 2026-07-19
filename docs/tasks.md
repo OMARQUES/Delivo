@@ -827,6 +827,23 @@ production polling as the fallback.
 **Status:** `READY`
 **Priority:** P0 before production payments
 **Origin:** SEC-15.
+**Implementation plan:**
+`docs/superpowers/plans/2026-07-19-mercado-pago-webhook-replay-cost-control-implementation.md`.
+
+**Approved decisions (2026-07-19):**
+
+- Signed timestamp accepts at most 30 minutes of age and 5 minutes of future
+  clock skew; the limits are fixed in code.
+- A valid notification that cannot consume provider budget is persisted,
+  acknowledged with `200`, and processed later by the existing cron.
+- Provider work is globally limited to 60 authoritative Order lookups per minute
+  per environment using the existing PostgreSQL rate limiter.
+- Exact request IDs remain durably deduplicated. Different request IDs for the
+  same resource remain separately auditable, but only one resource cohort may be
+  processed at a time; notifications arriving during a lookup remain pending for
+  a later refresh.
+- Use the existing PostgreSQL inbox/background/cron path. No Queue, KV, Durable
+  Object, second inbox, new service, dependency, or environment variable.
 
 **Objective:** retain Mercado Pago signature/inbox protection while bounding
 captured-request replay and provider lookup cost.
@@ -845,6 +862,14 @@ authoritative provider GET before financial transitions.
 - [ ] Rate limiting occurs before expensive provider work and is observable
       without logging signature/body/secrets.
 - [ ] Official Mercado Pago webhook test and sandbox order notification pass.
+
+**Exact evidence still required:** focused signature/inbox/rate-limit/cron tests;
+complete repository typecheck, lint, test, and build; API staging dry-run;
+generated migration review; official Mercado Pago Order webhook simulator PASS;
+real sandbox Order notification PASS; identical retry and distinct-request
+same-resource idempotency PASS; sanitized operational logs PASS. Automated
+verification without the two provider smokes may move this task only to
+`PARTIAL`.
 
 ### SEC-MEDIA-01 — Private return evidence lifecycle
 
