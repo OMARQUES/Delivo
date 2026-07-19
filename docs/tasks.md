@@ -1605,18 +1605,59 @@ credentials are per Store and least privilege.
 
 **Status:** `PROPOSED`
 **Priority:** P2 after core dispatch is stable.
-**Objective:** let a Store request the platform's Driver logistics for an order
-sold by phone, WhatsApp, counter, or its own site.
-**Scope:** Store-created delivery job, customer/address/payment declaration,
-quote, Driver dispatch, tracking, proof, return, and Store billing without
-creating a marketplace Customer account implicitly.
+**Objective:** let a Store request delivery for an order sold by phone, WhatsApp,
+counter, social network, or its own site, using either the platform general pool or
+an eligible Driver already linked to the Store.
+**Scope:** Store-created delivery job, source declaration, recipient/address/payment
+declaration, quote, explicit dispatch target (`GENERAL_POOL`, eligible own Driver, or
+eligible active Store shift), tracking, proof, return, and Store billing without
+creating a marketplace Customer account or marketplace sale implicitly.
 **Dependencies:** `DSP-LIVE-02`, `ORDER-HANDOFF-02`, `OPS-EXCEPTIONS-01`, finance.
 **Governing decision:** this is a logistics product, not an alternate unverified
-path into marketplace payments or customer identity.
-**Acceptance criteria:** Store is liable for entered data/payment declaration;
-recipient sees a privacy-safe tracking path; all normal Driver compensation,
-return, proof, and tenant controls apply.
+path into marketplace payments or customer identity. General-pool deliveries use
+the normal platform compensation and return-route policy. A Store-owned or active-
+shift Driver remains under the existing Store terms and does not receive the
+general-pool return-route bonus. A Store cannot address another Store's private
+Driver relationship.
+**Acceptance criteria:** Store is liable for entered source, recipient, contents,
+address, and payment declarations; dispatch authorization is tenant-safe; the job is
+visibly distinguished from a marketplace order; recipient sees a privacy-safe
+tracking/handoff path; unavailable/declined/expired dispatch is recoverable; normal
+cancellation, proof, incident, compensation, return, finance-ledger, and audit
+controls apply without charging a marketplace Customer.
 **Verification evidence:** pending business and privacy design.
+
+### DELIVERY-PERSONAL-01 — Personal on-demand courier delivery
+
+**Status:** `PROPOSED`
+**Priority:** P2 after general-pool dispatch, handoff, live tracking, incidents, and
+payment/refund flows are stable.
+**Objective:** let a verified non-Store user request a courier for a personal
+point-to-point delivery without pretending that the shipment is a marketplace order.
+**Scope:** sender identity, pickup/drop-off contacts and pins, contents declaration,
+quote, payment, general-pool broadcast/assignment, live tracking, pickup/delivery PIN
+or proof, cancellation, failed delivery, return route, support, refund, and Driver
+compensation.
+**Dependencies:** `DRIVER-ONBOARD-01`, `DSP-LIVE-02`, `ORDER-HANDOFF-02`,
+`OPS-EXCEPTIONS-01`, `FLOW-COMMS-01`, finance, payment, privacy, and prohibited-item
+policy.
+**Proposed boundary:** personal senders use only eligible Drivers from the general
+pool; Store-owned and active-shift Drivers are not exposed. The sender pays the quote
+and remains responsible for the declaration; the recipient may use a privacy-safe
+guest tracking/handoff flow without receiving account access.
+**Required decisions before `READY`:** allowed/prohibited contents; size, weight,
+distance, declared-value, and service-area limits; sender/recipient verification;
+pricing and platform fee; insurance/liability; no-show/contact-failure behavior;
+who funds cancellation, return, damage, and fraud losses; retention of proof and
+contact data.
+**Acceptance criteria:** prohibited or unsupported jobs fail before payment/dispatch;
+quote and compensation snapshots are immutable; only the assigned Driver sees
+operational contact/location data; pickup and delivery are independently confirmed;
+cancel/assignment races are idempotent; failed delivery creates the correct return
+and compensation; sender/recipient tracking reveals no unrelated Driver or account
+data; finance and support actions are auditable.
+**Verification evidence:** pending product, legal/liability, security, and operations
+design; no implementation authorized.
 
 ### DELIVERY-ZONES-01 — Service areas, address pins, and delivery promises
 
