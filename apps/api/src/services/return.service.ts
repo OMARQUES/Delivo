@@ -122,9 +122,18 @@ export async function attachReturnEvidence(db: Db, input: {
       createdAt: input.now,
       expiresAt: computeReturnEvidenceExpiresAt(input.now, input.retentionDays),
     }).returning({ id: returnEvidence.id, contentType: returnEvidence.contentType, createdAt: returnEvidence.createdAt })
-    if (!row) throw new ReturnError('Devolução mudou — recarregue', 409)
+    // Guard morto na prática (INSERT bem-sucedido sempre retorna a linha),
+    // mantido pela tipagem; vira 500 sanitizado no handler.
+    if (!row) throw new Error('return evidence row was not created')
     return toReturnEvidenceDescriptor(row)
   })
+}
+
+/** Existência da linha por id — a compensação usa para nunca apagar evidência viva. */
+export async function hasReturnEvidenceRow(db: Db, evidenceId: string): Promise<boolean> {
+  const [row] = await db.select({ id: returnEvidence.id }).from(returnEvidence)
+    .where(eq(returnEvidence.id, evidenceId)).limit(1)
+  return row !== undefined
 }
 
 /** Descritores das evidências ativas de vários pedidos em uma única query (sem N+1). */

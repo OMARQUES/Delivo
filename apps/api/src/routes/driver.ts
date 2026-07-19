@@ -38,6 +38,7 @@ import {
   attachReturnEvidence,
   countOrderReturnEvidence,
   getDriverPendingReturn,
+  hasReturnEvidenceRow,
   markDriverReturned,
   ReturnError,
 } from '../services/return.service'
@@ -405,10 +406,17 @@ driverRoutes.put('/driver/orders/:id/return-photo', async (c) => {
     return c.json(descriptor, 201)
   } catch (e) {
     // Compensação best-effort: o objeto recém-gravado não pode ficar órfão.
-    await c.env.EVIDENCE_BUCKET.delete(objectKey).catch(() => undefined)
+    // Edge: se a transação COMMITOU e o driver falhou depois (erro pós-COMMIT),
+    // a linha existe e apagar o objeto destruiria evidência viva — então só
+    // deletamos quando a linha comprovadamente não está lá (incerteza ⇒ mantém).
+    const attached = await hasReturnEvidenceRow(c.get('db'), evidenceId).catch(() => true)
+    if (!attached) await c.env.EVIDENCE_BUCKET.delete(objectKey).catch(() => undefined)
     if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
-    // Sanitizado: mensagens de banco podem ecoar a chave (ex.: unique violation).
-    console.error('return evidence attach failed', { orderId })
+    // Sanitizado: só a classe do erro — mensagens de banco podem ecoar a chave
+    // (ex.: unique violation).
+    console.error('return evidence attach failed', {
+      orderId, errorClass: e instanceof Error ? e.name : typeof e,
+    })
     throw new HTTPException(500, { message: 'Internal Server Error' })
   }
 })
