@@ -17,6 +17,7 @@ import { AmendmentError, proposeAmendment, withdrawAmendment } from '../services
 import { BatchError, broadcastBatch, cancelBatch, createBatch, listStoreBatches } from '../services/batch.service'
 import { DispatchError, storeReleaseDriver } from '../services/dispatch.service'
 import { confirmOrderReturn, ReturnError } from '../services/return.service'
+import { resolveReturnEvidenceRetentionDays } from '../services/return-evidence-config'
 import { scheduleDuePush } from '../push/schedule'
 
 export const storeOrderRoutes = createRouter()
@@ -69,6 +70,7 @@ storeOrderRoutes.openapi(
   }),
   async (c) => c.json(await confirmOrderReturn(
     c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
+    resolveReturnEvidenceRetentionDays(c.env.RETURN_EVIDENCE_RETENTION_DAYS),
   ).catch(rethrow), 200),
 )
 

@@ -28,6 +28,7 @@ import { ONLINE_PAYMENT_EXPIRATION_MS } from '../payments/constants'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { addEvent } from './order-events'
+import { listReturnEvidenceDescriptors } from './return.service'
 import { enqueueStoreOrderAvailable } from '../push/enqueue.service'
 
 export class OrderError extends Error {
@@ -395,6 +396,8 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
     .orderBy(desc(orders.createdAt))
     .limit(scope === 'active' ? 100 : scope === 'done' ? 30 : 500)
 
+  // SEC-MEDIA-01: só descritores seguros de evidência, em uma query (sem N+1).
+  const evidence = await listReturnEvidenceDescriptors(db, rows.map((r) => r.order.id))
   const result = []
   for (const r of rows) {
     const [prev] = await db
@@ -407,7 +410,13 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
         lt(orders.createdAt, r.order.createdAt),
       ))
       .limit(1)
-    result.push({ ...r.order, customerName: r.customerName, customerPhone: r.customerPhone, isFirstOrder: !prev })
+    result.push({
+      ...r.order,
+      customerName: r.customerName,
+      customerPhone: r.customerPhone,
+      isFirstOrder: !prev,
+      returnEvidence: evidence.get(r.order.id) ?? [],
+    })
   }
   return result
 }

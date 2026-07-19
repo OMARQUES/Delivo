@@ -11,7 +11,13 @@ import {
   type OrderStatus,
   type PaymentMethod,
 } from '@delivery/shared/constants'
-import { api } from '../lib/api'
+import { api, apiBlob } from '../lib/api'
+
+type ReturnEvidenceDescriptor = {
+  id: string
+  contentType: 'image/jpeg' | 'image/png' | 'image/webp'
+  createdAt: string
+}
 
 type Delivery = {
   id: string
@@ -38,7 +44,7 @@ type Delivery = {
   returnPendingAt: string | null
   returnedAt: string | null
   driverReturnedAt: string | null
-  returnPhotoKeys?: string[]
+  returnEvidence?: ReturnEvidenceDescriptor[]
   returnPhotoCount?: number
 }
 
@@ -55,6 +61,39 @@ let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
 let disposeFocusRevalidation: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
+const evidenceUrls = ref<Record<string, string>>({})
+let evidenceGeneration = 0
+
+async function syncEvidence(rows: Delivery[]) {
+  const generation = ++evidenceGeneration
+  const descriptors = rows.flatMap((row) => row.returnEvidence ?? [])
+  const wanted = new Set(descriptors.map((descriptor) => descriptor.id))
+  const next = { ...evidenceUrls.value }
+  for (const [id, url] of Object.entries(next)) {
+    if (!wanted.has(id)) {
+      URL.revokeObjectURL(url)
+      delete next[id]
+    }
+  }
+  await Promise.all(descriptors.map(async (descriptor) => {
+    if (next[descriptor.id]) return
+    try {
+      const blob = await apiBlob(`/return-evidence/${descriptor.id}`)
+      const url = URL.createObjectURL(blob)
+      if (generation !== evidenceGeneration) URL.revokeObjectURL(url)
+      else next[descriptor.id] = url
+    } catch {
+      // Evidence may expire or be denied while the list is refreshing.
+    }
+  }))
+  if (generation === evidenceGeneration) evidenceUrls.value = next
+}
+
+function revokeEvidenceUrls() {
+  evidenceGeneration++
+  for (const url of Object.values(evidenceUrls.value)) URL.revokeObjectURL(url)
+  evidenceUrls.value = {}
+}
 
 function load(): Promise<void> {
   if (loadInFlight) { trailingLoad = true; return loadInFlight }
@@ -68,6 +107,7 @@ function load(): Promise<void> {
     active.value = a
     doneList.value = d
     returnList.value = returns
+    await syncEvidence(returns)
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   } finally {
@@ -93,6 +133,7 @@ onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
   disposeFocusRevalidation?.()
   window.removeEventListener('delivery:push', onPush)
+  revokeEvidenceUrls()
 })
 
 async function act(o: Delivery, action: 'collect' | 'deliver' | 'release') {
@@ -222,6 +263,12 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
           <p class="font-semibold">{{ o.storeName }}</p>
           <p class="text-xs text-gray-500">{{ o.storeAddressText }}</p>
           <p v-if="o.returnPhotoCount" class="mt-1 text-xs text-gray-600">{{ o.returnPhotoCount }} foto(s) anexada(s)</p>
+          <div v-if="o.returnEvidence?.length" class="mt-2 flex flex-wrap gap-2">
+            <template v-for="evidence in o.returnEvidence" :key="evidence.id">
+              <img v-if="evidenceUrls[evidence.id]" :src="evidenceUrls[evidence.id]" alt="Comprovante da devolução" class="h-20 w-20 rounded border object-cover" />
+              <span v-else class="flex h-20 w-20 items-center justify-center rounded border bg-gray-100 text-center text-[10px] text-gray-500">Comprovante indisponível</span>
+            </template>
+          </div>
           <p v-if="o.driverReturnedAt" class="mt-2 rounded bg-blue-50 p-2 text-xs text-blue-800">
             ✓ Devolução informada — aguardando a loja confirmar.
           </p>

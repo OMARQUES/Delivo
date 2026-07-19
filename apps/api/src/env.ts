@@ -1,7 +1,7 @@
 import type { Db } from './db/client'
 import type { LivePrincipal } from './services/security-session.service'
 
-type PlatformBindings = Pick<CloudflareBindings, 'HYPERDRIVE' | 'BUCKET'>
+type PlatformBindings = Pick<CloudflareBindings, 'HYPERDRIVE' | 'BUCKET' | 'EVIDENCE_BUCKET'>
 
 export type Env = PlatformBindings & {
   APP_ENV: 'local' | 'staging' | 'production'
@@ -29,6 +29,8 @@ export type Env = PlatformBindings & {
   MP_TEST_PAYER_EMAIL?: string
   /** URL pública da API (webhook). Vazio em dev sem tunnel. */
   PUBLIC_API_URL?: string
+  /** SEC-MEDIA-01: retenção da evidência de devolução em dias (ausente = 90; inválido = fail closed). */
+  RETURN_EVIDENCE_RETENTION_DAYS?: string
 }
 
 export type AppContext = {

@@ -17,6 +17,8 @@ import { resolvePayerEmail } from './lib/payer-email'
 import { dispatchDuePushOutbox } from './push/outbox.service'
 import { expireDueAmendments } from './services/amendment.service'
 import { closeExpiredOffers } from './services/offer.service'
+import { runReturnEvidenceCleanup } from './services/return-evidence-cleanup.service'
+import { resolveReturnEvidenceRetentionDays } from './services/return-evidence-config'
 
 function emailFailureClass(error: unknown): string {
   if (error instanceof EmailDeliveryError) return error.failureClass
@@ -70,6 +72,18 @@ export default {
       if (amendments.expired > 0 || amendments.failed > 0) console.log('cron: alterações expiradas', amendments)
       const offers = await closeExpiredOffers(db)
       if (offers > 0) console.log(`cron: vagas expiradas encerradas: ${offers}`)
+      try {
+        // Fail closed on the same retention configuration used by uploads and
+        // return confirmation. Existing deadlines remain in PostgreSQL, but a
+        // malformed deployment must not silently run this lifecycle stage.
+        resolveReturnEvidenceRetentionDays(env.RETURN_EVIDENCE_RETENTION_DAYS)
+        const evidence = await runReturnEvidenceCleanup(db, env.EVIDENCE_BUCKET, now)
+        if (Object.values(evidence).some((count) => count > 0)) {
+          console.log('cron: evidência privada limpa', evidence)
+        }
+      } catch {
+        console.error('cron: falha na limpeza de evidência privada', { failureClass: 'UNEXPECTED' })
+      }
       const push = await dispatchDuePushOutbox(db, env, {
         limit: 10,
         externalRequestBudget: 11,

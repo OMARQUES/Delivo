@@ -1,4 +1,5 @@
 import type { orders } from '../db/schema'
+import type { ReturnEvidenceDescriptor } from './return.service'
 
 type Order = typeof orders.$inferSelect
 type DriverDetailRow = {
@@ -12,7 +13,11 @@ type DriverDetailRow = {
   customerPhone: string | null
 }
 
-export function toActiveDriverDelivery(row: DriverDetailRow, items: { nameSnapshot: string; quantity: number }[]) {
+export function toActiveDriverDelivery(
+  row: DriverDetailRow,
+  items: { nameSnapshot: string; quantity: number }[],
+  returnEvidence: ReturnEvidenceDescriptor[] = [],
+) {
   const { order } = row
   return {
     id: order.id,
@@ -29,7 +34,10 @@ export function toActiveDriverDelivery(row: DriverDetailRow, items: { nameSnapsh
     returnPendingAt: order.returnPendingAt,
     returnedAt: order.returnedAt,
     driverReturnedAt: order.driverReturnedAt,
-    returnPhotoCount: order.returnPhotoKeys.length,
+    // SEC-MEDIA-01: só descritores seguros; contagem derivada mantida até o
+    // app do driver migrar para returnEvidence (Task 5).
+    returnEvidence,
+    returnPhotoCount: returnEvidence.length,
     storeName: row.storeName,
     storeAddressText: row.storeAddressText,
     storeLat: row.storeLat,
@@ -58,7 +66,10 @@ export function toDriverHistoryDelivery(row: Pick<DriverDetailRow, 'order' | 'st
   }
 }
 
-export function toDriverReturnDelivery(row: Pick<DriverDetailRow, 'order' | 'storeName' | 'storeAddressText'>) {
+export function toDriverReturnDelivery(
+  row: Pick<DriverDetailRow, 'order' | 'storeName' | 'storeAddressText'>,
+  returnEvidence: ReturnEvidenceDescriptor[] = [],
+) {
   const { order } = row
   return {
     id: order.id,
@@ -68,7 +79,9 @@ export function toDriverReturnDelivery(row: Pick<DriverDetailRow, 'order' | 'sto
     storeAddressText: row.storeAddressText,
     returnPendingAt: order.returnPendingAt,
     driverReturnedAt: order.driverReturnedAt,
-    returnPhotoCount: order.returnPhotoKeys.length,
+    // SEC-MEDIA-01: idem toActiveDriverDelivery.
+    returnEvidence,
+    returnPhotoCount: returnEvidence.length,
     totalPayCents: order.returnTotalPayCents ?? 0,
   }
 }

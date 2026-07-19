@@ -1,9 +1,14 @@
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, count, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { orders, stores, users } from '../db/schema'
+import { orders, returnEvidence, stores, users } from '../db/schema'
 import { addEvent } from './order-events'
 import { recordReturnLedger } from './finance.service'
 import { enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
+import {
+  RETURN_EVIDENCE_SLOT_LIMIT,
+  computeReturnEvidenceExpiresAt,
+  type ReturnEvidenceContentType,
+} from './return-evidence-config'
 
 export class ReturnError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 409) {
@@ -42,7 +47,6 @@ export async function markDriverReturned(db: Db, driverUserId: string, orderId: 
 export async function getDriverPendingReturn(db: Db, driverUserId: string, orderId: string) {
   const [order] = await db.select({
     id: orders.id,
-    returnPhotoKeys: orders.returnPhotoKeys,
   }).from(orders).where(and(
     eq(orders.id, orderId),
     eq(orders.driverId, driverUserId),
@@ -51,26 +55,110 @@ export async function getDriverPendingReturn(db: Db, driverUserId: string, order
     isNull(orders.returnedAt),
   )).limit(1)
   if (!order) throw new ReturnError('Devolução pendente não encontrada', 404)
-  if (order.returnPhotoKeys.length >= 2) throw new ReturnError('Limite de 2 fotos atingido', 400)
   return order
 }
 
-export async function appendReturnPhotoKey(db: Db, driverUserId: string, orderId: string, key: string) {
-  const [updated] = await db.update(orders).set({
-    returnPhotoKeys: sql`${orders.returnPhotoKeys} || ${JSON.stringify([key])}::jsonb`,
-  }).where(and(
-    eq(orders.id, orderId),
-    eq(orders.driverId, driverUserId),
-    inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
-    isNotNull(orders.returnPendingAt),
-    isNull(orders.returnedAt),
-    sql`jsonb_array_length(${orders.returnPhotoKeys}) < 2`,
-  )).returning({ returnPhotoKeys: orders.returnPhotoKeys })
-  if (!updated) throw new ReturnError('Limite de fotos atingido ou devolução encerrada', 400)
-  return updated
+/**
+ * SEC-MEDIA-01: descriptor seguro de evidência — nunca inclui objectKey,
+ * expiresAt, internos de deleção ou auditoria.
+ */
+export type ReturnEvidenceDescriptor = {
+  id: string
+  contentType: ReturnEvidenceContentType
+  createdAt: string
 }
 
-async function confirmReturn(db: Db, orderId: string, actorId: string, storeId?: string) {
+function toReturnEvidenceDescriptor(row: { id: string; contentType: string; createdAt: Date }): ReturnEvidenceDescriptor {
+  return {
+    id: row.id,
+    contentType: row.contentType as ReturnEvidenceContentType,
+    createdAt: row.createdAt.toISOString(),
+  }
+}
+
+/** Contagem vitalícia (ativos + tombstones). Pré-check barato; o limite oficial é da transação. */
+export async function countOrderReturnEvidence(db: Db, orderId: string): Promise<number> {
+  const [row] = await db.select({ total: count() }).from(returnEvidence)
+    .where(eq(returnEvidence.orderId, orderId))
+  return row?.total ?? 0
+}
+
+/**
+ * Vincula uma evidência já gravada no bucket privado ao pedido. A transação
+ * tranca o pedido (FOR UPDATE), reverifica driver + devolução pendente e conta
+ * TODAS as linhas (tombstones incluídos) antes de inserir — é ela que serializa
+ * a corrida pelo último slot; o pré-check fora daqui é apenas atalho barato.
+ */
+export async function attachReturnEvidence(db: Db, input: {
+  driverUserId: string
+  orderId: string
+  evidenceId: string
+  objectKey: string
+  contentType: ReturnEvidenceContentType
+  sizeBytes: number
+  now: Date
+  retentionDays: number
+}): Promise<ReturnEvidenceDescriptor> {
+  return db.transaction(async (tx) => {
+    const [order] = await tx.select({ id: orders.id }).from(orders).where(and(
+      eq(orders.id, input.orderId),
+      eq(orders.driverId, input.driverUserId),
+      inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
+      isNotNull(orders.returnPendingAt),
+      isNull(orders.returnedAt),
+    )).for('update')
+    if (!order) throw new ReturnError('Devolução pendente não encontrada', 404)
+    const [slot] = await tx.select({ total: count() }).from(returnEvidence)
+      .where(eq(returnEvidence.orderId, input.orderId))
+    if ((slot?.total ?? 0) >= RETURN_EVIDENCE_SLOT_LIMIT) {
+      throw new ReturnError(`Devolução aceita no máximo ${RETURN_EVIDENCE_SLOT_LIMIT} imagens`, 400)
+    }
+    const [row] = await tx.insert(returnEvidence).values({
+      id: input.evidenceId,
+      orderId: input.orderId,
+      objectKey: input.objectKey,
+      contentType: input.contentType,
+      sizeBytes: input.sizeBytes,
+      createdAt: input.now,
+      expiresAt: computeReturnEvidenceExpiresAt(input.now, input.retentionDays),
+    }).returning({ id: returnEvidence.id, contentType: returnEvidence.contentType, createdAt: returnEvidence.createdAt })
+    // Guard morto na prática (INSERT bem-sucedido sempre retorna a linha),
+    // mantido pela tipagem; vira 500 sanitizado no handler.
+    if (!row) throw new Error('return evidence row was not created')
+    return toReturnEvidenceDescriptor(row)
+  })
+}
+
+/** Existência da linha por id — a compensação usa para nunca apagar evidência viva. */
+export async function hasReturnEvidenceRow(db: Db, evidenceId: string): Promise<boolean> {
+  const [row] = await db.select({ id: returnEvidence.id }).from(returnEvidence)
+    .where(eq(returnEvidence.id, evidenceId)).limit(1)
+  return row !== undefined
+}
+
+/** Descritores das evidências ativas de vários pedidos em uma única query (sem N+1). */
+export async function listReturnEvidenceDescriptors(
+  db: Db, orderIds: string[],
+): Promise<Map<string, ReturnEvidenceDescriptor[]>> {
+  const grouped = new Map<string, ReturnEvidenceDescriptor[]>()
+  if (orderIds.length === 0) return grouped
+  const rows = await db.select({
+    id: returnEvidence.id,
+    orderId: returnEvidence.orderId,
+    contentType: returnEvidence.contentType,
+    createdAt: returnEvidence.createdAt,
+  }).from(returnEvidence)
+    .where(and(inArray(returnEvidence.orderId, orderIds), isNull(returnEvidence.deletedAt)))
+    .orderBy(asc(returnEvidence.createdAt))
+  for (const row of rows) {
+    const list = grouped.get(row.orderId) ?? []
+    list.push(toReturnEvidenceDescriptor(row))
+    grouped.set(row.orderId, list)
+  }
+  return grouped
+}
+
+async function confirmReturn(db: Db, orderId: string, actorId: string, retentionDays: number, storeId?: string) {
   return db.transaction(async (tx) => {
     const filters = [eq(orders.id, orderId)]
     if (storeId) filters.push(eq(orders.storeId, storeId))
@@ -87,6 +175,12 @@ async function confirmReturn(db: Db, orderId: string, actorId: string, storeId?:
       isNull(orders.returnedAt),
     )).returning()
     if (!confirmed) throw new ReturnError('Devolução já foi confirmada', 409)
+    // SEC-MEDIA-01: a retenção passa a contar da devolução confirmada. Só roda
+    // na transição null→returnedAt (repetições caem no 409 acima), então uma
+    // confirmação idempotente nunca estende o prazo de novo.
+    await tx.update(returnEvidence).set({
+      expiresAt: computeReturnEvidenceExpiresAt(returnedAt, retentionDays),
+    }).where(and(eq(returnEvidence.orderId, orderId), isNull(returnEvidence.deletedAt)))
     await recordReturnLedger(tx, confirmed)
     const occurrenceId = await addEvent(
       tx, orderId, confirmed.status, storeId ? 'STORE' : 'ADMIN', actorId,
@@ -102,12 +196,12 @@ async function confirmReturn(db: Db, orderId: string, actorId: string, storeId?:
   })
 }
 
-export function confirmOrderReturn(db: Db, storeId: string, orderId: string, actorId: string) {
-  return confirmReturn(db, orderId, actorId, storeId)
+export function confirmOrderReturn(db: Db, storeId: string, orderId: string, actorId: string, retentionDays: number) {
+  return confirmReturn(db, orderId, actorId, retentionDays, storeId)
 }
 
-export function adminConfirmOrderReturn(db: Db, orderId: string, actorId: string) {
-  return confirmReturn(db, orderId, actorId)
+export function adminConfirmOrderReturn(db: Db, orderId: string, actorId: string, retentionDays: number) {
+  return confirmReturn(db, orderId, actorId, retentionDays)
 }
 
 export async function listPendingReturns(db: Db) {
@@ -126,11 +220,13 @@ export async function listPendingReturns(db: Db) {
     ))
     .orderBy(asc(orders.returnPendingAt))
   const now = Date.now()
+  const evidence = await listReturnEvidenceDescriptors(db, rows.map((row) => row.order.id))
   return rows.map((row) => ({
     ...row.order,
     storeName: row.storeName,
     driverName: row.driverName,
     driverPhone: row.driverPhone,
     returnPendingAgeMinutes: Math.max(0, Math.floor((now - row.order.returnPendingAt!.getTime()) / 60_000)),
+    returnEvidence: evidence.get(row.order.id) ?? [],
   }))
 }

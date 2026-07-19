@@ -35,11 +35,20 @@ import {
 import { endShift, getActiveShift, listDriverRecentShifts, reactivateShift, ShiftError, startShift } from '../services/shift.service'
 import { PaymentError } from '../services/payment.service'
 import {
-  appendReturnPhotoKey,
+  attachReturnEvidence,
+  countOrderReturnEvidence,
   getDriverPendingReturn,
+  hasReturnEvidenceRow,
   markDriverReturned,
   ReturnError,
 } from '../services/return.service'
+import {
+  RETURN_EVIDENCE_CONTENT_TYPE_EXTENSIONS,
+  RETURN_EVIDENCE_MAX_SIZE_BYTES,
+  RETURN_EVIDENCE_SLOT_LIMIT,
+  resolveReturnEvidenceRetentionDays,
+  type ReturnEvidenceContentType,
+} from '../services/return-evidence-config'
 import { acceptOffer, dismissOffer, listOpenOffers, OfferError } from '../services/offer.service'
 import { decideActiveShiftTerms, decideShiftAuthorization, listDriverAuthorizations, ShiftProposalError } from '../services/shift-proposal.service'
 import { toDriverActionResult } from '../services/driver-delivery.dto'
@@ -347,43 +356,69 @@ driverRoutes.openapi(
   ).catch(rethrow)), 200),
 )
 
-const RETURN_IMAGE_TYPES: Record<string, string> = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-}
-const MAX_RETURN_PHOTO_BYTES = 5 * 1024 * 1024
-
+// SEC-MEDIA-01: evidência de devolução vive só no bucket privado
+// (EVIDENCE_BUCKET) sob chave interna jamais exposta em resposta, log ou erro.
+// A validação aqui é do Content-Type declarado + tamanho; magic bytes são
+// escopo do SEC-UPLOAD-01. Evidência é imutável: não há replace nem delete.
 driverRoutes.put('/driver/orders/:id/return-photo', async (c) => {
   const driverId = c.get('auth')!.sub
   const orderId = c.req.param('id')
   if (!z.uuid().safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
   const type = c.req.header('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
-  const ext = RETURN_IMAGE_TYPES[type]
+  const ext = (RETURN_EVIDENCE_CONTENT_TYPE_EXTENSIONS as Record<string, string | undefined>)[type]
   if (!ext) throw new HTTPException(400, { message: 'Envie uma imagem jpeg, png ou webp' })
 
   const declaredLength = Number(c.req.header('Content-Length') ?? 0)
-  if (declaredLength > MAX_RETURN_PHOTO_BYTES) {
+  if (declaredLength > RETURN_EVIDENCE_MAX_SIZE_BYTES) {
     throw new HTTPException(400, { message: 'Imagem maior que 5MB' })
   }
 
+  // Config fail-closed resolvida antes de qualquer trabalho de armazenamento.
+  const retentionDays = resolveReturnEvidenceRetentionDays(c.env.RETURN_EVIDENCE_RETENTION_DAYS)
+
   await getDriverPendingReturn(c.get('db'), driverId, orderId).catch(rethrow)
+  // Pré-check barato do slot vitalício; o limite oficial é reconferido dentro
+  // da transação de attachReturnEvidence, que serializa a corrida.
+  if (await countOrderReturnEvidence(c.get('db'), orderId) >= RETURN_EVIDENCE_SLOT_LIMIT) {
+    throw new HTTPException(400, { message: `Devolução aceita no máximo ${RETURN_EVIDENCE_SLOT_LIMIT} imagens` })
+  }
   await consumeAll(c, [POLICIES.returnUploadDriverHour, POLICIES.returnUploadDriverDay], driverId)
   await consumeAll(c, [POLICIES.returnUploadIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-  const body = await readLimitedArrayBuffer(c.req.raw, MAX_RETURN_PHOTO_BYTES, 'Imagem vazia ou maior que 5MB')
-  if (body.byteLength === 0 || body.byteLength > MAX_RETURN_PHOTO_BYTES) {
+  const body = await readLimitedArrayBuffer(c.req.raw, RETURN_EVIDENCE_MAX_SIZE_BYTES, 'Imagem vazia ou maior que 5MB')
+  if (body.byteLength === 0 || body.byteLength > RETURN_EVIDENCE_MAX_SIZE_BYTES) {
     throw new HTTPException(400, { message: 'Imagem vazia ou maior que 5MB' })
   }
 
-  const key = `returns/${crypto.randomUUID()}.${ext}`
-  await c.env.BUCKET.put(key, body, { httpMetadata: { contentType: type } })
+  const evidenceId = crypto.randomUUID()
+  const objectKey = `returns/${evidenceId}.${ext}`
   try {
-    await appendReturnPhotoKey(c.get('db'), driverId, orderId, key)
-  } catch (error) {
-    await c.env.BUCKET.delete(key).catch(() => undefined)
-    rethrow(error)
+    await c.env.EVIDENCE_BUCKET.put(objectKey, body, { httpMetadata: { contentType: type } })
+  } catch {
+    // Nunca repassar/logar o erro do provedor: pode conter a chave do objeto.
+    throw new HTTPException(503, { message: 'Não foi possível salvar a imagem — tente novamente' })
   }
-  return c.json({ key }, 200)
+  try {
+    const descriptor = await attachReturnEvidence(c.get('db'), {
+      driverUserId: driverId, orderId, evidenceId, objectKey,
+      contentType: type as ReturnEvidenceContentType, sizeBytes: body.byteLength,
+      now: new Date(), retentionDays,
+    })
+    return c.json(descriptor, 201)
+  } catch (e) {
+    // Compensação best-effort: o objeto recém-gravado não pode ficar órfão.
+    // Edge: se a transação COMMITOU e o driver falhou depois (erro pós-COMMIT),
+    // a linha existe e apagar o objeto destruiria evidência viva — então só
+    // deletamos quando a linha comprovadamente não está lá (incerteza ⇒ mantém).
+    const attached = await hasReturnEvidenceRow(c.get('db'), evidenceId).catch(() => true)
+    if (!attached) await c.env.EVIDENCE_BUCKET.delete(objectKey).catch(() => undefined)
+    if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
+    // Sanitizado: só a classe do erro — mensagens de banco podem ecoar a chave
+    // (ex.: unique violation).
+    console.error('return evidence attach failed', {
+      orderId, errorClass: e instanceof Error ? e.name : typeof e,
+    })
+    throw new HTTPException(500, { message: 'Internal Server Error' })
+  }
 })
 
 driverRoutes.openapi(

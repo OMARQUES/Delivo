@@ -5,6 +5,7 @@ import { authMiddleware, requireRole } from '../middleware/auth'
 import {
   adminConfirmOrderReturn, listPendingReturns, ReturnError,
 } from '../services/return.service'
+import { resolveReturnEvidenceRetentionDays } from '../services/return-evidence-config'
 
 export const adminReturnRoutes = createRouter()
 adminReturnRoutes.use('/admin/*', authMiddleware, requireRole('ADMIN'))
@@ -26,4 +27,5 @@ adminReturnRoutes.openapi(createRoute({
   responses: { 200: { description: 'Devolução confirmada', content: { 'application/json': { schema: Out } } } },
 }), async (c) => c.json(await adminConfirmOrderReturn(
   c.get('db'), c.req.valid('param').id, c.get('auth')!.sub,
+  resolveReturnEvidenceRetentionDays(c.env.RETURN_EVIDENCE_RETENTION_DAYS),
 ).catch(rethrow), 200))

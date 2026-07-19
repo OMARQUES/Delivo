@@ -10,7 +10,13 @@ import {
   type OrderStatus,
   type PaymentMethod,
 } from '@delivery/shared/constants'
-import { api } from '../../lib/api'
+import { api, apiBlob } from '../../lib/api'
+
+type ReturnEvidenceDescriptor = {
+  id: string
+  contentType: 'image/jpeg' | 'image/png' | 'image/webp'
+  createdAt: string
+}
 
 type OrderRow = {
   id: string
@@ -38,7 +44,7 @@ type OrderRow = {
   returnPendingAt: string | null
   returnedAt: string | null
   driverReturnedAt: string | null
-  returnPhotoKeys: string[]
+  returnEvidence: ReturnEvidenceDescriptor[]
 }
 type Batch = {
   id: string
@@ -76,14 +82,45 @@ const amendNote = ref('')
 const selected = ref<Set<string>>(new Set())
 const batches = ref<Batch[]>([])
 const shifts = ref<ActiveShift[]>([])
+const evidenceUrls = ref<Record<string, string>>({})
 let timer: ReturnType<typeof setInterval> | undefined
 let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
 let knownPending = new Set<string>()
 let firstLoad = true
 let disposeFocusRevalidation: (() => void) | undefined
+let evidenceGeneration = 0
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
+async function syncEvidence(rows: OrderRow[]) {
+  const generation = ++evidenceGeneration
+  const descriptors = rows.flatMap((row) => row.returnEvidence ?? [])
+  const wanted = new Set(descriptors.map((descriptor) => descriptor.id))
+  const next = { ...evidenceUrls.value }
+  for (const [id, url] of Object.entries(next)) {
+    if (!wanted.has(id)) {
+      URL.revokeObjectURL(url)
+      delete next[id]
+    }
+  }
+  await Promise.all(descriptors.map(async (descriptor) => {
+    if (next[descriptor.id]) return
+    try {
+      const blob = await apiBlob(`/return-evidence/${descriptor.id}`)
+      const url = URL.createObjectURL(blob)
+      if (generation !== evidenceGeneration) URL.revokeObjectURL(url)
+      else next[descriptor.id] = url
+    } catch {
+      // Evidence may expire or be denied while the list is refreshing.
+    }
+  }))
+  if (generation === evidenceGeneration) evidenceUrls.value = next
+}
+
+function revokeEvidenceUrls() {
+  evidenceGeneration++
+  for (const url of Object.values(evidenceUrls.value)) URL.revokeObjectURL(url)
+  evidenceUrls.value = {}
+}
 
 function beep() {
   try {
@@ -123,6 +160,7 @@ function load(): Promise<void> {
     active.value = a
     done.value = d
     returnRows.value = returns
+    await syncEvidence(returns)
     batches.value = b
     shifts.value = s
     selected.value = new Set([...selected.value].filter((id) => a.some((o) => eligibleForBatch(o) && o.id === id)))
@@ -161,6 +199,7 @@ onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
   disposeFocusRevalidation?.()
   window.removeEventListener('delivery:push', onStorePush)
+  revokeEvidenceUrls()
 })
 
 const NEXT: Partial<Record<OrderStatus, { to: OrderStatus; label: string }[]>> = {
@@ -387,7 +426,6 @@ const groups = computed(() => {
 })
 const pendingReturns = computed(() => returnRows.value)
 const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.value.some((pending) => pending.id === o.id)))
-const mediaUrl = (key: string) => `${API_URL}/media/${key}`
 </script>
 
 <template>
@@ -405,10 +443,11 @@ const mediaUrl = (key: string) => `${API_URL}/media/${key}`
           </div>
           <p v-if="o.driverReturnedAt" class="mt-2 rounded bg-blue-50 p-2 text-xs text-blue-800">✓ O entregador declarou que devolveu na loja.</p>
           <p v-else class="mt-2 text-xs text-gray-600">Aguardando o entregador devolver os produtos.</p>
-          <div v-if="o.returnPhotoKeys.length" class="mt-2 flex gap-2">
-            <a v-for="key in o.returnPhotoKeys" :key="key" :href="mediaUrl(key)" target="_blank">
-              <img :src="mediaUrl(key)" alt="Comprovante da devolução" class="h-20 w-20 rounded border object-cover" />
-            </a>
+          <div v-if="o.returnEvidence?.length" class="mt-2 flex gap-2">
+            <template v-for="evidence in o.returnEvidence" :key="evidence.id">
+              <img v-if="evidenceUrls[evidence.id]" :src="evidenceUrls[evidence.id]" alt="Comprovante da devolução" class="h-20 w-20 rounded border object-cover" />
+              <span v-else class="flex h-20 w-20 items-center justify-center rounded border bg-gray-100 text-center text-[10px] text-gray-500">Comprovante indisponível</span>
+            </template>
           </div>
           <button class="mt-2 rounded bg-black px-3 py-2 text-white" @click="confirmReturn(o)">Confirmar devolução</button>
         </li>

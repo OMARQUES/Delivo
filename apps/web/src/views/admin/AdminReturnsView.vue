@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatBRL } from '@delivery/shared/constants'
-import { api } from '../../lib/api'
+import { api, apiBlob } from '../../lib/api'
+
+type ReturnEvidenceDescriptor = {
+  id: string
+  contentType: 'image/jpeg' | 'image/png' | 'image/webp'
+  createdAt: string
+}
 
 type PendingReturn = {
   id: string
@@ -14,14 +20,49 @@ type PendingReturn = {
   returnTotalPayCents: number | null
   failReason: string | null
   driverReturnedAt: string | null
-  returnPhotoKeys: string[]
+  returnEvidence: ReturnEvidenceDescriptor[]
 }
 const rows = ref<PendingReturn[]>([])
 const error = ref('')
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
-const mediaUrl = (key: string) => `${API_URL}/media/${key}`
+const evidenceUrls = ref<Record<string, string>>({})
+let evidenceGeneration = 0
+
+async function syncEvidence(nextRows: PendingReturn[]) {
+  const generation = ++evidenceGeneration
+  const descriptors = nextRows.flatMap((row) => row.returnEvidence ?? [])
+  const wanted = new Set(descriptors.map((descriptor) => descriptor.id))
+  const next = { ...evidenceUrls.value }
+  for (const [id, url] of Object.entries(next)) {
+    if (!wanted.has(id)) {
+      URL.revokeObjectURL(url)
+      delete next[id]
+    }
+  }
+  await Promise.all(descriptors.map(async (descriptor) => {
+    if (next[descriptor.id]) return
+    try {
+      const blob = await apiBlob(`/return-evidence/${descriptor.id}`)
+      const url = URL.createObjectURL(blob)
+      if (generation !== evidenceGeneration) URL.revokeObjectURL(url)
+      else next[descriptor.id] = url
+    } catch {
+      // Evidence may expire or be denied while the list is refreshing.
+    }
+  }))
+  if (generation === evidenceGeneration) evidenceUrls.value = next
+}
+
+function revokeEvidenceUrls() {
+  evidenceGeneration++
+  for (const url of Object.values(evidenceUrls.value)) URL.revokeObjectURL(url)
+  evidenceUrls.value = {}
+}
 async function load() {
-  try { rows.value = await api<PendingReturn[]>('/admin/returns') }
+  try {
+    const nextRows = await api<PendingReturn[]>('/admin/returns')
+    rows.value = nextRows
+    await syncEvidence(nextRows)
+  }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 function age(minutes: number) { return minutes < 60 ? `${minutes}min` : `${Math.floor(minutes / 60)}h ${minutes % 60}min` }
@@ -31,6 +72,7 @@ async function confirmReturn(row: PendingReturn) {
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 onMounted(load)
+onBeforeUnmount(revokeEvidenceUrls)
 </script>
 
 <template>
@@ -45,10 +87,11 @@ onMounted(load)
           <strong>{{ row.storeName }}</strong> · {{ row.driverName }}<br>
           <span class="text-gray-600">Pendente há {{ age(row.returnPendingAgeMinutes) }} · frete {{ formatBRL(row.returnBasePayCents ?? 0) }} + rota {{ formatBRL(row.returnBonusCents ?? 0) }} = {{ formatBRL(row.returnTotalPayCents ?? 0) }} · {{ row.failReason }}</span>
           <span v-if="row.driverReturnedAt" class="mt-1 block text-xs font-medium text-blue-800">✓ Entregador declarou a devolução</span>
-          <span v-if="row.returnPhotoKeys.length" class="mt-2 flex gap-2">
-            <a v-for="key in row.returnPhotoKeys" :key="key" :href="mediaUrl(key)" target="_blank">
-              <img :src="mediaUrl(key)" alt="Comprovante da devolução" class="h-20 w-20 rounded border object-cover" />
-            </a>
+          <span v-if="row.returnEvidence?.length" class="mt-2 flex gap-2">
+            <template v-for="evidence in row.returnEvidence" :key="evidence.id">
+              <img v-if="evidenceUrls[evidence.id]" :src="evidenceUrls[evidence.id]" alt="Comprovante da devolução" class="h-20 w-20 rounded border object-cover" />
+              <span v-else class="flex h-20 w-20 items-center justify-center rounded border bg-white text-center text-[10px] text-gray-500">Comprovante indisponível</span>
+            </template>
           </span>
         </span>
         <button class="rounded bg-black px-3 py-2 text-white" @click="confirmReturn(row)">Confirmar devolução</button>

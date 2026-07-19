@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, setTokenProvider } from './api'
+import { api, apiBlob, setTokenProvider } from './api'
 
 beforeEach(() => {
   vi.restoreAllMocks()
@@ -8,6 +8,21 @@ beforeEach(() => {
 })
 
 describe('driver api errors', () => {
+  it('loads private evidence as a blob and refreshes once on 401', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'expired' }), { status: 401 }))
+      .mockResolvedValueOnce(new Response('evidence', { status: 200, headers: { 'Content-Type': 'image/jpeg' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    setTokenProvider({ getAccessToken: () => 'local-test-token', tryRefresh: async () => true })
+
+    const blob = await apiBlob('/return-evidence/evidence-1')
+
+    expect(await blob.text()).toBe('evidence')
+    expect(blob.type).toBe('image/jpeg')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.every(([, init]) => (init as RequestInit).credentials === 'include')).toBe(true)
+  })
+
   it('always includes Cloudflare Access cookies', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
