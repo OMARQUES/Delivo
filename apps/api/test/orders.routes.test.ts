@@ -33,6 +33,7 @@ const env = {
   MP_APPLICATION_ID: 'app-test',
   MP_ACCOUNT_ID: 'account-test',
   MP_LIVE_MODE: 'false' as const,
+  HANDOFF_CODE_SECRET: Buffer.from(new Uint8Array(32).fill(4)).toString('base64url'),
 }
 
 const storeInput: StoreFixtureInput = {
@@ -561,5 +562,63 @@ describe('cancel flows', () => {
     const { order: o2 } = await createOrder(testDb, customerId, checkout())
     await testDb.update(orders).set({ status: 'ACCEPTED' }).where(eq(orders.id, o2.id))
     expect((await req(`/orders/${o2.id}/cancel`, { method: 'POST' })).status).toBe(200)
+  })
+})
+
+describe('ORDER-HANDOFF-02 customer code visibility', () => {
+  async function detail(id: string, token = customerToken) {
+    const res = await req(`/orders/${id}`, {}, token)
+    return { status: res.status, body: (await res.json()) as { handoff: { code: string; mode: string; customerMayConfirm: boolean } | null } }
+  }
+
+  it('shows a six-digit FIXED code for a freshly created CASH order', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    const { status, body } = await detail(order.id)
+    expect(status).toBe(200)
+    expect(body.handoff).toMatchObject({ mode: 'FIXED', customerMayConfirm: false })
+    expect(body.handoff!.code).toMatch(/^\d{6}$/)
+  })
+
+  it('hides the code for an online order until approval, and for terminal statuses', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    await testDb.update(orders).set({ status: 'AWAITING_PAYMENT', paymentMethod: 'PIX_ONLINE' }).where(eq(orders.id, order.id))
+    expect((await detail(order.id)).body.handoff).toBeNull()
+    await testDb.update(orders).set({ status: 'PENDING' }).where(eq(orders.id, order.id))
+    expect((await detail(order.id)).body.handoff!.code).toMatch(/^\d{6}$/)
+    for (const status of ['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED'] as const) {
+      await testDb.update(orders).set({ status }).where(eq(orders.id, order.id))
+      expect((await detail(order.id)).body.handoff).toBeNull()
+    }
+  })
+
+  it('reflects rotation immediately and never leaks codes on the list endpoint', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    const before = (await detail(order.id)).body.handoff!.code
+    const rotate = await req('/me/handoff-code/rotate', { method: 'POST', body: '{}' })
+    expect(rotate.status).toBe(200)
+    const after = (await detail(order.id)).body.handoff!.code
+    expect(after).not.toBe(before)
+    const list = await req('/orders')
+    expect(await list.text()).not.toContain(after)
+  })
+
+  it('per-order mode yields distinct codes per order', async () => {
+    await req('/me/handoff-code/mode', { method: 'PATCH', body: JSON.stringify({ mode: 'PER_ORDER' }) })
+    const { order: a } = await createOrder(testDb, customerId, checkout())
+    const { order: b } = await createOrder(testDb, customerId, checkout())
+    const codeA = (await detail(a.id)).body.handoff!
+    const codeB = (await detail(b.id)).body.handoff!
+    expect(codeA.mode).toBe('PER_ORDER')
+    expect(codeA.code).not.toBe(codeB.code)
+  })
+
+  it('does not expose another customer\'s order or 503 without the secret', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    const other = await createOtherCustomer('44900000123')
+    expect((await req(`/orders/${order.id}`, {}, other.token)).status).toBe(404)
+    const noSecret = await app.request(`/orders/${order.id}`, {
+      headers: { Authorization: `Bearer ${customerToken}` },
+    }, { ...env, HANDOFF_CODE_SECRET: undefined })
+    expect(noSecret.status).toBe(503)
   })
 })

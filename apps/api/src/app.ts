@@ -19,6 +19,7 @@ import { mediaRoutes } from './routes/media'
 import { returnEvidenceRoutes } from './routes/return-evidence'
 import { menuPublicRoutes } from './routes/menu-public'
 import { orderRoutes } from './routes/orders'
+import { handoffRoutes } from './routes/handoff'
 import { storeCatalogRoutes } from './routes/store-catalog'
 import { storeMeRoutes } from './routes/store-me'
 import { storeOrderRoutes } from './routes/store-orders'
@@ -60,6 +61,7 @@ app.route('/', driverRoutes)
 app.route('/', financeRoutes)
 app.route('/', addressRoutes)
 app.route('/', orderRoutes)
+app.route('/', handoffRoutes)
 app.route('/', mediaRoutes)
 app.route('/', returnEvidenceRoutes)
 app.route('/', adminDriverRoutes)

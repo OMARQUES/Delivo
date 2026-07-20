@@ -23,6 +23,7 @@ import { getAddress } from './address.service'
 import { getMenuProductsByIds } from './catalog.service'
 import { getPendingAmendment } from './amendment.service'
 import { getOrderPayment } from './payment.service'
+import { resolveCustomerOrderHandoff } from './customer-handoff.service'
 import { createOnlinePayment, createPaymentAttempt, CheckoutError } from '../payments/checkout.service'
 import { ONLINE_PAYMENT_EXPIRATION_MS } from '../payments/constants'
 import { getPlatformSettings } from './platform-settings.service'
@@ -317,7 +318,12 @@ export async function listCustomerOrders(db: Db, customerId: string) {
   return db.select().from(orders).where(eq(orders.customerId, customerId)).orderBy(desc(orders.createdAt)).limit(30)
 }
 
-export async function getCustomerOrder(db: Db, customerId: string, orderId: string) {
+export async function getCustomerOrder(
+  db: Db,
+  customerId: string,
+  orderId: string,
+  handoffSecret?: Uint8Array,
+) {
   const [order] = await db
     .select()
     .from(orders)
@@ -355,6 +361,11 @@ export async function getCustomerOrder(db: Db, customerId: string, orderId: stri
             ? 'PROCESSING' as const
             : null
     : null
+  // ORDER-HANDOFF-02: the applicable Customer code (derived, never stored). Present only
+  // for the owning Customer, in visible statuses, and when the secret is configured.
+  const handoff = handoffSecret
+    ? await resolveCustomerOrderHandoff(db, customerId, order, handoffSecret)
+    : null
   return {
     ...detail,
     storeName: store?.name ?? '',
@@ -363,6 +374,7 @@ export async function getCustomerOrder(db: Db, customerId: string, orderId: stri
     driverName,
     amendment,
     paymentResolution,
+    handoff,
     cancellationPolicy: resolveCustomerCancellationPolicy(order),
     payment: payment && order.status === 'AWAITING_PAYMENT'
       ? {

@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest'
+import { eq } from 'drizzle-orm'
 import { createActiveStoreTestFixture, type StoreFixtureInput, migrateTestDb, truncateAll, testDb, closeTestDb } from './helpers/test-db'
+import { orders } from '../src/db/schema'
 import { updateStore } from '../src/services/store.service'
 import { createCategory, createProduct, replaceProductOptions } from '../src/services/catalog.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
@@ -147,6 +149,20 @@ describe('createOrder', () => {
     )
     expect(detail!.events[0]!.status).toBe('PENDING')
     expect(detail!.addressText).toBe('Rua B, 22')
+  })
+
+  it('adds a six-digit handoff code only when a secret is provided (never stored)', async () => {
+    const { resolveHandoffCodeSecret } = await import('../src/security/handoff-crypto')
+    const secret = resolveHandoffCodeSecret(Buffer.from(new Uint8Array(32).fill(8)).toString('base64url'))
+    const { order } = await createOrder(testDb, customerId, checkout())
+    const withoutSecret = await getCustomerOrder(testDb, customerId, order.id)
+    expect(withoutSecret!.handoff).toBeNull()
+    const withSecret = await getCustomerOrder(testDb, customerId, order.id, secret)
+    expect(withSecret!.handoff).toMatchObject({ mode: 'FIXED', customerMayConfirm: false })
+    expect(withSecret!.handoff!.code).toMatch(/^\d{6}$/)
+    // The derived code must not be persisted on the order row.
+    const [row] = await testDb.select().from(orders).where(eq(orders.id, order.id))
+    expect(JSON.stringify(row)).not.toContain(withSecret!.handoff!.code)
   })
 
   it('idempotency: same key returns same order; concurrent burst creates exactly 1', async () => {

@@ -27,6 +27,7 @@ import { AmendmentError, approveAmendment, rejectAmendment } from '../services/a
 import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
+import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 
 export const orderRoutes = createRouter()
 
@@ -66,6 +67,15 @@ async function protectQuote(c: Context<AppContext>) {
 async function protectCreate(c: Context<AppContext>) {
   await consumeAll(c, [POLICIES.orderCreateUserHour, POLICIES.orderCreateUserDay], c.get('auth')!.sub)
   await consumeAll(c, [POLICIES.orderCreateIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+}
+
+/** ORDER-HANDOFF-02: fail-closed 503 when the handoff secret is missing/malformed. */
+function resolveHandoffSecret(c: Context<AppContext>): Uint8Array {
+  try {
+    return resolveHandoffCodeSecret(c.env.HANDOFF_CODE_SECRET)
+  } catch {
+    throw new HTTPException(503, { message: 'Confirmação de entrega indisponível' })
+  }
 }
 
 orderRoutes.openapi(
@@ -128,7 +138,8 @@ orderRoutes.openapi(
     responses: { 200: { description: 'Detalhe', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => {
-    const order = await getCustomerOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id)
+    const secret = resolveHandoffSecret(c)
+    const order = await getCustomerOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, secret)
     if (!order) throw new HTTPException(404, { message: 'Pedido não encontrado' })
     return c.json(order, 200)
   },
@@ -186,7 +197,7 @@ orderRoutes.openapi(
         // Hono's request adapter has no ExecutionContext; cron remains durable fallback.
       }
     }
-    const order = await getCustomerOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id)
+    const order = await getCustomerOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, resolveHandoffSecret(c))
     if (!order) throw new HTTPException(404, { message: 'Pedido não encontrado' })
     scheduleDuePush(c)
     return c.json(order, 200)

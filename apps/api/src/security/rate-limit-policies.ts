@@ -76,4 +76,15 @@ export const POLICIES = Object.freeze({
   returnUploadDriverHour: policy({ scope: 'return-upload-driver-hour', subjectKind: 'opaque', limit: 10, windowMs: HOUR, retentionMs: DAY }),
   returnUploadDriverDay: policy({ scope: 'return-upload-driver-day', subjectKind: 'opaque', limit: 30, windowMs: DAY, retentionMs: 2 * DAY }),
   returnUploadIpHour: policy({ scope: 'return-upload-ip-hour', subjectKind: 'opaque', limit: 50, windowMs: HOUR, retentionMs: DAY }),
+
+  // ORDER-HANDOFF-02: handoff endpoints. Subjects stay opaque (never a code/token/PIN).
+  handoffProfileChangePrincipalHour: policy({ scope: 'handoff-profile-change-principal-hour', subjectKind: 'opaque', limit: 10, windowMs: HOUR, retentionMs: DAY }),
+  handoffProfileChangeIpHour: policy({ scope: 'handoff-profile-change-ip-hour', subjectKind: 'opaque', limit: 30, windowMs: HOUR, retentionMs: DAY }),
+  handoffPickupProofPrincipalMinute: policy({ scope: 'handoff-pickup-proof-principal-minute', subjectKind: 'opaque', limit: 30, windowMs: MINUTE, retentionMs: HOUR }),
+  handoffPickupQrScanPrincipalMinute: policy({ scope: 'handoff-pickup-qr-scan-principal-minute', subjectKind: 'opaque', limit: 30, windowMs: MINUTE, retentionMs: HOUR }),
+  handoffPickupIpMinute: policy({ scope: 'handoff-pickup-ip-minute', subjectKind: 'opaque', limit: 120, windowMs: MINUTE, retentionMs: HOUR }),
+  handoffCodeSubmitPrincipalMinute: policy({ scope: 'handoff-code-submit-principal-minute', subjectKind: 'opaque', limit: 30, windowMs: MINUTE, retentionMs: HOUR }),
+  handoffCodeSubmitIpMinute: policy({ scope: 'handoff-code-submit-ip-minute', subjectKind: 'opaque', limit: 120, windowMs: MINUTE, retentionMs: HOUR }),
+  handoffCustomerConfirmPrincipalHour: policy({ scope: 'handoff-customer-confirm-principal-hour', subjectKind: 'opaque', limit: 20, windowMs: HOUR, retentionMs: DAY }),
+  handoffAdminOverridePrincipalHour: policy({ scope: 'handoff-admin-override-principal-hour', subjectKind: 'opaque', limit: 20, windowMs: HOUR, retentionMs: DAY }),
 })
