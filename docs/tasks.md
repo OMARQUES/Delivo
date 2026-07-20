@@ -1102,23 +1102,48 @@ response-body logging.
 
 ### SEC-UPLOAD-01 — File authenticity, normalization, and orphan cleanup
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P0 before user evidence/uploads at scale
 **Origin:** SEC-13.
 
-**Execution (2026-07-19):** implementing inline (no subagents, per `AGENTS.md`) on
+**Execution (2026-07-19/20):** implemented inline (no subagents, per `AGENTS.md`) on
 isolated branch `feat/secure-user-image-upload` off `main` (`8c6cc08`, which already
-merged `SEC-MEDIA-01`). Baseline before edits: focused current upload suites
-(`store-me`, `store-catalog`, `returns`, `media`) 26/26 passing; `main` was previously
-gated at API 1,022/1,022. Task 1 landed: central upload config/quota (fail closed),
-`upload_orphan_scan_state` table, nullable `stores.logo_size_bytes` /
-`products.photo_size_bytes` with canonical `v1` key/size coherence checks, tightened
-`return_evidence` to canonical `image/webp` + `return-evidence/v1/<uuid>.webp`, Images
-binding (`IMAGES`, `remote: true`) and quota vars in base+staging, migration `0038`
-(seeds the three scan scopes; guards against legacy non-canonical keys), regenerated
-Worker types. Fresh disposable-DB migration verified (constraints/columns/scopes
-present). Upload routes still write legacy keys and their route tests are transitionally
-red until Tasks 3–4 rewrite them.
+merged `SEC-MEDIA-01`). Commits: `121b606` (config/quota, `upload_orphan_scan_state`,
+canonical `v1` key/size schema + tightened `return_evidence` to `image/webp`, `IMAGES`
+binding + quota vars, migration `0038` seeding scan scopes and guarding legacy keys),
+`63ba0c6` (central `normalizeUserImage`: magic-byte allowlist, managed decoder
+info/dimension gates, `scale-down` WebP transform, bounded output reader, sanitized
+`UploadError` taxonomy), `127e120` (atomic Store-first quota-safe canonical logo/product
+uploads + reference-safe compensation + immediate replaced-object cleanup + `/media`
+serves only canonical `v1` WebP), `c39b861` (return-evidence canonical filtering +
+Store-first private quota + reference-safe compensation), `c2a78aa` (bounded leased
+orphan reconciliation over the three `v1` prefixes, wired as an isolated cron stage).
+
+**Automated evidence (local):** full monorepo suite green — API **1,104/1,104**, Web
+108/108, Driver 45/45, shared 165/165. `pnpm typecheck`, `pnpm lint`, `pnpm build`,
+`pnpm --filter @delivery/api cf-typegen` (no drift), `git diff --check`, and
+`wrangler deploy --env staging --dry-run` all pass; the dry-run confirms `env.IMAGES`
+is bound. Migration `0038` verified from a fresh disposable local database (new
+columns, canonical CHECK constraints, and the three seeded scan scopes present;
+`return_photo_keys`-style legacy data absent). Inline security review confirmed:
+authorization precedes decode/storage and is rechecked in the attach transaction;
+declared MIME is never sole authority (header, magic bytes, decoder format, dimensions,
+and bounded output are independent gates); only canonical WebP bytes reach R2 (source
+bytes never stored); Store-row lock ordering is uniform across all three paths;
+post-put failures delete only definitively-unreferenced objects; orphan cleanup skips
+young/referenced objects and never touches legacy prefixes; logs carry only
+`uploadKind`/`storeId`/`orderId`/sanitized `failureClass`, never an object key,
+provider message, or raw config value. Pre-existing ignored user env/HAR files were
+left untouched and uncommitted.
+
+**Remaining for `DONE` (separately authorized — not executed):** provision/enable the
+Cloudflare Images entitlement, reset the approved disposable local/staging DB and test
+buckets, deploy staging with `IMAGES` bound, and run the high-fidelity real-binding
+smoke from the plan's "Separately authorized high-fidelity smoke and DONE gate"
+(EXIF/orientation/animation stripping, spoof/polyglot rejection, cross-tenant and
+quota-boundary isolation, aged-object deletion), recording only sanitized aggregate
+evidence. A `9422`/free-plan/missing-entitlement result keeps this `PARTIAL`; do not
+bypass normalization or fall back to raw storage.
 
 **Objective:** replace the three raw-image write paths (Store logo, product photo,
 and Driver return evidence) with one fail-closed image-security boundary before any
