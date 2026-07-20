@@ -6,3 +6,7 @@ agent. Do not call subagent or delegation tools even when work could be parallel
 a skill recommends multi-agent execution. The root `AGENTS.md` remains authoritative.
 Only a later explicit user instruction that specifically revokes this rule may change
 it.
+
+Every user-controlled upload must use the centralized upload-security boundary
+defined by the root `AGENTS.md`. Never trust filenames, extensions, declared MIME, or
+client-only checks, and never create an ad-hoc path that stores raw unvalidated bytes.

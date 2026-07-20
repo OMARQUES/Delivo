@@ -1106,10 +1106,69 @@ response-body logging.
 **Priority:** P0 before user evidence/uploads at scale
 **Origin:** SEC-13.
 
-**Acceptance criteria:** ownership before storage; magic-byte validation; safe
-decode/re-encode for supported images; declared MIME is not trusted; cleanup on
-DB/race failure; tenant quota; orphan reconciliation; malicious/polyglot and
-decompression tests.
+**Objective:** replace the three raw-image write paths (Store logo, product photo,
+and Driver return evidence) with one fail-closed image-security boundary before any
+new user-upload feature is added.
+
+**Approved decisions (2026-07-19):**
+
+- scope includes `PUT /store/me/logo`, `PUT /store/me/products/:id/photo`, and
+  `PUT /driver/orders/:id/return-photo`;
+- accept only real JPEG, PNG, or WebP input; the declared MIME must be allowlisted
+  but is not authoritative and must agree with byte detection and decoder metadata;
+- normalize every accepted upload to a new server-generated immutable WebP object;
+  logo and return evidence use lossless WebP, product photos use quality `85`,
+  animation is disabled, EXIF orientation is applied, and metadata/profiles/trailing
+  content are discarded;
+- raw limits stay at 2 MiB for logo/product and 5 MiB for evidence; decoded input is
+  limited to 13 megapixels and 8192 pixels on either axis; outputs scale down without
+  upscaling to 1024×1024 (logo), 1600×1600 (product), or 2048×2048 (evidence), and an
+  encoded output over its corresponding byte cap is rejected;
+- use the Cloudflare Images Worker binding for authoritative info/decode/re-encode;
+  local unit tests use a strict adapter fake and staging receives a real-binding
+  smoke. Images Paid is allowed if the 5,000 free monthly transformations are
+  exceeded;
+- separate configurable fail-closed quotas per Store: 512 MiB for the current public
+  catalog (current logo plus current product photos) and 5 GiB for active private
+  return evidence. PostgreSQL serializes the definitive check on the Store row;
+  replacements subtract the previous active object and evidence tombstones no longer
+  consume quota;
+- keys are `logos/v1/<uuid>.webp`, `products/v1/<uuid>.webp`, and
+  `return-evidence/v1/<uuid>.webp`; replacement performs immediate best-effort deletion
+  only after the DB switch;
+- the existing cron scans at most one bounded page per new bucket/prefix per run,
+  using PostgreSQL cursor/lease state. It deletes only unreferenced objects older than
+  24 hours, rechecks absence immediately before deletion, retries sanitized failures,
+  and never scans or deletes legacy prefixes;
+- current data does not need compatibility or backfill: the database and test buckets
+  will be reset separately before validation. The implementation itself must not
+  perform that destructive reset;
+- all present and future uploads must follow the centralized upload-security rule in
+  root `AGENTS.md`, mirrored in `.agents/AGENTS.md` and `.codex/AGENTS.md`.
+
+**Dependencies and boundaries:** builds on the private evidence lifecycle from
+`SEC-MEDIA-01`; retains its two lifetime evidence slots and 90-day retention. No
+direct browser-to-R2 upload, Queue, generic media framework/table, video/document
+support, legacy cleanup, provider deploy, bucket reset, or production/staging mutation
+is in implementation scope. Future attachment/photo-proof tasks depend on this task.
+
+**Governing plan:**
+`docs/superpowers/plans/2026-07-19-secure-user-image-upload-implementation.md`.
+
+**Acceptance criteria:** ownership is established before body decode/storage and
+rechecked at the atomic DB switch; header, magic bytes, managed decoder format, decoded
+dimensions, output format, output size, server key, and stored MIME are enforced;
+raw input is never persisted; tenant quotas remain correct under concurrent uploads;
+DB/race failures cannot delete a committed live object and leave only bounded orphans;
+replacement and orphan cleanup cannot delete a referenced object; invalid config and
+Images/R2 failures fail closed with sanitized errors; malicious/spoofed/polyglot,
+decompression/resource-limit, cross-tenant, quota race, post-put DB failure, cleanup
+lease/cursor, and legacy-prefix exclusion have focused tests.
+
+**Evidence required:** focused schema/config/normalizer/route/quota/orphan/cron tests;
+full `typecheck`, `lint`, `test`, `build`, `git diff --check`, type generation, migration
+verification on an empty disposable DB, Wrangler staging dry run, and a sanitized
+high-fidelity Cloudflare Images + R2 smoke after separately authorized reset/deploy.
 
 ### SEC-TENANCY-01 — Tenant isolation defense in depth
 

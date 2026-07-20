@@ -85,3 +85,22 @@ external I/O, financial idempotency, transactional consistency, race handling,
 safe retries, sanitized observability, accessibility, and focused automated
 tests. When future scale may require a different architecture, document the
 measurable trigger and defer the extra machinery instead of implementing it now.
+
+## User-upload security boundary
+
+Every current or future feature that accepts a file, image, attachment, document,
+audio, video, archive, or other user-controlled binary must pass through the
+repository's centralized upload-security boundary before bytes become durable or
+publicly retrievable. Never trust the filename, extension, declared `Content-Type`,
+client-side validation, or provider metadata by itself.
+
+At minimum, the feature must authenticate and authorize the owner before expensive
+processing or storage, enforce streaming byte and decoded-resource limits, verify
+content from bytes with an allowlist, safely decode and normalize/re-encode supported
+formats when applicable, generate server-controlled immutable keys, store a canonical
+safe content type, enforce tenant quota, compensate failed/racing persistence, and
+participate in orphan cleanup. Executable or active formats must be rejected unless a
+later task defines an equally strict, reviewed sandbox. Tests must cover malformed,
+spoofed, polyglot, decompression/resource-exhaustion, cross-tenant, quota-race, and
+storage/DB failure cases appropriate to the media type. Do not add a second ad-hoc
+upload path that bypasses this boundary.
