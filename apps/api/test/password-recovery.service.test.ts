@@ -26,6 +26,8 @@ import {
   migrateTestDb,
   testDb,
   truncateAll,
+  TEST_PASSWORD_SECURITY,
+  TEST_PASSWORD_HASH_CONFIG,
 } from './helpers/test-db'
 
 const noticeFailure = vi.hoisted(() => ({ enabled: false }))
@@ -256,18 +258,24 @@ describe('password recovery verification', () => {
 
 describe('password reset', () => {
   it.each([
-    ['CUSTOMER', 'short', 'PASSWORD_TOO_SHORT'],
-    ['DRIVER', 'short-pass', 'PASSWORD_TOO_SHORT'],
-    ['DRIVER', 'passwordpassword', 'PASSWORD_TOO_COMMON'],
-  ] as const)('enforces current %s password policy without consuming ticket', async (role, password, issue) => {
+    // Estrutura obrigatória (não anulável) → PASSWORD_POLICY_REJECTED.
+    ['CUSTOMER', 'short', 'PASSWORD_POLICY_REJECTED'],
+    ['DRIVER', 'short-pass', 'PASSWORD_POLICY_REJECTED'],
+    // Senha conhecida agora é AVISO anulável (não bloqueio) → PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED.
+    ['DRIVER', 'passwordpassword', 'PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED'],
+  ] as const)('enforces current %s password policy without consuming ticket', async (role, password, code) => {
     const { verified } = await startAndVerify(role)
 
-    await expect(resetPassword(testDb, verified.resetTicket, password, context())).rejects.toMatchObject({
-      code: 'PASSWORD_POLICY_REJECTED',
-      policyIssue: issue,
-    })
+    await expect(resetPassword(testDb, verified.resetTicket, password, context(), TEST_PASSWORD_SECURITY, false))
+      .rejects.toMatchObject({ code })
     const [ticket] = await testDb.select().from(authActionTickets)
     expect(ticket?.consumedAt).toBeNull()
+  })
+
+  it('allows a known-risk password when the risk is acknowledged', async () => {
+    const { verified } = await startAndVerify('DRIVER')
+    await expect(resetPassword(testDb, verified.resetTicket, 'passwordpassword', context(), TEST_PASSWORD_SECURITY, true))
+      .resolves.toBeUndefined()
   })
 
   it('atomically replaces credentials, revokes sessions, audits, queues notice, and returns no session', async () => {
@@ -286,15 +294,15 @@ describe('password reset', () => {
     if (!familyBefore) throw new Error('session fixture was not created')
     const oldPayload = decode(sessions.accessToken).payload
 
-    const result = await resetPassword(testDb, verified.resetTicket, NEW_PASSWORD, context())
+    const result = await resetPassword(testDb, verified.resetTicket, NEW_PASSWORD, context(), TEST_PASSWORD_SECURITY, false)
 
     expect(result).toBeUndefined()
     const [provider] = await testDb
       .select()
       .from(authProviders)
       .where(and(eq(authProviders.userId, user.id), eq(authProviders.provider, 'PASSWORD')))
-    expect(await verifyPassword(OLD_PASSWORD, provider?.passwordHash ?? '')).toBe(false)
-    expect(await verifyPassword(NEW_PASSWORD, provider?.passwordHash ?? '')).toBe(true)
+    expect((await verifyPassword(OLD_PASSWORD, provider?.passwordHash ?? '', TEST_PASSWORD_HASH_CONFIG)).valid).toBe(false)
+    expect((await verifyPassword(NEW_PASSWORD, provider?.passwordHash ?? '', TEST_PASSWORD_HASH_CONFIG)).valid).toBe(true)
     const [updatedUser] = await testDb.select().from(users).where(eq(users.id, user.id))
     expect(updatedUser?.tokenVersion).toBe(1)
     const families = await testDb.select().from(refreshTokens).where(eq(refreshTokens.userId, user.id))
@@ -324,7 +332,7 @@ describe('password reset', () => {
       .rejects.toMatchObject({ status: 401 })
     await expect(rotateRefreshToken(testDb, sessions.refreshToken, JWT_SECRET)).rejects.toMatchObject({ status: 401 })
 
-    const freshLogin = await loginUser(testDb, { email: user.email, password: NEW_PASSWORD }, JWT_SECRET)
+    const freshLogin = await loginUser(testDb, { email: user.email, password: NEW_PASSWORD }, JWT_SECRET, TEST_PASSWORD_HASH_CONFIG)
     await expect(resolveLivePrincipal(testDb, decode(freshLogin.accessToken).payload as never, new Date()))
       .resolves.toMatchObject({ sub: user.id, tokenVersion: 1 })
   })
@@ -341,7 +349,7 @@ describe('password reset', () => {
     const [providerBefore] = await testDb.select().from(authProviders).where(eq(authProviders.userId, user.id))
     noticeFailure.enabled = true
 
-    await expect(resetPassword(testDb, verified.resetTicket, NEW_PASSWORD, context()))
+    await expect(resetPassword(testDb, verified.resetTicket, NEW_PASSWORD, context(), TEST_PASSWORD_SECURITY, false))
       .rejects.toThrow('injected notice failure')
 
     const [ticket] = await testDb.select().from(authActionTickets)
@@ -361,8 +369,8 @@ describe('password reset', () => {
     const { user, verified } = await startAndVerify()
 
     const results = await Promise.allSettled([
-      resetPassword(testDb, verified.resetTicket, NEW_PASSWORD, context()),
-      resetPassword(testDb, verified.resetTicket, NEW_PASSWORD, context()),
+      resetPassword(testDb, verified.resetTicket, NEW_PASSWORD, context(), TEST_PASSWORD_SECURITY, false),
+      resetPassword(testDb, verified.resetTicket, NEW_PASSWORD, context(), TEST_PASSWORD_SECURITY, false),
     ])
 
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)

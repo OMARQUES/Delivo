@@ -1,11 +1,12 @@
 import { NormalizedEmail } from '@delivery/shared/schemas'
-import { passwordPolicyIssue } from '@delivery/shared'
+import { passwordStructureIssue } from '@delivery/shared'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { authChallenges, authProviders, users } from '../db/schema'
 import type { DbTx } from '../db/types'
 import { enqueueChallengeEmail } from '../email/outbox.service'
 import { hashPassword, verifyPassword } from '../lib/password'
+import { assertPasswordMayBeSet, type PasswordSecurityContext } from '../security/pwned-passwords'
 import { ChallengeError, createChallenge, replaceChallenge } from './auth-challenge.service'
 import { isUniqueViolation } from './auth.service'
 import { appendIdentityEvent } from './identity-audit.service'
@@ -15,7 +16,13 @@ const RESEND_COOLDOWN_MS = 60_000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 export type BootstrapAdminInput = { name: string; email: string; password: string }
-export type BootstrapContext = { authCodeSecret: string; requestId: string; now?: Date }
+export type BootstrapContext = {
+  authCodeSecret: string
+  requestId: string
+  now?: Date
+  security: PasswordSecurityContext
+  acceptPasswordRisk: boolean
+}
 export type BootstrapAdminResult = {
   state: 'CREATED' | 'RESENT' | 'ALREADY_ACTIVE'
   outboxId: string | null
@@ -48,7 +55,7 @@ function normalizeInput(input: BootstrapAdminInput): BootstrapAdminInput {
   if (name.length < 2 || name.length > 120 || !emailResult.success || typeof input.password !== 'string') {
     fail('INVALID_INPUT')
   }
-  if (passwordPolicyIssue(input.password, 'ADMIN')) fail('PASSWORD_POLICY_REJECTED')
+  if (passwordStructureIssue(input.password, 'ADMIN')) fail('PASSWORD_POLICY_REJECTED')
   return { name, email: emailResult.data, password: input.password }
 }
 
@@ -94,6 +101,15 @@ export async function bootstrapAdmin(
   const input = normalizeInput(rawInput)
   const now = contextNow(ctx)
 
+  // SEC-PASSWORD-01: aviso de risco anulável + hash fora da transação (nunca sob o lock).
+  const { normalizedPassword } = await assertPasswordMayBeSet({
+    password: input.password,
+    role: 'ADMIN',
+    acceptPasswordRisk: ctx.acceptPasswordRisk,
+    checker: ctx.security.riskChecker,
+  })
+  const precomputedHash = await hashPassword(normalizedPassword, ctx.security.hash)
+
   try {
     return await db.transaction(async (tx) => {
       // Serializes the singleton invariant even when two operators bootstrap concurrently.
@@ -112,7 +128,7 @@ export async function bootstrapAdmin(
           .limit(1)
         if (emailOwner) fail('BOOTSTRAP_UNAVAILABLE')
 
-        const passwordHash = await hashPassword(input.password)
+        const passwordHash = precomputedHash
         const [admin] = await tx.insert(users).values({
           name: input.name,
           email: input.email,
@@ -192,7 +208,7 @@ export async function bootstrapAdmin(
       ) fail('BOOTSTRAP_UNAVAILABLE')
 
       const passwordHash = await assertPasswordProvider(tx, lockedAdmin.id)
-      if (!(await verifyPassword(input.password, passwordHash))) fail('BOOTSTRAP_UNAVAILABLE')
+      if (!(await verifyPassword(input.password, passwordHash, ctx.security.hash)).valid) fail('BOOTSTRAP_UNAVAILABLE')
       if (now.getTime() < currentChallenge.createdAt.getTime() + RESEND_COOLDOWN_MS) {
         fail('RESEND_TOO_SOON')
       }

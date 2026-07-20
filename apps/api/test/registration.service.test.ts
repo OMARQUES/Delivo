@@ -22,7 +22,7 @@ import {
   startRegistration,
   type IdentityContext,
 } from '../src/services/registration.service'
-import { closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
+import { closeTestDb, migrateTestDb, testDb, truncateAll , TEST_PASSWORD_SECURITY, TEST_PASSWORD_HASH_CONFIG } from './helpers/test-db'
 
 const AUTH_CODE_SECRET = 'registration-auth-code-secret-with-32-bytes'
 const JWT_SECRET = 'registration-jwt-secret-with-32-bytes'
@@ -106,7 +106,7 @@ async function createExistingUser(email = 'existing@example.com') {
   await testDb.insert(authProviders).values({
     userId: user.id,
     provider: 'PASSWORD',
-    passwordHash: await hashPassword('existing password'),
+    passwordHash: await hashPassword('existing password', TEST_PASSWORD_HASH_CONFIG),
   })
   return user
 }
@@ -119,6 +119,7 @@ function emailEnv(): Env {
     EVIDENCE_BUCKET: {} as R2Bucket,
     IMAGES: {} as ImagesBinding,
     JWT_SECRET,
+    PASSWORD_PEPPER_V1: 'A'.repeat(43),
     RATE_LIMIT_HMAC_SECRET: 'rate-limit-secret',
     TURNSTILE_SECRET_KEY: 'turnstile-secret',
     TURNSTILE_EXPECTED_HOSTNAMES: 'localhost',
@@ -135,7 +136,7 @@ afterAll(closeTestDb)
 describe('detached registration', () => {
   it('stores only a pending password hash before email confirmation', async () => {
     const input = customerInput()
-    const started = await startRegistration(testDb, input, context())
+    const started = await startRegistration(testDb, input, context(), TEST_PASSWORD_SECURITY)
 
     expect(await testDb.select().from(users)).toHaveLength(0)
     const [pending] = await testDb.select().from(pendingRegistrations)
@@ -148,7 +149,7 @@ describe('detached registration', () => {
       consumedAt: null,
     })
     expect(pending?.passwordHash).not.toBe(input.password)
-    expect(await verifyPassword(input.password, pending!.passwordHash)).toBe(true)
+    expect((await verifyPassword(input.password, pending!.passwordHash, TEST_PASSWORD_HASH_CONFIG)).valid).toBe(true)
     expect(JSON.stringify(started.response)).not.toContain(input.password)
     expect(await testDb.select().from(authChallenges)).toHaveLength(1)
     expect(await testDb.select().from(emailOutbox)).toHaveLength(1)
@@ -156,7 +157,7 @@ describe('detached registration', () => {
 
   it('confirms a customer atomically with provider and session', async () => {
     const input = customerInput()
-    const started = await startRegistration(testDb, input, context())
+    const started = await startRegistration(testDb, input, context(), TEST_PASSWORD_SECURITY)
     const result = await confirmFlow(started.response.verificationId)
 
     expect(result.kind).toBe('CUSTOMER_SESSION')
@@ -172,7 +173,7 @@ describe('detached registration', () => {
     expect(user?.emailVerifiedAt).toEqual(NOW)
     expect(user?.termsAcceptedAt).toEqual(NOW)
     expect(provider).toMatchObject({ userId: user?.id, provider: 'PASSWORD' })
-    expect(await verifyPassword(input.password, provider!.passwordHash!)).toBe(true)
+    expect((await verifyPassword(input.password, provider!.passwordHash!, TEST_PASSWORD_HASH_CONFIG)).valid).toBe(true)
     expect(refresh?.userId).toBe(user?.id)
     expect(refresh?.tokenHash).not.toBe(result.refreshToken)
     expect(pending).toMatchObject({ consumedAt: NOW, closeReason: 'CONFIRMED' })
@@ -180,7 +181,7 @@ describe('detached registration', () => {
 
   it('confirms a driver as PENDING_APPROVAL without a session', async () => {
     const input = driverInput()
-    const started = await startRegistration(testDb, input, context())
+    const started = await startRegistration(testDb, input, context(), TEST_PASSWORD_SECURITY)
     const result = await confirmFlow(started.response.verificationId)
 
     expect(result).toMatchObject({
@@ -192,12 +193,12 @@ describe('detached registration', () => {
 
   it('returns an indistinguishable synthetic flow for an existing account', async () => {
     await createExistingUser()
-    const real = await startRegistration(testDb, customerInput({ email: 'new@example.com' }), context())
+    const real = await startRegistration(testDb, customerInput({ email: 'new@example.com' }), context(), TEST_PASSWORD_SECURITY)
     const before = {
       pending: (await testDb.select().from(pendingRegistrations)).length,
       challenges: (await testDb.select().from(authChallenges)).length,
     }
-    const synthetic = await startRegistration(testDb, customerInput({ email: 'existing@example.com' }), context())
+    const synthetic = await startRegistration(testDb, customerInput({ email: 'existing@example.com' }), context(), TEST_PASSWORD_SECURITY)
 
     expect(Object.keys(synthetic.response).sort()).toEqual(Object.keys(real.response).sort())
     expect(synthetic.response.verificationId).not.toBe(real.response.verificationId)
@@ -228,21 +229,21 @@ describe('detached registration', () => {
   it('queues at most one existing-account notice per user per UTC day', async () => {
     await createExistingUser()
     const input = customerInput({ email: 'existing@example.com' })
-    const first = await startRegistration(testDb, input, context())
-    const second = await startRegistration(testDb, input, context(new Date(NOW.getTime() + 60_000)))
+    const first = await startRegistration(testDb, input, context(), TEST_PASSWORD_SECURITY)
+    const second = await startRegistration(testDb, input, context(new Date(NOW.getTime() + 60_000)), TEST_PASSWORD_SECURITY)
 
     expect(second.outboxId).toBe(first.outboxId)
     expect(await testDb.select().from(emailOutbox)).toHaveLength(1)
 
-    await startRegistration(testDb, input, context(new Date(NOW.getTime() + DAY_MS)))
+    await startRegistration(testDb, input, context(new Date(NOW.getTime() + DAY_MS)), TEST_PASSWORD_SECURITY)
     expect(await testDb.select().from(emailOutbox)).toHaveLength(2)
   })
 
   it('never transfers profile or password between independent attempts', async () => {
     const firstInput = customerInput({ name: 'First Attempt', password: 'first secure password' })
     const secondInput = customerInput({ name: 'Second Attempt', password: 'second secure password' })
-    const first = await startRegistration(testDb, firstInput, context())
-    const second = await startRegistration(testDb, secondInput, context())
+    const first = await startRegistration(testDb, firstInput, context(), TEST_PASSWORD_SECURITY)
+    const second = await startRegistration(testDb, secondInput, context(), TEST_PASSWORD_SECURITY)
 
     await confirmFlow(second.response.verificationId)
     await expect(confirmFlow(first.response.verificationId)).rejects.toMatchObject({
@@ -252,13 +253,13 @@ describe('detached registration', () => {
     const [user] = await testDb.select().from(users)
     const [provider] = await testDb.select().from(authProviders)
     expect(user?.name).toBe('Second Attempt')
-    expect(await verifyPassword(secondInput.password, provider!.passwordHash!)).toBe(true)
-    expect(await verifyPassword(firstInput.password, provider!.passwordHash!)).toBe(false)
+    expect((await verifyPassword(secondInput.password, provider!.passwordHash!, TEST_PASSWORD_HASH_CONFIG)).valid).toBe(true)
+    expect((await verifyPassword(firstInput.password, provider!.passwordHash!, TEST_PASSWORD_HASH_CONFIG)).valid).toBe(false)
   })
 
   it('allows one winner under concurrent independent confirmations', async () => {
-    const first = await startRegistration(testDb, customerInput({ name: 'First Race' }), context())
-    const second = await startRegistration(testDb, customerInput({ name: 'Second Race' }), context())
+    const first = await startRegistration(testDb, customerInput({ name: 'First Race' }), context(), TEST_PASSWORD_SECURITY)
+    const second = await startRegistration(testDb, customerInput({ name: 'Second Race' }), context(), TEST_PASSWORD_SECURITY)
     const firstCode = await codeForFlow(first.response.verificationId)
     const secondCode = await codeForFlow(second.response.verificationId)
 
@@ -279,7 +280,7 @@ describe('detached registration', () => {
   })
 
   it('commits wrong-code accounting before returning the generic error', async () => {
-    const started = await startRegistration(testDb, customerInput(), context())
+    const started = await startRegistration(testDb, customerInput(), context(), TEST_PASSWORD_SECURITY)
     const { challenge, code } = await codeForFlow(started.response.verificationId)
     const wrongCode = `${code[0] === '0' ? '1' : '0'}${code.slice(1)}`
 
@@ -294,7 +295,7 @@ describe('detached registration', () => {
   })
 
   it('issues only one account and session for concurrent confirmation of one flow', async () => {
-    const started = await startRegistration(testDb, customerInput(), context())
+    const started = await startRegistration(testDb, customerInput(), context(), TEST_PASSWORD_SECURITY)
     const { code } = await codeForFlow(started.response.verificationId)
     const confirm = () => confirmRegistration(
       testDb,
@@ -311,7 +312,7 @@ describe('detached registration', () => {
   })
 
   it('replaces only the internal challenge and preserves the 24-hour flow boundary', async () => {
-    const started = await startRegistration(testDb, customerInput(), context())
+    const started = await startRegistration(testDb, customerInput(), context(), TEST_PASSWORD_SECURITY)
     const oldChallenge = await activeChallengeForFlow(started.response.verificationId)
     const nearAbsoluteExpiry = new Date(NOW.getTime() + DAY_MS - 5 * 60_000)
 
@@ -334,7 +335,7 @@ describe('detached registration', () => {
   })
 
   it('keeps committed flow retryable after a transient provider failure', async () => {
-    const started = await startRegistration(testDb, customerInput(), context())
+    const started = await startRegistration(testDb, customerInput(), context(), TEST_PASSWORD_SECURITY)
     const result = await dispatchOutboxById(testDb, {
       send: async () => { throw new EmailDeliveryError('PROVIDER_UNAVAILABLE') },
     }, emailEnv(), started.outboxId!, new Date())
@@ -347,7 +348,7 @@ describe('detached registration', () => {
   })
 
   it('returns a synthetic resend before cooldown without mutating the flow', async () => {
-    const started = await startRegistration(testDb, customerInput(), context())
+    const started = await startRegistration(testDb, customerInput(), context(), TEST_PASSWORD_SECURITY)
     const result = await resendRegistrationVerification(
       testDb,
       { verificationId: started.response.verificationId },
@@ -360,7 +361,7 @@ describe('detached registration', () => {
   })
 
   it('resolves rate-limit identity only for an active unconsumed flow', async () => {
-    const started = await startRegistration(testDb, customerInput(), context())
+    const started = await startRegistration(testDb, customerInput(), context(), TEST_PASSWORD_SECURITY)
     expect(await registrationFlowEmail(testDb, started.response.verificationId, NOW)).toBe('ana@example.com')
 
     const expiredAt = new Date(NOW.getTime() + DAY_MS + 1)
@@ -374,7 +375,7 @@ describe('detached registration', () => {
 
   it('does not persist raw secrets in identity rows', async () => {
     const input = customerInput()
-    const started = await startRegistration(testDb, input, context())
+    const started = await startRegistration(testDb, input, context(), TEST_PASSWORD_SECURITY)
     const rows = await testDb.execute<{ document: string }>(sql`
       select jsonb_build_object(
         'pending', (select jsonb_agg(p) from pending_registrations p),

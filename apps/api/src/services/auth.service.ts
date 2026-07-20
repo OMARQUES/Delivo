@@ -3,15 +3,14 @@ import type { LoginInput } from '@delivery/shared/schemas'
 import type { Db } from '../db/client'
 import { authProviders, refreshTokens, stores, users } from '../db/schema'
 import type { DbTx } from '../db/types'
-import { verifyPassword } from '../lib/password'
+import { hashPassword, performDummyPasswordVerification, verifyPassword } from '../lib/password'
+import type { PasswordHashConfig } from '../security/password-config'
 import {
   generateRefreshToken,
   hashToken,
   refreshExpiry,
   signAccessToken,
 } from '../lib/tokens'
-
-const DUMMY_PASSWORD_HASH = 'pbkdf2$100000$BwcHBwcHBwcHBwcHBwcHBw$mdYCrNcRSwFlHgsgl9HK3YnDB2AaT90NWiNZ9jZFctg'
 
 /** Erro de auth com status HTTP — rotas convertem em HTTPException. */
 export class AuthError extends Error {
@@ -71,11 +70,6 @@ export async function issueSessionTokens(
   return { accessToken, refreshToken: refresh.token }
 }
 
-async function issueTokens(db: Db, user: PublicUser, tokenVersion: number, secret: string, familyId?: string) {
-  const resolvedFamilyId = familyId ?? crypto.randomUUID()
-  return db.transaction((tx) => issueSessionTokens(tx, user, tokenVersion, secret, new Date(), resolvedFamilyId))
-}
-
 type AuthReader = Pick<Db, 'select'>
 
 async function assertLoginable(db: AuthReader, user: typeof users.$inferSelect) {
@@ -97,9 +91,15 @@ async function assertLoginable(db: AuthReader, user: typeof users.$inferSelect) 
   }
 }
 
-export async function loginUser(db: Db, input: LoginInput, secret: string) {
+/**
+ * SEC-PASSWORD-01: verificação de trabalho constante fora de transação + rehash CAS
+ * race-safe. Nunca verifica senha sob lock; um reset/change concorrente vence o login
+ * obsoleto (o snapshot verificado não bate mais → 401 genérico, sem sessão nem sobrescrita).
+ * HIBP nunca participa do login.
+ */
+export async function loginUser(db: Db, input: LoginInput, secret: string, config: PasswordHashConfig) {
   const [credential] = await db
-    .select({ user: users, passwordHash: authProviders.passwordHash })
+    .select({ user: users, providerId: authProviders.id, passwordHash: authProviders.passwordHash })
     .from(users)
     .leftJoin(authProviders, and(
       eq(authProviders.userId, users.id),
@@ -107,21 +107,50 @@ export async function loginUser(db: Db, input: LoginInput, secret: string) {
     ))
     .where(sql`lower(${users.email}) = ${input.email}`)
     .limit(1)
-  if (!credential) {
-    await verifyPassword(input.password, DUMMY_PASSWORD_HASH)
-    throw new AuthError('Credenciais inválidas', 401)
-  }
-  if (!credential.passwordHash) {
-    await verifyPassword(input.password, DUMMY_PASSWORD_HASH)
-    throw new AuthError('Credenciais inválidas', 401)
-  }
-  if (!(await verifyPassword(input.password, credential.passwordHash)))
-    throw new AuthError('Credenciais inválidas', 401)
 
-  const user = credential.user
-  await assertLoginable(db, user)
-  const pub = toPublicUser(user)
-  return { user: pub, ...(await issueTokens(db, pub, user.tokenVersion, secret)) }
+  // Usuário desconhecido / sem provider PASSWORD: uma derivação dummy bounded e 401 genérico.
+  if (!credential || !credential.passwordHash || !credential.providerId) {
+    await performDummyPasswordVerification(input.password, config)
+    throw new AuthError('Credenciais inválidas', 401)
+  }
+
+  const verification = await verifyPassword(input.password, credential.passwordHash, config)
+  if (!verification.valid) throw new AuthError('Credenciais inválidas', 401)
+
+  await assertLoginable(db, credential.user)
+
+  const verifiedHash = credential.passwordHash
+  const providerId = credential.providerId
+  // Substituição calculada fora da transação, só quando o custo está desatualizado.
+  const replacement = verification.needsRehash ? await hashPassword(input.password, config) : null
+
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ user: users, providerId: authProviders.id, passwordHash: authProviders.passwordHash })
+      .from(users)
+      .innerJoin(authProviders, and(
+        eq(authProviders.userId, users.id),
+        eq(authProviders.provider, 'PASSWORD'),
+      ))
+      .where(eq(users.id, credential.user.id))
+      .for('update')
+      .limit(1)
+
+    // Compare-and-set: o snapshot verificado precisa continuar válido sob o lock.
+    if (!locked || locked.providerId !== providerId || locked.passwordHash !== verifiedHash) {
+      throw new AuthError('Credenciais inválidas', 401)
+    }
+    await assertLoginable(tx, locked.user)
+
+    if (replacement) {
+      await tx.update(authProviders)
+        .set({ passwordHash: replacement })
+        .where(and(eq(authProviders.id, providerId), eq(authProviders.passwordHash, verifiedHash)))
+    }
+
+    const pub = toPublicUser(locked.user)
+    return { user: pub, ...(await issueSessionTokens(tx, pub, locked.user.tokenVersion, secret)) }
+  })
 }
 
 export async function rotateRefreshToken(db: Db, rawToken: string, secret: string) {

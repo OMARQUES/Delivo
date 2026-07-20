@@ -32,7 +32,7 @@ import { setupInitialPassword } from '../src/services/account-activation.service
 import { confirmEmailFlow, type IdentityContext } from '../src/services/registration.service'
 import { provisionStoreWithOwner } from '../src/services/store-provisioning.service'
 import { verifyPassword } from '../src/lib/password'
-import { closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
+import { closeTestDb, migrateTestDb, testDb, truncateAll , TEST_PASSWORD_SECURITY, TEST_PASSWORD_HASH_CONFIG } from './helpers/test-db'
 
 const SECRET = 'activation-code-secret-with-at-least-32-bytes'
 const JWT_SECRET = 'activation-jwt-secret'
@@ -196,8 +196,7 @@ describe('initial STORE password setup', () => {
       testDb,
       confirmation.passwordSetupTicket,
       'short-password',
-      ctx,
-    )).rejects.toMatchObject({ code: 'PASSWORD_POLICY_REJECTED' })
+      ctx, TEST_PASSWORD_SECURITY, false,    )).rejects.toMatchObject({ code: 'PASSWORD_POLICY_REJECTED' })
     expect((await testDb.select().from(authActionTickets))[0]?.consumedAt).toBeNull()
 
     const password = 'a strong store password'
@@ -205,15 +204,14 @@ describe('initial STORE password setup', () => {
       testDb,
       confirmation.passwordSetupTicket,
       password,
-      ctx,
-    )).resolves.toBeUndefined()
+      ctx, TEST_PASSWORD_SECURITY, false,    )).resolves.toBeUndefined()
 
     const [provider] = await testDb.select().from(authProviders).where(and(
       eq(authProviders.userId, owner.id),
       eq(authProviders.provider, 'PASSWORD'),
     ))
     expect(provider?.passwordHash).toBeTruthy()
-    expect(await verifyPassword(password, provider!.passwordHash!)).toBe(true)
+    expect((await verifyPassword(password, provider!.passwordHash!, TEST_PASSWORD_HASH_CONFIG)).valid).toBe(true)
     const [activatedOwner] = await testDb.select().from(users).where(eq(users.id, owner.id))
     const [activatedStore] = await testDb.select().from(stores).where(eq(stores.id, store.id))
     expect(activatedOwner).toMatchObject({ status: 'ACTIVE', emailVerifiedAt: NOW })
@@ -231,13 +229,13 @@ describe('initial STORE password setup', () => {
       .set({ expiresAt: NOW })
       .where(eq(authActionTickets.userId, first.owner.id))
     await expect(setupInitialPassword(
-      testDb, first.confirmation.passwordSetupTicket, 'a strong store password', ctx,
+      testDb, first.confirmation.passwordSetupTicket, 'a strong store password', ctx, TEST_PASSWORD_SECURITY, false,
     )).rejects.toMatchObject({ code: 'FLOW_INVALID_OR_EXPIRED' })
 
     const blocked = await confirmedStore('blocked')
     await testDb.update(users).set({ status: 'BLOCKED' }).where(eq(users.id, blocked.owner.id))
     await expect(setupInitialPassword(
-      testDb, blocked.confirmation.passwordSetupTicket, 'a strong store password', ctx,
+      testDb, blocked.confirmation.passwordSetupTicket, 'a strong store password', ctx, TEST_PASSWORD_SECURITY, false,
     )).rejects.toMatchObject({ code: 'FLOW_INVALID_OR_EXPIRED' })
     const [blockedTicket] = await testDb.select().from(authActionTickets)
       .where(eq(authActionTickets.userId, blocked.owner.id))
@@ -246,13 +244,13 @@ describe('initial STORE password setup', () => {
     const closed = await confirmedStore('closed')
     await testDb.update(stores).set({ securityStatus: 'CLOSED' }).where(eq(stores.id, closed.store.id))
     await expect(setupInitialPassword(
-      testDb, closed.confirmation.passwordSetupTicket, 'a strong store password', ctx,
+      testDb, closed.confirmation.passwordSetupTicket, 'a strong store password', ctx, TEST_PASSWORD_SECURITY, false,
     )).rejects.toMatchObject({ code: 'FLOW_INVALID_OR_EXPIRED' })
 
     const valid = await confirmedStore('replay')
-    await setupInitialPassword(testDb, valid.confirmation.passwordSetupTicket, 'a strong store password', ctx)
+    await setupInitialPassword(testDb, valid.confirmation.passwordSetupTicket, 'a strong store password', ctx, TEST_PASSWORD_SECURITY, false)
     await expect(setupInitialPassword(
-      testDb, valid.confirmation.passwordSetupTicket, 'another strong store password', ctx,
+      testDb, valid.confirmation.passwordSetupTicket, 'another strong store password', ctx, TEST_PASSWORD_SECURITY, false,
     )).rejects.toMatchObject({ code: 'FLOW_INVALID_OR_EXPIRED' })
 
     const [customer] = await testDb.insert(users).values({
@@ -269,7 +267,7 @@ describe('initial STORE password setup', () => {
       authCodeSecret: SECRET,
       now: NOW,
     }))
-    await expect(setupInitialPassword(testDb, reset.token, 'a strong store password', ctx))
+    await expect(setupInitialPassword(testDb, reset.token, 'a strong store password', ctx, TEST_PASSWORD_SECURITY, false))
       .rejects.toMatchObject({ code: 'FLOW_INVALID_OR_EXPIRED' })
   })
 
@@ -279,8 +277,7 @@ describe('initial STORE password setup', () => {
       testDb,
       flow.confirmation.passwordSetupTicket,
       'a strong store password',
-      ctx,
-    )
+      ctx, TEST_PASSWORD_SECURITY, false,    )
 
     const results = await Promise.allSettled([setup(), setup()])
 
@@ -298,8 +295,7 @@ describe('initial STORE password setup', () => {
       testDb,
       flow.confirmation.passwordSetupTicket,
       'a strong store password',
-      ctx,
-    )).rejects.toThrow('injected activation audit failure')
+      ctx, TEST_PASSWORD_SECURITY, false,    )).rejects.toThrow('injected activation audit failure')
 
     const [ticket] = await testDb.select().from(authActionTickets).where(eq(authActionTickets.userId, flow.owner.id))
     const [owner] = await testDb.select().from(users).where(eq(users.id, flow.owner.id))

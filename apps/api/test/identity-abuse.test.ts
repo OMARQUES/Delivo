@@ -27,6 +27,7 @@ function env(): Env {
     EVIDENCE_BUCKET: {} as R2Bucket,
     IMAGES: {} as ImagesBinding,
     JWT_SECRET: 'jwt-secret',
+    PASSWORD_PEPPER_V1: 'A'.repeat(43),
     ALLOWED_ORIGINS: 'http://localhost:5173',
     RATE_LIMIT_HMAC_SECRET: 'rate-secret',
     TURNSTILE_SECRET_KEY: 'turnstile-secret',

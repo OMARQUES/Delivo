@@ -9,8 +9,30 @@ import { authProviders, refreshTokens, users } from '../../src/db/schema'
 import type { UserRole, UserStatus } from '../../src/db/schema'
 import { signAccessToken } from '../../src/lib/tokens'
 import { hashPassword } from '../../src/lib/password'
+import type { PasswordHashConfig } from '../../src/security/password-config'
+import type { PasswordRiskChecker, PasswordSecurityContext } from '../../src/security/pwned-passwords'
 import { issueSessionTokens, toPublicUser } from '../../src/services/auth.service'
 import type { StoreCreateInput } from '@delivery/shared/schemas'
+
+/**
+ * SEC-PASSWORD-01: config de hash determinística e de baixo custo, SÓ para testes.
+ * Não enfraquece produção (constantes fixas em src). Pepper fixo de 32 bytes.
+ */
+export const TEST_PASSWORD_HASH_CONFIG: PasswordHashConfig = {
+  pepperVersion: 'p1',
+  pepper: new Uint8Array(32).fill(11),
+  currentIterations: 1000,
+  minimumAcceptedIterations: 1000,
+  maximumAcceptedIterations: 2_000_000,
+}
+
+/** Checker de risco no-op para testes (nunca chama HIBP). */
+export const TEST_PASSWORD_RISK_CHECKER: PasswordRiskChecker = { assess: async () => 'NONE' }
+
+export const TEST_PASSWORD_SECURITY: PasswordSecurityContext = {
+  hash: TEST_PASSWORD_HASH_CONFIG,
+  riskChecker: TEST_PASSWORD_RISK_CHECKER,
+}
 
 const TEST_DATABASE_URL =
   process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/delivery_test'
@@ -138,7 +160,7 @@ async function insertVerifiedTestUser(db: typeof testDb, input: VerifiedUserInpu
       await tx.insert(authProviders).values({
         userId: user.id,
         provider: 'PASSWORD',
-        passwordHash: await hashPassword(input.password),
+        passwordHash: await hashPassword(input.password, TEST_PASSWORD_HASH_CONFIG),
         createdAt: now,
         updatedAt: now,
       })
@@ -160,7 +182,7 @@ const storeFixturePasswordHashes = new Map<string, Promise<string>>()
 function storeFixturePasswordHash(password: string): Promise<string> {
   let hash = storeFixturePasswordHashes.get(password)
   if (!hash) {
-    hash = hashPassword(password)
+    hash = hashPassword(password, TEST_PASSWORD_HASH_CONFIG)
     storeFixturePasswordHashes.set(password, hash)
   }
   return hash

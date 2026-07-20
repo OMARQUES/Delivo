@@ -45,6 +45,7 @@ import { deriveAuthCode } from '../src/security/auth-code'
 const env = {
   APP_ENV: 'local' as const,
   JWT_SECRET: 'sec03a-jwt-secret',
+  PASSWORD_PEPPER_V1: 'A'.repeat(43),
   RATE_LIMIT_HMAC_SECRET: 'sec03a-rate-limit-secret',
   TURNSTILE_SECRET_KEY: 'sec03a-turnstile-provider-secret',
   TURNSTILE_EXPECTED_HOSTNAMES: 'localhost',

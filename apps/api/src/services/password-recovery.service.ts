@@ -1,4 +1,4 @@
-import { passwordPolicyIssue, type PasswordRole } from '@delivery/shared'
+import { passwordStructureIssue, type PasswordRole } from '@delivery/shared'
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import {
@@ -12,6 +12,7 @@ import {
 import type { DbTx } from '../db/types'
 import { enqueueChallengeEmail, enqueueNoticeEmail } from '../email/outbox.service'
 import { hashPassword } from '../lib/password'
+import { assertPasswordMayBeSet, type PasswordSecurityContext } from '../security/pwned-passwords'
 import { deriveAuthCode, hashAuthCode } from '../security/auth-code'
 import { createChallenge, verifyAndConsumeChallenge } from './auth-challenge.service'
 import {
@@ -214,9 +215,9 @@ export async function verifyPasswordRecovery(
   return result.value
 }
 
-function assertPasswordPolicy(password: string, role: PasswordRole): void {
-  const issue = typeof password === 'string' ? passwordPolicyIssue(password, role) : 'PASSWORD_INVALID'
-  if (issue) throw new PasswordRecoveryError('PASSWORD_POLICY_REJECTED', issue)
+/** Recheck estrutural (sem HIBP) sob lock, para o caso raro de mudança de papel. */
+function assertPasswordStructure(password: string, role: PasswordRole): void {
+  if (passwordStructureIssue(password, role)) throw new PasswordRecoveryError('PASSWORD_POLICY_REJECTED')
 }
 
 function invalidReset(): PasswordRecoveryError {
@@ -251,6 +252,8 @@ export async function resetPassword(
   resetTicket: string,
   newPassword: string,
   ctx: IdentityContext,
+  security: PasswordSecurityContext,
+  acceptPasswordRisk: boolean,
 ): Promise<void> {
   const now = contextNow(ctx)
   let preflight: Awaited<ReturnType<typeof inspectActionTicket>>
@@ -266,8 +269,14 @@ export async function resetPassword(
     throw error
   }
 
-  assertPasswordPolicy(newPassword, preflight.role)
-  const passwordHash = await hashPassword(newPassword)
+  // Estrutura + risco anulável fora da transação; hash fora da transação.
+  const { normalizedPassword } = await assertPasswordMayBeSet({
+    password: newPassword,
+    role: preflight.role,
+    acceptPasswordRisk,
+    checker: security.riskChecker,
+  })
+  const passwordHash = await hashPassword(normalizedPassword, security.hash)
 
   try {
     await db.transaction(async (tx) => {
@@ -278,7 +287,7 @@ export async function resetPassword(
         now,
       })
       const { user, provider } = await lockResetCredential(tx, ticket.userId)
-      assertPasswordPolicy(newPassword, user.role)
+      assertPasswordStructure(newPassword, user.role)
 
       const [updatedProvider] = await tx
         .update(authProviders)

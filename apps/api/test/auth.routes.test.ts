@@ -29,9 +29,9 @@ vi.mock('../src/lib/password', async () => {
   const actual = await vi.importActual<typeof import('../src/lib/password')>('../src/lib/password')
   return {
     ...actual,
-    hashPassword: async (password: string) => {
+    hashPassword: async (password: string, config: unknown) => {
       hashPasswordCall(password)
-      return actual.hashPassword(password)
+      return actual.hashPassword(password, config as never)
     },
   }
 })
@@ -55,12 +55,18 @@ import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { POLICIES } from '../src/security/rate-limit-policies'
 import { SecurityHttpError, TURNSTILE_INVALID_MESSAGE } from '../src/security/http'
 import { hashPassword } from '../src/lib/password'
+import { resolvePasswordHashConfig } from '../src/security/password-config'
 import { deriveAuthCode } from '../src/security/auth-code'
 import { provisionStoreWithOwner } from '../src/services/store-provisioning.service'
 
+const ROUTE_TEST_PEPPER = 'A'.repeat(43) // base64url de 32 bytes (válido)
+// Config de PRODUÇÃO (600k) com o mesmo pepper do env: usuários semeados ficam logáveis
+// pela rota (que resolve a config de produção). Poucos usuários semeiam senha, então OK.
+const ROUTE_TEST_HASH_CONFIG = resolvePasswordHashConfig(ROUTE_TEST_PEPPER)
 const env = {
   APP_ENV: 'local' as const,
   JWT_SECRET: 'test-secret',
+  PASSWORD_PEPPER_V1: ROUTE_TEST_PEPPER,
   RATE_LIMIT_HMAC_SECRET: 'rate-secret',
   TURNSTILE_SECRET_KEY: 'turnstile-secret',
   TURNSTILE_EXPECTED_HOSTNAMES: 'localhost',
@@ -144,7 +150,7 @@ async function seedAccount(input: Partial<{
   await testDb.insert(authProviders).values({
     userId: user.id,
     provider: 'PASSWORD',
-    passwordHash: await hashPassword(values.password),
+    passwordHash: await hashPassword(values.password, ROUTE_TEST_HASH_CONFIG),
   })
   hashPasswordCall.mockClear()
   return user
@@ -284,16 +290,24 @@ describe('POST /auth/register', () => {
     expect(await testDb.select().from(pendingRegistrations)).toHaveLength(0)
   })
 
-  it('returns the stable password-policy error without identity writes', async () => {
+  it('warns on a known-risk password (409, generic) without hashing or identity writes', async () => {
+    // Senha conhecida agora é AVISO anulável (não bloqueio de schema): 409 genérico,
+    // sem hash, sem pending registration, sem email. Turnstile pode ter sido consumido.
     const res = await post('/auth/register', { ...ana, password: 'password' })
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(409)
     expect(await res.json()).toEqual({
-      error: 'A senha não atende à política de segurança.',
-      code: 'PASSWORD_POLICY_REJECTED',
+      error: 'Esta senha já apareceu em listas de senhas conhecidas. Recomendamos escolher outra.',
+      code: 'PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED',
     })
-    expect(verifyTurnstileMock).not.toHaveBeenCalled()
     expect(hashPasswordCall).not.toHaveBeenCalled()
     expect(await testDb.select().from(pendingRegistrations)).toHaveLength(0)
+    expect(await testDb.select().from(emailOutbox)).toHaveLength(0)
+  })
+
+  it('proceeds when the known-risk password is acknowledged', async () => {
+    const res = await post('/auth/register', { ...ana, password: 'password', acceptPasswordRisk: true })
+    expect(res.status).toBe(202)
+    expect(await testDb.select().from(pendingRegistrations)).toHaveLength(1)
   })
 })
 
@@ -702,7 +716,7 @@ describe('POST /auth/login + GET /auth/me', () => {
       error: 'Muitas tentativas. Tente novamente mais tarde.',
       code: 'RATE_LIMITED',
     })
-  })
+  }, 30_000) // cada login errado faz uma derivação real de 600k (trabalho constante)
 })
 
 describe('PATCH /auth/me/contact', () => {

@@ -1,4 +1,4 @@
-import { passwordPolicyIssue } from '@delivery/shared'
+import { passwordStructureIssue } from '@delivery/shared'
 import { and, eq, isNotNull, isNull } from 'drizzle-orm'
 import type { z } from 'zod'
 import { ConfirmVerificationSchema } from '@delivery/shared/schemas'
@@ -6,6 +6,7 @@ import type { Db } from '../db/client'
 import { authProviders, stores, users } from '../db/schema'
 import type { DbTx } from '../db/types'
 import { hashPassword } from '../lib/password'
+import { assertPasswordMayBeSet, type PasswordSecurityContext } from '../security/pwned-passwords'
 import { verifyAndConsumeChallenge } from './auth-challenge.service'
 import {
   ActionTicketError,
@@ -187,9 +188,9 @@ export async function confirmPrivilegedEmail(
   return result
 }
 
-function assertStorePasswordPolicy(password: string): void {
-  const issue = typeof password === 'string' ? passwordPolicyIssue(password, 'STORE') : 'PASSWORD_INVALID'
-  if (issue) throw new AccountActivationError('PASSWORD_POLICY_REJECTED', issue)
+/** Recheck estrutural (sem HIBP) sob lock. */
+function assertStorePasswordStructure(password: string): void {
+  if (passwordStructureIssue(password, 'STORE')) throw new AccountActivationError('PASSWORD_POLICY_REJECTED')
 }
 
 export async function setupInitialPassword(
@@ -197,6 +198,8 @@ export async function setupInitialPassword(
   ticketToken: string,
   password: string,
   ctx: IdentityContext,
+  security: PasswordSecurityContext,
+  acceptPasswordRisk: boolean,
 ): Promise<void> {
   const now = contextNow(ctx)
   let preflight: Awaited<ReturnType<typeof inspectActionTicket>>
@@ -212,8 +215,14 @@ export async function setupInitialPassword(
     throw error
   }
   if (preflight.role !== 'STORE') throw invalidFlow()
-  assertStorePasswordPolicy(password)
-  const passwordHash = await hashPassword(password)
+  // Estrutura + risco anulável fora da transação; hash fora da transação.
+  const { normalizedPassword } = await assertPasswordMayBeSet({
+    password,
+    role: 'STORE',
+    acceptPasswordRisk,
+    checker: security.riskChecker,
+  })
+  const passwordHash = await hashPassword(normalizedPassword, security.hash)
 
   try {
     await db.transaction(async (tx) => {
@@ -239,7 +248,7 @@ export async function setupInitialPassword(
         .where(eq(authProviders.userId, owner.id)).limit(1).for('update')
       if (existingProvider) throw invalidFlow()
 
-      assertStorePasswordPolicy(password)
+      assertStorePasswordStructure(password)
       const [provider] = await tx.insert(authProviders).values({
         userId: owner.id,
         provider: 'PASSWORD',

@@ -15,6 +15,7 @@ import {
 import type { DbTx } from '../db/types'
 import { enqueueChallengeEmail, enqueueNoticeEmail } from '../email/outbox.service'
 import { hashPassword } from '../lib/password'
+import { assertPasswordMayBeSet, type PasswordSecurityContext } from '../security/pwned-passwords'
 import {
   ChallengeError,
   createChallenge,
@@ -117,11 +118,19 @@ export async function startRegistration(
   db: Db,
   input: StartRegistrationInput,
   ctx: IdentityContext,
+  security: PasswordSecurityContext,
 ): Promise<{ response: RegistrationFlow; outboxId: string | null }> {
   const now = contextNow(ctx)
 
+  // Estrutura obrigatória + aviso de risco anulável (fora de qualquer transação).
+  const { normalizedPassword } = await assertPasswordMayBeSet({
+    password: input.password,
+    role: input.role,
+    acceptPasswordRisk: input.acceptPasswordRisk,
+    checker: security.riskChecker,
+  })
   // Equal work for new and existing emails prevents a cheap timing oracle.
-  const passwordHash = await hashPassword(input.password)
+  const passwordHash = await hashPassword(normalizedPassword, security.hash)
 
   return db.transaction(async (tx) => {
     const [existing] = await tx

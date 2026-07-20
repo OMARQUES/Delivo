@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb } from './helpers/test-db'
+import { createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb, TEST_PASSWORD_HASH_CONFIG } from './helpers/test-db'
 
 const verifyPasswordCall = vi.hoisted(() => vi.fn())
 
@@ -8,9 +8,13 @@ vi.mock('../src/lib/password', async () => {
   const actual = await vi.importActual<typeof import('../src/lib/password')>('../src/lib/password')
   return {
     ...actual,
-    verifyPassword: async (password: string, stored: string) => {
+    verifyPassword: async (password: string, stored: string, config: unknown) => {
       verifyPasswordCall(password, stored)
-      return actual.verifyPassword(password, stored)
+      return actual.verifyPassword(password, stored, config as never)
+    },
+    performDummyPasswordVerification: async (password: string, config: unknown) => {
+      verifyPasswordCall(password, '<dummy>')
+      return actual.performDummyPasswordVerification(password, config as never)
     },
   }
 })
@@ -43,17 +47,17 @@ afterAll(closeTestDb)
 describe('loginUser', () => {
   it('logs in only by normalized email', async () => {
     await createVerifiedTestAccount(testDb, { ...ana, email: 'ana@email.com' }, SECRET)
-    const byEmail = await loginUser(testDb, { email: 'ana@email.com', password: 'senha123' }, SECRET)
+    const byEmail = await loginUser(testDb, { email: 'ana@email.com', password: 'senha123' }, SECRET, TEST_PASSWORD_HASH_CONFIG)
     expect(byEmail.user.name).toBe('Ana')
   })
 
   it('rejects wrong password and unknown identifier with same error', async () => {
     await createVerifiedTestAccount(testDb, ana, SECRET)
     await expect(
-      loginUser(testDb, { email: 'ana@email.com', password: 'errada12' }, SECRET),
+      loginUser(testDb, { email: 'ana@email.com', password: 'errada12' }, SECRET, TEST_PASSWORD_HASH_CONFIG),
     ).rejects.toThrow('Credenciais inválidas')
     await expect(
-      loginUser(testDb, { email: 'nao@existe.com', password: 'senha123' }, SECRET),
+      loginUser(testDb, { email: 'nao@existe.com', password: 'senha123' }, SECRET, TEST_PASSWORD_HASH_CONFIG),
     ).rejects.toThrow('Credenciais inválidas')
   })
 
@@ -62,8 +66,10 @@ describe('loginUser', () => {
       testDb,
       { email: 'unknown@example.test', password: 'senha123' },
       SECRET,
+      TEST_PASSWORD_HASH_CONFIG,
     )).rejects.toThrow('Credenciais inválidas')
-    const unknownHash = verifyPasswordCall.mock.calls.at(-1)?.[1]
+    // Unknown user runs exactly one constant-work dummy derivation (no stored hash).
+    expect(verifyPasswordCall.mock.calls.at(-1)?.[1]).toBe('<dummy>')
     verifyPasswordCall.mockClear()
 
     const [user] = await testDb.insert(users).values({
@@ -80,17 +86,16 @@ describe('loginUser', () => {
     })
 
     await expect(
-      loginUser(testDb, { email: 'google@example.test', password: 'senha123' }, SECRET),
+      loginUser(testDb, { email: 'google@example.test', password: 'senha123' }, SECRET, TEST_PASSWORD_HASH_CONFIG),
     ).rejects.toThrow('Credenciais inválidas')
-    const missingProviderHash = verifyPasswordCall.mock.calls.at(-1)?.[1]
-    expect(unknownHash).toMatch(/^pbkdf2\$100000\$/)
-    expect(missingProviderHash).toBe(unknownHash)
+    // Missing PASSWORD provider takes the same dummy path — indistinguishable from unknown.
+    expect(verifyPasswordCall.mock.calls.at(-1)?.[1]).toBe('<dummy>')
   })
 
   it('blocks PENDING_APPROVAL driver with specific message', async () => {
     await createVerifiedTestAccount(testDb, { ...ana, email: 'driver@example.test', role: 'DRIVER' }, SECRET)
     await expect(
-      loginUser(testDb, { email: 'driver@example.test', password: 'senha123' }, SECRET),
+      loginUser(testDb, { email: 'driver@example.test', password: 'senha123' }, SECRET, TEST_PASSWORD_HASH_CONFIG),
     ).rejects.toThrow('aguardando aprovação')
   })
 
@@ -111,12 +116,12 @@ describe('loginUser', () => {
       await testDb.insert(authProviders).values({
         userId: user!.id,
         provider: 'PASSWORD',
-        passwordHash: await hashPassword('senha123'),
+        passwordHash: await hashPassword('senha123', TEST_PASSWORD_HASH_CONFIG),
       })
 
-      await expect(loginUser(testDb, { email: state.email, password: 'wrong-password' }, SECRET))
+      await expect(loginUser(testDb, { email: state.email, password: 'wrong-password' }, SECRET, TEST_PASSWORD_HASH_CONFIG))
         .rejects.toMatchObject({ status: 401, message: 'Credenciais inválidas' })
-      await expect(loginUser(testDb, { email: state.email, password: 'senha123' }, SECRET))
+      await expect(loginUser(testDb, { email: state.email, password: 'senha123' }, SECRET, TEST_PASSWORD_HASH_CONFIG))
         .rejects.toMatchObject({ status: 403, message: expect.stringContaining(state.message) })
     }
   })
@@ -132,7 +137,7 @@ describe('loginUser', () => {
     await expect(loginUser(
       testDb,
       { email: 'dono@loja.test', password: 'senha123' },
-      SECRET,
+      SECRET, TEST_PASSWORD_HASH_CONFIG,
     )).rejects.toMatchObject({ status: 403 })
   })
 
@@ -146,8 +151,43 @@ describe('loginUser', () => {
     await expect(loginUser(
       testDb,
       { email: 'active-unverified@example.test', password: 'senha123' },
-      SECRET,
+      SECRET, TEST_PASSWORD_HASH_CONFIG,
     )).rejects.toMatchObject({ status: 403, message: expect.stringContaining('email') })
+  })
+
+  it('performs one compare-and-set rehash when the current cost exceeds the stored value', async () => {
+    const account = await createVerifiedTestAccount(testDb, { ...ana, email: 'rehash@email.com' }, SECRET)
+    const before = (await testDb.select().from(authProviders).where(eq(authProviders.userId, account.user.id)))[0]
+    expect(before!.passwordHash).toContain('$pbkdf2-sha256$1000$')
+
+    const higher = { ...TEST_PASSWORD_HASH_CONFIG, currentIterations: 2000 }
+    const result = await loginUser(testDb, { email: 'rehash@email.com', password: 'senha123' }, SECRET, higher)
+    expect(result.user.email).toBe('rehash@email.com')
+
+    const after = (await testDb.select().from(authProviders).where(eq(authProviders.userId, account.user.id)))[0]
+    expect(after!.passwordHash).toContain('$pbkdf2-sha256$2000$') // rehash aplicado
+    expect(after!.passwordHash).not.toBe(before!.passwordHash)
+  })
+
+  it('loses to a concurrent reset: stale login returns 401 and never overwrites the newer hash', async () => {
+    const account = await createVerifiedTestAccount(testDb, { ...ana, email: 'race@email.com' }, SECRET)
+    const newerHash = await hashPassword('brand-new-password-after-reset', TEST_PASSWORD_HASH_CONFIG)
+
+    const passwordMod = await import('../src/lib/password')
+    const mockedVerify = passwordMod.verifyPassword
+    vi.spyOn(passwordMod, 'verifyPassword').mockImplementationOnce(async (pw, stored, cfg) => {
+      const verification = await mockedVerify(pw, stored, cfg)
+      // Reset concorrente aterrissa APÓS a verificação, ANTES do lock do login.
+      await testDb.update(authProviders).set({ passwordHash: newerHash })
+        .where(eq(authProviders.userId, account.user.id))
+      return verification
+    })
+
+    await expect(loginUser(testDb, { email: 'race@email.com', password: 'senha123' }, SECRET, TEST_PASSWORD_HASH_CONFIG))
+      .rejects.toMatchObject({ status: 401 })
+
+    const after = (await testDb.select().from(authProviders).where(eq(authProviders.userId, account.user.id)))[0]
+    expect(after!.passwordHash).toBe(newerHash) // login obsoleto não sobrescreveu o reset
   })
 })
 

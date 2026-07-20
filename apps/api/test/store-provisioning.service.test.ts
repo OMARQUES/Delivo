@@ -9,7 +9,7 @@ import {
   stores,
   users,
 } from '../src/db/schema'
-import { closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
+import { closeTestDb, migrateTestDb, testDb, truncateAll , TEST_PASSWORD_SECURITY } from './helpers/test-db'
 
 const faults = vi.hoisted(() => ({ challenge: false, outbox: false }))
 
@@ -218,8 +218,7 @@ describe('provisionStoreWithOwner', () => {
       testDb,
       firstConfirmation.passwordSetupTicket,
       'a strong store password',
-      ctx,
-    )).rejects.toMatchObject({ code: 'FLOW_INVALID_OR_EXPIRED' })
+      ctx, TEST_PASSWORD_SECURITY, false,    )).rejects.toMatchObject({ code: 'FLOW_INVALID_OR_EXPIRED' })
 
     const challenges = await testDb.select().from(authChallenges)
       .where(eq(authChallenges.userId, provisioned.owner.id))

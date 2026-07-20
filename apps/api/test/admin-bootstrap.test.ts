@@ -7,7 +7,7 @@ import {
   identitySecurityEvents,
   users,
 } from '../src/db/schema'
-import { closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
+import { closeTestDb, migrateTestDb, testDb, truncateAll , TEST_PASSWORD_SECURITY, TEST_PASSWORD_HASH_CONFIG } from './helpers/test-db'
 
 const faults = vi.hoisted(() => ({ challenge: false, outbox: false }))
 
@@ -53,7 +53,7 @@ const input: BootstrapAdminInput = {
 }
 
 function context(now = NOW, requestId = crypto.randomUUID()) {
-  return { authCodeSecret: AUTH_CODE_SECRET, requestId, now }
+  return { authCodeSecret: AUTH_CODE_SECRET, requestId, now, security: TEST_PASSWORD_SECURITY, acceptPasswordRisk: true }
 }
 
 async function challengeCode(challengeId: string) {
@@ -105,8 +105,8 @@ describe('bootstrapAdmin', () => {
     })
     const [provider] = await testDb.select().from(authProviders)
     expect(provider).toMatchObject({ userId: admin?.id, provider: 'PASSWORD', providerUserId: null })
-    expect(provider?.passwordHash).toMatch(/^pbkdf2\$100000\$/)
-    expect(await verifyPassword(input.password, provider?.passwordHash ?? '')).toBe(true)
+    expect(provider?.passwordHash).toMatch(/^pwd\$v1\$pbkdf2-sha256\$\d+\$p1\$/)
+    expect((await verifyPassword(input.password, provider?.passwordHash ?? '', TEST_PASSWORD_HASH_CONFIG)).valid).toBe(true)
 
     const [challenge] = await testDb.select().from(authChallenges)
     expect(challenge).toMatchObject({ purpose: 'ADMIN_ACTIVATION', userId: admin?.id })
@@ -141,7 +141,7 @@ describe('bootstrapAdmin', () => {
     await expect(loginUser(testDb, {
       email: 'admin@example.test',
       password: input.password,
-    }, JWT_SECRET)).rejects.toMatchObject({ status: 403 })
+    }, JWT_SECRET, TEST_PASSWORD_HASH_CONFIG)).rejects.toMatchObject({ status: 403 })
     const correctCode = await challengeCode(challenge!.id)
     const wrongCode = `${correctCode[0] === '0' ? '1' : '0'}${correctCode.slice(1)}`
     await expect(confirmEmailFlow(testDb, {
@@ -154,7 +154,7 @@ describe('bootstrapAdmin', () => {
     await expect(loginUser(testDb, {
       email: 'admin@example.test',
       password: input.password,
-    }, JWT_SECRET)).rejects.toMatchObject({ status: 403 })
+    }, JWT_SECRET, TEST_PASSWORD_HASH_CONFIG)).rejects.toMatchObject({ status: 403 })
 
     const result = await confirmEmailFlow(testDb, {
       verificationId: challenge!.id,
@@ -167,7 +167,7 @@ describe('bootstrapAdmin', () => {
     await expect(loginUser(testDb, {
       email: 'admin@example.test',
       password: input.password,
-    }, JWT_SECRET)).resolves.toMatchObject({
+    }, JWT_SECRET, TEST_PASSWORD_HASH_CONFIG)).resolves.toMatchObject({
       user: { role: 'ADMIN', status: 'ACTIVE', email: 'admin@example.test' },
     })
   })

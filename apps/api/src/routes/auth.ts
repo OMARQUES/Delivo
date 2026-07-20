@@ -60,8 +60,12 @@ import {
   EMAIL_DELIVERY_UNAVAILABLE_MESSAGE,
   FLOW_INVALID_OR_EXPIRED_MESSAGE,
   PASSWORD_POLICY_REJECTED_MESSAGE,
+  PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED_MESSAGE,
+  PASSWORD_SECURITY_UNAVAILABLE_MESSAGE,
   SecurityHttpError,
 } from '../security/http'
+import { resolvePasswordHashConfig, type PasswordHashConfig } from '../security/password-config'
+import { PasswordPolicyError, PwnedPasswordsChecker, type PasswordSecurityContext } from '../security/pwned-passwords'
 
 export const authRoutes = createRouter()
 
@@ -95,7 +99,8 @@ const ConfirmationShape = z.discriminatedUnion('kind', [
 ])
 const PasswordSetupSchema = z.object({
   passwordSetupTicket: z.string().min(40).max(512),
-  newPassword: z.string().min(8).max(128),
+  newPassword: z.string().min(1).max(512), // estrutura por papel validada no servidor
+  acceptPasswordRisk: z.boolean().optional().default(false),
 }).strict()
 const RecoveryFlowShape = z.object({
   recoveryId: z.uuid(),
@@ -130,7 +135,27 @@ function rethrow(e: unknown): never {
         : FLOW_INVALID_OR_EXPIRED_MESSAGE
     throw new SecurityHttpError(400, e.code, message)
   }
+  if (e instanceof PasswordPolicyError) {
+    // Aviso anulável (409, genérico — sem origem/contagem) vs rejeição estrutural (400).
+    if (e.code === 'PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED') {
+      throw new SecurityHttpError(409, e.code, PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED_MESSAGE)
+    }
+    throw new SecurityHttpError(400, 'PASSWORD_POLICY_REJECTED', PASSWORD_POLICY_REJECTED_MESSAGE)
+  }
   throw e
+}
+
+/** SEC-PASSWORD-01: resolve o pepper (fail-closed 503) antes de qualquer resposta dependente de conta. */
+function passwordHashConfig(c: Context<AppContext>): PasswordHashConfig {
+  try {
+    return resolvePasswordHashConfig(c.env.PASSWORD_PEPPER_V1)
+  } catch {
+    throw new SecurityHttpError(503, 'PASSWORD_SECURITY_UNAVAILABLE', PASSWORD_SECURITY_UNAVAILABLE_MESSAGE)
+  }
+}
+
+function passwordSecurity(c: Context<AppContext>): PasswordSecurityContext {
+  return { hash: passwordHashConfig(c), riskChecker: new PwnedPasswordsChecker() }
 }
 
 function requireAuthCodeSecret(c: Context<AppContext>): string {
@@ -259,11 +284,14 @@ authRoutes.openapi(
   async (c) => {
     const input = c.req.valid('json')
     await protectTicketUse(c, input.resetTicket)
+    const security = passwordSecurity(c)
     await resetPassword(
       c.get('db'),
       input.resetTicket,
       input.newPassword,
       identityContext(c, requireAuthCodeSecret(c)),
+      security,
+      input.acceptPasswordRisk,
     ).catch(rethrow)
     return c.body(null, 204)
   },
@@ -280,7 +308,9 @@ authRoutes.openapi(
     const input = c.req.valid('json')
     await protectRegistration(c, input)
     const email = emailDelivery(c)
-    const started = await startRegistration(c.get('db'), input, identityContext(c, email.authCodeSecret))
+    const security = passwordSecurity(c)
+    const started = await startRegistration(c.get('db'), input, identityContext(c, email.authCodeSecret), security)
+      .catch(rethrow)
     if (started.outboxId) {
       await dispatchOutboxById(
         c.get('db'),
@@ -323,11 +353,14 @@ authRoutes.openapi(
   async (c) => {
     const input = c.req.valid('json')
     await protectTicketUse(c, input.passwordSetupTicket)
+    const security = passwordSecurity(c)
     await setupInitialPassword(
       c.get('db'),
       input.passwordSetupTicket,
       input.newPassword,
       identityContext(c, requireAuthCodeSecret(c)),
+      security,
+      input.acceptPasswordRisk,
     ).catch(rethrow)
     return c.body(null, 204)
   },
@@ -382,8 +415,9 @@ authRoutes.openapi(
   async (c) => {
     const input = c.req.valid('json')
     await protectLogin(c, input)
+    const config = passwordHashConfig(c)
     try {
-      const result = await loginUser(c.get('db'), input, c.env.JWT_SECRET)
+      const result = await loginUser(c.get('db'), input, c.env.JWT_SECRET, config)
       await clearLoginFailures(c, input.email)
       return c.json(result, 200)
     } catch (e) {

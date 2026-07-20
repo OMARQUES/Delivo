@@ -99,6 +99,7 @@ function cronEnv(overrides: Partial<Env> = {}): Env {
     EVIDENCE_BUCKET: { delete: evidenceDelete } as unknown as R2Bucket,
     IMAGES: {} as ImagesBinding,
     JWT_SECRET: 'jwt-secret',
+    PASSWORD_PEPPER_V1: 'A'.repeat(43),
     RATE_LIMIT_HMAC_SECRET: 'rate-secret',
     TURNSTILE_SECRET_KEY: 'turnstile-secret',
     TURNSTILE_EXPECTED_HOSTNAMES: 'localhost',

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb } from './helpers/test-db'
+import { createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb , TEST_PASSWORD_HASH_CONFIG } from './helpers/test-db'
 
 vi.mock('../src/db/client', async () => {
   const actual = await vi.importActual<typeof import('../src/db/client')>('../src/db/client')
@@ -57,7 +57,7 @@ describe('/admin/drivers', () => {
     const body = (await list.json()) as { id: string; status: string }[]
     expect(body[0]).toMatchObject({ id: driverUserId, status: 'PENDING_APPROVAL' })
 
-    await expect(loginUser(testDb, { email: 'driver@example.test', password: 'senha123' }, env.JWT_SECRET))
+    await expect(loginUser(testDb, { email: 'driver@example.test', password: 'senha123' }, env.JWT_SECRET, TEST_PASSWORD_HASH_CONFIG))
       .rejects.toThrow('aguardando aprovação')
 
     const patch = await req(`/admin/drivers/${driverUserId}/status`, {
@@ -65,7 +65,7 @@ describe('/admin/drivers', () => {
       body: JSON.stringify({ status: 'ACTIVE' }),
     })
     expect(patch.status).toBe(200)
-    const login = await loginUser(testDb, { email: 'driver@example.test', password: 'senha123' }, env.JWT_SECRET)
+    const login = await loginUser(testDb, { email: 'driver@example.test', password: 'senha123' }, env.JWT_SECRET, TEST_PASSWORD_HASH_CONFIG)
     expect(login.accessToken).toBeTruthy()
   })
 
@@ -127,7 +127,7 @@ describe('/admin/drivers', () => {
     const session = await loginUser(
       testDb,
       { email: 'driver@example.test', password: 'senha123' },
-      env.JWT_SECRET,
+      env.JWT_SECRET, TEST_PASSWORD_HASH_CONFIG,
     )
     expect((await req('/auth/me', {}, session.accessToken)).status).toBe(200)
 

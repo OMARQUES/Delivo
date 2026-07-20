@@ -11,6 +11,8 @@ import { resolveEmailConfig } from '../email/config'
 import { dispatchOutboxById } from '../email/outbox.service'
 import { createResendSender } from '../email/resend-sender'
 import { AdminBootstrapError, bootstrapAdmin } from '../services/admin-bootstrap.service'
+import { resolvePasswordHashConfig } from '../security/password-config'
+import { PwnedPasswordsChecker } from '../security/pwned-passwords'
 
 class BootstrapConfigError extends Error {
   constructor(message: string) {
@@ -36,6 +38,15 @@ function appEnvironment(): Env['APP_ENV'] {
 async function main(): Promise<void> {
   const databaseUrl = required('DATABASE_URL')
   const authCodeSecret = required('AUTH_CODE_SECRET')
+  // SEC-PASSWORD-01: pepper obrigatório; fail-closed antes de qualquer mutação.
+  let hashConfig: ReturnType<typeof resolvePasswordHashConfig>
+  try {
+    hashConfig = resolvePasswordHashConfig(process.env.PASSWORD_PEPPER_V1)
+  } catch {
+    throw new BootstrapConfigError('PASSWORD_PEPPER_V1_REQUIRED')
+  }
+  // Aceite explícito do bootstrap (senha do ADMIN pode ser conhecida); ausente/false = warning.
+  const acceptPasswordRisk = process.env.ADMIN_ACCEPT_PASSWORD_RISK?.trim() === 'true'
   const runtimeEnv = {
     APP_ENV: appEnvironment(),
     RESEND_API_KEY: process.env.RESEND_API_KEY,
@@ -63,6 +74,8 @@ async function main(): Promise<void> {
     }, {
       authCodeSecret,
       requestId: crypto.randomUUID(),
+      security: { hash: hashConfig, riskChecker: new PwnedPasswordsChecker() },
+      acceptPasswordRisk,
     })
 
     let delivery = 'NOT_REQUIRED'

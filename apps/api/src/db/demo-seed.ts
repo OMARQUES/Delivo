@@ -5,8 +5,13 @@ import { eq, and } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
 import { hashPassword } from '../lib/password'
+import { resolvePasswordHashConfig, type PasswordHashConfig } from '../security/password-config'
 import * as schema from './schema'
 import { DEMO_OPENING_HOURS, parseDemoAccounts, type DemoAccount } from './demo-seed-config'
+
+// SEC-PASSWORD-01: seed local-only. Requer o pepper e usa o mesmo primitivo; pode
+// pular o aviso HIBP porque sua fixture ignorada é controlada pelo operador.
+let demoHashConfig: PasswordHashConfig
 
 const DEMO_FILE = path.resolve(process.cwd(), '.demo-accounts.md')
 const REQUIRED_KEYS = [
@@ -49,7 +54,7 @@ async function ensureUser(tx: Parameters<Parameters<Db['transaction']>[0]>[0], a
   }).returning())[0]
   if (!user) throw new Error(`DEMO_ACCOUNT_CREATE_FAILED_${account.key}`)
 
-  const passwordHash = await hashPassword(account.password)
+  const passwordHash = await hashPassword(account.password, demoHashConfig)
   const [provider] = await tx.select().from(schema.authProviders).where(and(
     eq(schema.authProviders.userId, user.id),
     eq(schema.authProviders.provider, 'PASSWORD'),
@@ -73,6 +78,7 @@ async function main(): Promise<void> {
     throw new Error('DEMO_SEED_LOCAL_ONLY')
   }
   const databaseUrl = requiredEnv('DATABASE_URL')
+  demoHashConfig = resolvePasswordHashConfig(requiredEnv('PASSWORD_PEPPER_V1'))
   const accounts = accountMap(parseDemoAccounts(await readFile(DEMO_FILE, 'utf8')))
   const client = postgres(databaseUrl, { max: 1, fetch_types: false })
   const db = drizzle(client, { schema })
