@@ -1057,12 +1057,45 @@ remove data after operational need.
 **Origin:** SEC-09.
 
 **Objective:** adopt a Workers-compatible password baseline with versioned hashes
-and transparent upgrade.
+and a safe future work-factor upgrade path.
 
-**Acceptance criteria:** benchmark-selected cost; minimum 15 characters for
-single-factor accounts; compromised/common-password blocklist; constant-work
-unknown-user path; rehash-on-login; legacy hashes continue to verify only for
-migration; privileged accounts covered by `SEC-MFA-01`.
+**Implementation plan:**
+[`2026-07-20-password-storage-modernization-implementation.md`](superpowers/plans/2026-07-20-password-storage-modernization-implementation.md).
+
+**Approved decisions (2026-07-20):** use native Workers Web Crypto with
+PBKDF2-HMAC-SHA-256/600,000, a 16-byte random salt, 32-byte output, and a
+versioned 32-byte secret `PASSWORD_PEPPER_V1`; the exact old `pbkdf2$100000$...`
+format is unsupported because the disposable DB will be reset and no backfill or
+legacy compatibility is required. CUSTOMER remains 8–128 Unicode code points;
+DRIVER/STORE/ADMIN remain 15–128. Passwords are NFC-normalized, permit spaces and
+Unicode, and have no composition or periodic-expiry rule.
+
+Common/compromised detection is an explicit, overridable warning. The existing
+local common set and any HIBP Pwned Passwords range match with count greater than
+zero require `acceptPasswordRisk: true` to proceed, but are never a hard block.
+HIBP uses k-anonymity, padding, a three-second deadline, no retry/key, no login
+dependency, and fails open on every provider/transport/parsing failure. The
+warning source/count and all password/hash/prefix/provider bodies remain absent
+from responses, persistence, and logs.
+
+**Dependencies and boundaries:** builds on current auth abuse limits, Turnstile,
+ticket/session revocation, and identity flows. No schema migration, backfill,
+legacy reader, MFA, OAuth, password history, external cache/Queue, downloaded
+HIBP corpus, deployment, or production/staging mutation is in scope.
+
+**Acceptance criteria:** benchmarked fixed 600k cost stays below the approved
+one-second local p95 gate; every credential path uses the versioned peppered
+format; invalid/missing pepper fails closed; CUSTOMER/privileged length policy is
+consistent by Unicode code point; local/HIBP risk warning and explicit override
+work without persisting risk data; HIBP is bounded, privacy-preserving, sanitized,
+and fail-open; unknown/missing/malformed/unsupported login performs constant work;
+future work-factor rehash is race-safe and cannot overwrite a concurrent reset;
+registration warning requires a fresh Turnstile token; focused/full gates and the
+separately authorized disposable local smoke pass.
+
+**Verification evidence:** implementation pending explicit authorization. The plan
+records the required automated gates, benchmark, destructive local smoke, and
+sanitized evidence. `READY` does not authorize implementation or external actions.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 
