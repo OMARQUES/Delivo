@@ -70,7 +70,7 @@ storeMeRoutes.put('/store/me/logo', async (c) => {
   const quota = resolveUploadQuotaConfig(c.env)
   await consumeAll(c, [POLICIES.logoUploadPrincipalHour, POLICIES.logoUploadPrincipalDay], c.get('auth')!.sub)
   await consumeAll(c, [POLICIES.logoUploadIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-  const body = await readLimitedArrayBuffer(c.req.raw, MAX_LOGO_BYTES, 'A imagem excede os limites permitidos')
+  const body = await readLimitedArrayBuffer(c.req.raw, MAX_LOGO_BYTES, 'A imagem excede os limites permitidos', 413)
 
   const processor = createCloudflareImageProcessor(c.env.IMAGES)
   const normalized = await normalizeUserImage({

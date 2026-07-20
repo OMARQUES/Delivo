@@ -202,6 +202,27 @@ describe('PUT /store/me/logo', () => {
     expect((await logoSize(store.id)).logoKey).toBeNull()
   })
 
+  it('rejects an oversize raw body with 413 for both Content-Length and chunked uploads', async () => {
+    const { token } = await makeStore()
+    const oversize = new Uint8Array(2 * 1024 * 1024 + 1)
+    oversize.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+    // Content-Length: fetch define o header a partir do Uint8Array.
+    const declared = await app.request('/store/me/logo', {
+      method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png' }, body: oversize,
+    }, env)
+    expect(declared.status).toBe(413)
+
+    // Chunked: sem Content-Length, o teto é reavaliado durante a leitura do stream.
+    const chunked = await app.request('/store/me/logo', streamingInit({
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png' },
+      body: new ReadableStream({ pull(c) { c.enqueue(oversize); c.close() } }) as unknown as BodyInit,
+      duplex: 'half',
+    }), env)
+    expect(chunked.status).toBe(413)
+    expect(put).not.toHaveBeenCalled()
+  })
+
   it('rate-limits logo upload before reading body or writing R2', async () => {
     const { store, token } = await makeStore()
     await exhaust(POLICIES.logoUploadPrincipalHour, store.ownerUserId)

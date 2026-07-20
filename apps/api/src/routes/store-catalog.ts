@@ -136,7 +136,7 @@ storeCatalogRoutes.put('/store/me/products/:id/photo', async (c) => {
   const quota = resolveUploadQuotaConfig(c.env)
   await consumeAll(c, [POLICIES.productUploadPrincipalHour, POLICIES.productUploadPrincipalDay], c.get('auth')!.sub)
   await consumeAll(c, [POLICIES.productUploadIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-  const body = await readLimitedArrayBuffer(c.req.raw, MAX_PHOTO_BYTES, 'A imagem excede os limites permitidos')
+  const body = await readLimitedArrayBuffer(c.req.raw, MAX_PHOTO_BYTES, 'A imagem excede os limites permitidos', 413)
 
   const processor = createCloudflareImageProcessor(c.env.IMAGES)
   const normalized = await normalizeUserImage({

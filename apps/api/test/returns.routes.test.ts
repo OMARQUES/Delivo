@@ -11,6 +11,7 @@ vi.mock('../src/db/client', async () => {
 import { app } from '../src/app'
 import { createTestSession } from './helpers/test-db'
 import { ledgerEntries, orderEvents, orders, returnEvidence, users } from '../src/db/schema'
+import { attachReturnEvidence } from '../src/services/return.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { POLICIES, type RateLimitPolicy } from '../src/security/rate-limit-policies'
@@ -45,6 +46,7 @@ const input: StoreFixtureInput = {
   owner: { name: 'Lojista', email: 'route@return.test', password: 'senha123' },
 }
 let storeId: string
+let otherStoreId: string
 let storeToken: string
 let otherStoreToken: string
 let adminToken: string
@@ -64,6 +66,7 @@ beforeEach(async () => {
     owner: { name: 'Outra', email: 'other@return.test', password: 'senha123' },
   })
   storeId = store.id
+  otherStoreId = other.id
   storeToken = await createTestSession({ sub: store.ownerUserId, role: 'STORE', name: 'Lojista' }, env.JWT_SECRET)
   otherStoreToken = await createTestSession({ sub: other.ownerUserId, role: 'STORE', name: 'Outra' }, env.JWT_SECRET)
   adminToken = await createTestSession({ sub: crypto.randomUUID(), role: 'ADMIN', name: 'Admin' }, env.JWT_SECRET)
@@ -80,9 +83,9 @@ beforeEach(async () => {
 })
 afterAll(closeTestDb)
 
-async function failedOrder() {
+async function failedOrder(forStoreId: string = storeId) {
   const [order] = await testDb.insert(orders).values({
-    storeId, customerId, status: 'DELIVERY_FAILED', fulfillment: 'DELIVERY', paymentMethod: 'CASH',
+    storeId: forStoreId, customerId, status: 'DELIVERY_FAILED', fulfillment: 'DELIVERY', paymentMethod: 'CASH',
     subtotalCents: 1_000, deliveryFeeCents: 500, totalCents: 1_500,
     driverId, driverAssignmentMode: 'GENERAL_POOL', driverAssignmentPayCents: 500,
     returnPendingAt: new Date(Date.now() - 90 * 60_000), returnReason: 'DELIVERY_FAILED', returnCompensationMode: 'GENERAL_POOL',
@@ -305,6 +308,57 @@ describe('rotas de devolução', () => {
     // O objeto recém-gravado foi compensado; só a evidência-filler permanece.
     expect(evidenceDelete).toHaveBeenCalledTimes(1)
     expect(await testDb.select().from(returnEvidence)).toHaveLength(1)
+  })
+
+  it('serializa a quota privada entre pedidos diferentes da mesma Store', async () => {
+    const orderA = await failedOrder()
+    const orderB = await failedOrder()
+    // Deixa espaço para exatamente um upload canônico; dois estouram a quota.
+    const filler = await failedOrder()
+    await testDb.insert(returnEvidence).values({
+      orderId: filler.id, objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`,
+      contentType: 'image/webp', sizeBytes: 5_242_880 - CANONICAL_SIZE, expiresAt: new Date(Date.now() + 86_400_000),
+    })
+    const tight = { ...env, PRIVATE_EVIDENCE_QUOTA_BYTES: '5242880' }
+    const up = (id: string) => app.request(`/driver/orders/${id}/return-photo`, {
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${driverToken}` },
+    }, tight)
+    const [ra, rb] = await Promise.all([up(orderA.id), up(orderB.id)])
+    // Store-row lock serializa: só um upload cabe; o outro vê o uso commitado e falha 409.
+    expect([ra.status, rb.status].sort()).toEqual([201, 409])
+  })
+
+  it('isola a quota privada por Store — uso de outra loja não bloqueia esta', async () => {
+    const otherOrder = await failedOrder(otherStoreId)
+    await testDb.insert(returnEvidence).values({
+      orderId: otherOrder.id, objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`,
+      contentType: 'image/webp', sizeBytes: 5_242_880, expiresAt: new Date(Date.now() + 86_400_000),
+    })
+    const order = await failedOrder() // loja A: uso próprio = 0
+    const res = await app.request(`/driver/orders/${order.id}/return-photo`, {
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${driverToken}` },
+    }, { ...env, PRIVATE_EVIDENCE_QUOTA_BYTES: '5242880' })
+    expect(res.status).toBe(201)
+  })
+
+  it('attachReturnEvidence revalida driver/Store/estado sob lock (404 em divergência)', async () => {
+    const order = await failedOrder()
+    const base = {
+      orderId: order.id, evidenceId: crypto.randomUUID(),
+      objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`, contentType: 'image/webp' as const,
+      sizeBytes: CANONICAL_SIZE, now: new Date(), retentionDays: 90, privateQuotaBytes: 5_368_709_120,
+    }
+    // Store divergente (mudou entre autorização inicial e attach).
+    await expect(attachReturnEvidence(testDb, { ...base, driverUserId: driverId, storeId: otherStoreId }))
+      .rejects.toMatchObject({ status: 404 })
+    // Driver divergente.
+    await expect(attachReturnEvidence(testDb, { ...base, driverUserId: crypto.randomUUID(), storeId }))
+      .rejects.toMatchObject({ status: 404 })
+    // Estado divergente: devolução já confirmada.
+    await testDb.update(orders).set({ returnedAt: new Date() }).where(eq(orders.id, order.id))
+    await expect(attachReturnEvidence(testDb, { ...base, driverUserId: driverId, storeId }))
+      .rejects.toMatchObject({ status: 404 })
+    expect(await testDb.select().from(returnEvidence)).toHaveLength(0)
   })
 
   it('rate-limits return photo before reading body or writing R2', async () => {

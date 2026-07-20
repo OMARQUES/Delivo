@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   UploadError,
+  createCloudflareImageProcessor,
   detectImageType,
   normalizeUserImage,
 } from '../src/uploads/image-normalizer'
@@ -58,7 +59,7 @@ function fakeProcessor(opts: FakeOpts) {
   })
   const transformSpy = vi.fn<ImageProcessor['transform']>(async () => {
     if (opts.transformError) throw opts.transformError
-    return streamFrom(opts.output ?? [new Uint8Array([1, 2, 3])], opts.outputStreamThrowAfter)
+    return streamFrom(opts.output ?? [webpBytes(16)], opts.outputStreamThrowAfter)
   })
   const processor: ImageProcessor = { info: infoSpy, transform: transformSpy }
   return { processor, infoSpy, transformSpy }
@@ -237,7 +238,7 @@ describe('normalizeUserImage transform contract', () => {
     ['PRODUCT_PHOTO', 1600, 1600, 85],
     ['RETURN_EVIDENCE', 2048, 2048, 100],
   ] as const)('requests the exact canonical transform for %s', async (kind, width, height, quality) => {
-    const output = new Uint8Array([9, 8, 7, 6])
+    const output = webpBytes(16) // saída canônica válida (RIFF...WEBP)
     const { processor, transformSpy } = fakeProcessor({
       info: { format: 'image/webp', fileSize: 20, width: 3000, height: 3000 }, output: [output],
     })
@@ -250,7 +251,50 @@ describe('normalizeUserImage transform contract', () => {
     // Canonical output reaches the result; original source bytes are never returned.
     expect(new Uint8Array(result.bytes)).toEqual(output)
     expect(result.contentType).toBe('image/webp')
-    expect(result.sizeBytes).toBe(4)
+    expect(result.sizeBytes).toBe(16)
+  })
+})
+
+describe('normalizeUserImage rejects non-WebP processor output', () => {
+  const info = { format: 'image/png', fileSize: 9, width: 10, height: 10 }
+  it.each([
+    ['HTML', new TextEncoder().encode('<script>not-webp</script>')],
+    ['PNG', png()],
+    ['arbitrary bytes', new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2])],
+  ] as const)('treats %s output as processor-unavailable (never stored as image/webp)', async (_label, out) => {
+    const { processor } = fakeProcessor({ info, output: [out] })
+    await expectUpload(
+      normalizeUserImage({ processor, kind: 'STORE_LOGO', declaredContentType: 'image/png', rawBytes: bufOf(png()) }),
+      'IMAGE_PROCESSOR_UNAVAILABLE', 503,
+    )
+  })
+})
+
+describe('createCloudflareImageProcessor output guard', () => {
+  function imagesWith(contentType: string): ImagesBinding {
+    return {
+      info: async () => ({ format: 'image/png', fileSize: 1, width: 10, height: 10 }),
+      input: () => ({
+        transform: () => ({
+          output: async () => ({
+            image: () => streamFrom([webpBytes(16)]),
+            contentType: () => contentType,
+            response: () => new Response(),
+          }),
+        }),
+      }),
+    } as unknown as ImagesBinding
+  }
+  const opts = { width: 1024, height: 1024, fit: 'scale-down', format: 'image/webp', quality: 100, anim: false } as const
+
+  it('rejects a transform whose provider content type is not image/webp', async () => {
+    const processor = createCloudflareImageProcessor(imagesWith('text/html'))
+    await expect(processor.transform(bufOf(webpBytes()), opts)).rejects.toBeInstanceOf(UploadError)
+  })
+
+  it('accepts a transform reporting image/webp', async () => {
+    const processor = createCloudflareImageProcessor(imagesWith('image/webp'))
+    await expect(processor.transform(bufOf(webpBytes()), opts)).resolves.toBeInstanceOf(ReadableStream)
   })
 })
 
@@ -261,7 +305,8 @@ describe('normalizeUserImage bounded output', () => {
 
   it('accepts output exactly at the policy ceiling assembled from fragments', async () => {
     const max = 2 * 1024 * 1024
-    const chunks = [new Uint8Array(max - 10).fill(7), new Uint8Array(10).fill(9)]
+    // Primeiro fragmento carrega a assinatura WebP; o conjunto montado é válido e == teto.
+    const chunks = [webpBytes(max - 10), new Uint8Array(10)]
     const { processor } = fakeProcessor({ info, output: chunks })
     const result = await normalizeUserImage({
       processor, kind: 'STORE_LOGO', declaredContentType: 'image/png', rawBytes: bufOf(png()),

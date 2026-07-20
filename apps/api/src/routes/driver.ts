@@ -388,7 +388,7 @@ driverRoutes.put('/driver/orders/:id/return-photo', async (c) => {
   }
   await consumeAll(c, [POLICIES.returnUploadDriverHour, POLICIES.returnUploadDriverDay], driverId)
   await consumeAll(c, [POLICIES.returnUploadIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-  const body = await readLimitedArrayBuffer(c.req.raw, RETURN_EVIDENCE_MAX_SIZE_BYTES, 'A imagem excede os limites permitidos')
+  const body = await readLimitedArrayBuffer(c.req.raw, RETURN_EVIDENCE_MAX_SIZE_BYTES, 'A imagem excede os limites permitidos', 413)
 
   const processor = createCloudflareImageProcessor(c.env.IMAGES)
   const normalized = await normalizeUserImage({

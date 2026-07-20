@@ -200,6 +200,9 @@ export async function normalizeUserImage(input: {
 
   // Portão 5: leitor limitado sobre a saída canônica.
   const bytes = await readBoundedOutput(outputStream, policy.outputMaxBytes)
+  // Portão 6: a saída precisa ser realmente WebP. Um processor comprometido/fake não pode
+  // fazer bytes não-WebP serem persistidos e servidos como `image/webp`.
+  if (detectImageType(bytes) !== 'image/webp') throw imageProcessorUnavailableError()
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
   return {
     bytes: buffer,
@@ -237,6 +240,9 @@ export function createCloudflareImageProcessor(images: ImagesBinding): ImageProc
         .input(streamOf(bytes))
         .transform({ width: options.width, height: options.height, fit: options.fit })
         .output({ format: options.format, quality: options.quality, anim: options.anim })
+      // O provedor precisa confirmar a saída como WebP; caso contrário, tratamos como
+      // indisponibilidade do processor (nunca servir bytes não canônicos).
+      if (result.contentType() !== 'image/webp') throw imageProcessorUnavailableError()
       return result.image()
     },
   }

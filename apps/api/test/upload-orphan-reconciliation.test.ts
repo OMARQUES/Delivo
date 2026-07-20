@@ -88,15 +88,68 @@ describe('reconcileUploadOrphans — age & reference', () => {
     expect(summary).toMatchObject({ deleted: 2, referencedSkipped: 1, youngSkipped: 1, objectsListed: 4 })
   })
 
-  it('does not delete a reference created between selection and recheck', async () => {
+  it('does not delete a reference that appears between listing and the pre-delete recheck', async () => {
     const store = await seedStore()
     const key = `logos/v1/${crypto.randomUUID()}.webp`
-    // Objeto antigo, sem referência no momento da listagem; a referência aparece antes do delete.
-    await attachStoreLogoUpload(testDb, { storeId: store.id, key, sizeBytes: 100, quotaBytes: 1_000_000 })
-    const pub = fakeBucket({ 'logos/v1/': { objects: [r2Object(key, OLD)] } })
-    const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: pub.bucket, evidenceBucket: emptyBucket(), now: NOW })
-    expect(pub.del).not.toHaveBeenCalled()
+    // No momento da listagem NÃO existe referência; ela é criada como efeito colateral da
+    // própria listagem (simula um upload concorrente), ANTES da recheca autoritativa feita
+    // imediatamente antes do delete. Prova que a recheca — não o estado da listagem — decide.
+    const list = vi.fn(async (o: { prefix: string }) => {
+      if (o.prefix === 'logos/v1/') {
+        await attachStoreLogoUpload(testDb, { storeId: store.id, key, sizeBytes: 100, quotaBytes: 1_000_000 })
+        return { objects: [r2Object(key, OLD)], truncated: false, cursor: undefined, delimitedPrefixes: [] }
+      }
+      return { objects: [], truncated: false, cursor: undefined, delimitedPrefixes: [] }
+    })
+    const del = vi.fn(async () => undefined)
+    const pub = { list, delete: del } as unknown as R2Bucket
+    const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: pub, evidenceBucket: emptyBucket(), now: NOW })
+    expect(del).not.toHaveBeenCalled()
     expect(summary.referencedSkipped).toBe(1)
+  })
+
+  it('retains the cursor and records R2_DELETE_FAILED on a delete failure, isolating other scopes', async () => {
+    await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    await testDb.update(uploadOrphanScanState).set({ cursor: 'KEEP-ME' })
+      .where(eq(uploadOrphanScanState.scope, 'PUBLIC_LOGOS_V1'))
+    const oldKey = `logos/v1/${crypto.randomUUID()}.webp` // antigo, sem referência
+    const list = vi.fn(async (o: { prefix: string }) => (o.prefix === 'logos/v1/'
+      ? { objects: [r2Object(oldKey, OLD)], truncated: false, cursor: undefined, delimitedPrefixes: [] }
+      : { objects: [], truncated: false, cursor: undefined, delimitedPrefixes: [] }))
+    const del = vi.fn(async () => { throw new Error('r2 delete boom') })
+    const pub = { list, delete: del } as unknown as R2Bucket
+    const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: pub, evidenceBucket: emptyBucket(), now: NOW })
+    expect(summary).toMatchObject({ failed: 1, deleted: 0, scopesClaimed: 3 })
+    const row = await scopeRow('PUBLIC_LOGOS_V1')
+    expect(row!.cursor).toBe('KEEP-ME') // cursor retido para retentar
+    expect(row!.lastFailure).toBe('R2_DELETE_FAILED')
+    expect(row!.leaseOwner).toBeNull()
+  })
+
+  it('isolates a scope whose claim transaction fails and still processes the rest', async () => {
+    await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    const orig = testDb.transaction.bind(testDb)
+    let calls = 0
+    const spy = vi.spyOn(testDb, 'transaction').mockImplementation(((fn: Parameters<typeof testDb.transaction>[0]) => {
+      calls += 1
+      if (calls === 1) return Promise.reject(new Error('claim boom')) // 1ª transação = claim do 1º escopo
+      return orig(fn)
+    }) as typeof testDb.transaction)
+    const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    spy.mockRestore()
+    expect(summary.failed).toBeGreaterThanOrEqual(1)
+    expect(summary.scopesClaimed).toBe(2) // os outros dois escopos seguiram
+  })
+
+  it('recovers a lease that is missing its deadline component', async () => {
+    await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    // Owner presente porém deadline nulo ⇒ componente ausente ⇒ recuperável.
+    await testDb.update(uploadOrphanScanState).set({ leaseOwner: 'stale', leasedUntil: null })
+      .where(eq(uploadOrphanScanState.scope, 'PUBLIC_LOGOS_V1'))
+    const pub = fakeBucket({})
+    await reconcileUploadOrphans({ db: testDb, publicBucket: pub.bucket, evidenceBucket: emptyBucket(), now: NOW })
+    expect(pub.list.mock.calls.some((c) => (c[0] as { prefix: string }).prefix === 'logos/v1/')).toBe(true)
+    expect((await scopeRow('PUBLIC_LOGOS_V1'))!.leaseOwner).toBeNull()
   })
 })
 

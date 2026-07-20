@@ -1119,7 +1119,25 @@ serves only canonical `v1` WebP), `c39b861` (return-evidence canonical filtering
 Store-first private quota + reference-safe compensation), `c2a78aa` (bounded leased
 orphan reconciliation over the three `v1` prefixes, wired as an isolated cron stage).
 
-**Automated evidence (local):** full monorepo suite green — API **1,104/1,104**, Web
+**Code review round (2026-07-20):** an inline review raised four issues, all fixed and
+re-gated. (1) The normalizer now enforces the canonical output: the Cloudflare adapter
+rejects a transform whose `contentType()` is not `image/webp`, and `normalizeUserImage`
+re-checks WebP magic bytes on the bounded output before returning — non-WebP output is a
+sanitized 503, never stored/served as `image/webp`. (2) Orphan reconciliation now wraps
+each scope's full cycle (claim included) in isolation so a claim or persistence failure
+counts as `failed` and never blocks the other prefixes; the final lease release is
+best-effort (a persistent DB failure lets the lease expire instead of aborting), and a
+`truncated`-without-cursor listing is treated as a failure that retains the prior cursor
+instead of resetting. (3) `readLimitedArrayBuffer` gained an optional oversize status
+(default 400 for legacy callers); the three image routes pass 413, so an oversize raw
+body (Content-Length or chunked) returns 413 per contract. (4) Added the plan-required
+coverage: non-WebP processor output rejection, adapter content-type guard, orphan
+delete-failure/claim-isolation/missing-lease-component, an honest "reference appears
+between listing and pre-delete recheck" test, private-quota concurrency across different
+orders of one Store, private-quota Store isolation, and `attachReturnEvidence`
+driver/Store/state revalidation under lock.
+
+**Automated evidence (local):** full monorepo suite green — API **1,116/1,116**, Web
 108/108, Driver 45/45, shared 165/165. `pnpm typecheck`, `pnpm lint`, `pnpm build`,
 `pnpm --filter @delivery/api cf-typegen` (no drift), `git diff --check`, and
 `wrangler deploy --env staging --dry-run` all pass; the dry-run confirms `env.IMAGES`
