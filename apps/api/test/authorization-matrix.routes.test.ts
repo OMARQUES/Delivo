@@ -42,6 +42,10 @@ const customer = [
   'POST /orders/{id}/amendments/current/reject',
   'POST /orders/{id}/cancel',
   'POST /orders/{id}/cancel-request',
+  'GET /me/handoff-code',
+  'PATCH /me/handoff-code/mode',
+  'POST /me/handoff-code/rotate',
+  'POST /orders/{id}/handoff/confirm',
 ]
 
 const driver = [
@@ -86,6 +90,9 @@ const driver = [
   'POST /driver/orders/{id}/fail',
   'GET /driver/me/finance',
   'GET /driver/earnings/orders/{id}',
+  'GET /driver/orders/{id}/pickup-proof',
+  'GET /driver/batches/{id}/pickup-proof',
+  'POST /driver/pickup-qr/consume',
 ]
 
 const store = [
@@ -136,6 +143,11 @@ const store = [
   'POST /store/me/orders/{id}/cancel-request/approve',
   'POST /store/me/orders/{id}/cancel-request/deny',
   'GET /store/me/finance',
+  'POST /store/me/orders/{id}/handoff/verify',
+  'POST /store/me/orders/{id}/pickup-proof',
+  'POST /store/me/orders/{id}/pickup-confirm',
+  'POST /store/me/batches/{id}/pickup-proof',
+  'POST /store/me/batches/{id}/pickup-confirm',
 ]
 
 const admin = [
@@ -154,6 +166,11 @@ const admin = [
   'PATCH /admin/finance/store-invoices/{id}/paid',
   'PATCH /admin/finance/store-payouts/{id}/paid',
   'PATCH /admin/finance/driver-payouts/{id}/paid',
+  'GET /admin/settings',
+  'PATCH /admin/settings',
+  'PATCH /admin/stores/pickup-confirmation-mode',
+  'GET /admin/orders/{id}/handoff',
+  'POST /admin/orders/{id}/handoff/override',
 ]
 
 function parse(entries: string[], role: Allowed): Entry[] {

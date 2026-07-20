@@ -143,6 +143,9 @@ describe('cross-tenant isolation — foreign resources are inaccessible', () => 
     expect((await req(`/store/me/products/${prod.id}`, b.token, { method: 'DELETE' })).status).toBe(404)
     expect((await req(`/store/me/orders/${order.id}`, b.token)).status).toBe(404)
     expect((await req(`/store/me/orders/${order.id}/status`, b.token, { method: 'PATCH', body: JSON.stringify({ to: 'PREPARING' }) })).status).toBe(404)
+    expect((await req(`/store/me/orders/${order.id}/pickup-proof`, b.token, { method: 'POST', body: '{}' })).status).toBe(404)
+    expect((await req(`/store/me/orders/${order.id}/pickup-confirm`, b.token, { method: 'POST', body: JSON.stringify({ method: 'CLICK' }) })).status).toBe(404)
+    expect((await req(`/store/me/orders/${order.id}/handoff/verify`, b.token, { method: 'POST', body: JSON.stringify({ code: '000000' }) })).status).toBe(404)
   })
 
   it('customer B cannot read or mutate customer A order or address', async () => {
@@ -152,6 +155,7 @@ describe('cross-tenant isolation — foreign resources are inaccessible', () => 
     const other = await createVerifiedTestAccount(testDb, { name: 'Outro', phone: '44900001111', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, env.JWT_SECRET)
 
     expect((await req(`/orders/${order.id}`, other.accessToken!)).status).toBe(404)
+    expect((await req(`/orders/${order.id}/handoff/confirm`, other.accessToken!, { method: 'POST', body: '{}' })).status).toBe(404)
     blocked((await req(`/orders/${order.id}/cancel`, other.accessToken!, { method: 'POST', body: '{}' })).status)
     expect((await req(`/me/addresses/${addressId}`, other.accessToken!, { method: 'DELETE' })).status).toBe(404)
   })
@@ -165,6 +169,7 @@ describe('cross-tenant isolation — foreign resources are inaccessible', () => 
 
     expect((await req(`/driver/earnings/orders/${order.id}`, driverB)).status).toBe(404)
     blocked((await req(`/driver/orders/${order.id}/collect`, driverB, { method: 'POST', body: '{}' })).status)
+    blocked((await req(`/driver/orders/${order.id}/pickup-proof`, driverB)).status)
     // Deliver requires a code; a foreign driver with a well-formed body still fails closed.
     blocked((await req(`/driver/orders/${order.id}/deliver`, driverB, { method: 'POST', body: JSON.stringify({ code: '000000' }) })).status)
   })

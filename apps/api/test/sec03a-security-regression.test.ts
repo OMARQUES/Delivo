@@ -56,6 +56,7 @@ const env = {
   ALLOWED_ORIGINS: 'http://localhost:5173',
   HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
   BUCKET: {} as R2Bucket,
+  HANDOFF_CODE_SECRET: Buffer.from(new Uint8Array(32).fill(9)).toString('base64url'),
 }
 
 const INTERNAL_RESPONSE_KEYS = new Set([
@@ -71,6 +72,12 @@ const INTERNAL_RESPONSE_KEYS = new Set([
   'providerUserId',
   'idempotencyKey',
   'dedupeKey',
+  'pin',
+  'qrToken',
+  'submittedCode',
+  'handoffCode',
+  'pickupPin',
+  'secret',
 ])
 
 function post(path: string, body: unknown, token?: string) {

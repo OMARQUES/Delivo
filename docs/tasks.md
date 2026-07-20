@@ -1811,14 +1811,14 @@ silently complete the order or weaken actor/order authorization.
 
 ### ORDER-HANDOFF-02 — Secure pickup and delivery confirmation
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Implementation branch:** `feat/secure-order-handoff`
 **Implementation worktree:** `.claude/worktrees/feat+secure-order-handoff`
 **Priority:** P0 before real-value deliveries.
 
-**Backend progress (2026-07-20, plan Tasks 1–4 of 6 complete):** implemented inline
-in the isolated worktree branched from local `946257f`; no subagents, no deploy, no
-provider mutation, no database reset.
+**Implementation progress (2026-07-20, plan Tasks 1–6 complete):** implemented
+inline in the isolated worktree branched from local `946257f`; no subagents, no
+deploy, no provider mutation, and no reset of the user's database.
 
 - Task 1 `b0b9ed9` — schema (migration `0039_secure_order_handoff`), HMAC crypto
   primitives (`HANDOFF_CODE_SECRET`, ≥32-byte fail-closed), effective-mode resolver,
@@ -1832,18 +1832,34 @@ provider mutation, no database reset.
   verify), five-attempt + 60s lock, first-wrong fallback + `HANDOFF_SELF_CONFIRM_AVAILABLE`
   Push, Customer self-confirm, ADMIN override + support view; removed legacy no-code
   driver deliver and Store `READY→DELIVERED` pickup paths.
+- Review corrections `899388b`/`44b889f` — canonical base64url verification,
+  order/batch snapshot-coherence constraints, minimal ADMIN DTO, removal of all
+  exported no-proof collect/complete helpers, and canonical `shift -> order`
+  completion lock order.
+- Task 5 `d54ea80` — Customer profile/order code UI, Store preference and
+  PIN/CLICK/QR/batch flows, Driver PIN/QR scanner/code completion, ADMIN global,
+  bulk Store, and exact-order override UIs. QR rendering is local and camera
+  tracks are released on every exit.
+- Task 6 — complete authorization manifest/boundary coverage, sanitized smoke
+  runbook, full repository gate, and migration-from-zero verification.
 
-Automated evidence: shared `25 files / 179 tests`, API `108 files / 1273 tests`, and
-workspace `typecheck` all pass; migration `0039` applies from an already-`0038`
-disposable local test database. A diff/secret scan found no plaintext code, PIN,
-token, or secret value outside `.dev.vars.example`. `pnpm lint`, `pnpm build`, staging
-dry-runs, and migration-from-zero remain part of the pending Task 6 gate.
+Automated evidence: shared `25 files / 179 tests`, API `108 files / 1293 tests`,
+Web `28 files / 121 tests`, and Driver `13 files / 48 tests` pass. Workspace
+`typecheck`, `lint`, `build`, both staging builds, all three Wrangler staging dry
+runs, and `git diff --check` pass. A disposable local database received migrations
+`0000–0039`, `db:seed:demo`, four handoff tables, and both snapshot-coherence
+constraints, then was removed. Focused authorization/security suites pass
+`3 files / 163 tests`; focused frontend handoff suites pass Web `8/21` and Driver
+`2/5`.
+A manual identifier/secret scan found no plaintext code, PIN, QR token, or secret
+value persisted or logged; matches are authorized field names and owning-route
+handling only. Wrangler emitted the pre-existing local-only
+`EMAIL_ALLOWED_RECIPIENTS` inheritance warning; no new binding or deploy occurred.
 
-**Pending (next session):** plan Task 5 (Customer/Store/Driver/ADMIN UIs, adds
-`qrcode` + `@zxing/browser`) and Task 6 (authorization matrices, migration-from-zero
-verification, full repository gate, sanitized manual runbook). Status stays
-`IN_PROGRESS`; it becomes `PARTIAL` only after Task 6's automated gate, and `DONE`
-only after authorized manual multi-role smoke.
+**Pending for `DONE`:** execute every scenario in
+[`secure-order-handoff.md`](security/runbooks/secure-order-handoff.md) with the
+ignored local secret and disposable reset explicitly authorized by the user.
+Only sanitized `PASS|FAIL` evidence may close the task.
 **Objective:** prove that the correct Driver collected the correct order and that
 the Customer received it, including Customer pickup, without turning the normal
 handoff into a slow or invasive flow.
@@ -1910,27 +1926,27 @@ new queue, cache, realtime service, or external identity provider is required.
 
 **Acceptance criteria:**
 
-- [ ] A Store/global setting change never alters an already assigned order or
+- [x] A Store/global setting change never alters an already assigned order or
       batch; release and reassignment obtain a new snapshot and invalidate the
       previous PIN/QR.
-- [ ] General-pool enforcement, Store preference, shift behavior, batch atomicity,
+- [x] General-pool enforcement, Store preference, shift behavior, batch atomicity,
       QR expiry/renewal/single use, and `QR_FALLBACK` match the approved matrix.
-- [ ] HMAC-derived fixed/per-order codes survive reload without plaintext DB
+- [x] HMAC-derived fixed/per-order codes survive reload without plaintext DB
       storage; rotation/mode changes invalidate old values atomically, including
       every active order.
-- [ ] Online orders reveal their applicable code only after approval; CASH and
+- [x] Online orders reveal their applicable code only after approval; CASH and
       CARD_MACHINE orders reveal it at successful creation. No other Customer,
       Store, Driver, or tenant can retrieve it.
-- [ ] Driver delivery and Store Customer-pickup completion require the current
+- [x] Driver delivery and Store Customer-pickup completion require the current
       code, enforce five attempts plus a 60-second lock transactionally, consume
       completion once, and cannot double-settle finance.
-- [ ] One wrong attempt unlocks Customer confirmation once and emits a sanitized
+- [x] One wrong attempt unlocks Customer confirmation once and emits a sanitized
       Push; Customer confirmation and code verification racing have one winner.
-- [ ] Only ADMIN can override, with a validated reason/note and audit record;
+- [x] Only ADMIN can override, with a validated reason/note and audit record;
       Store/Driver direct bypass and terminal/return override fail closed.
-- [ ] No PIN, QR token, `HANDOFF_CODE_SECRET`, attempt value, or Customer secret
+- [x] No PIN, QR token, `HANDOFF_CODE_SECRET`, attempt value, or Customer secret
       appears in logs, Push, order events, error responses, or persisted raw data.
-- [ ] Cross-tenant, stale assignment, batch mutation, code rotation, concurrent
+- [x] Cross-tenant, stale assignment, batch mutation, code rotation, concurrent
       attempts, replay, expired QR, unsupported camera, missing secret, and
       offline/error paths have focused automated coverage.
 - [ ] Migration-from-zero, focused API/shared/Web/Driver suites, full typecheck,
