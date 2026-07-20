@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { PASSWORD_MAX_LENGTH, passwordPolicyIssue, type PasswordRole } from './password-policy'
+import { passwordStructureIssue, type PasswordRole } from './password-policy'
 
 /** Remove tudo que não é dígito — telefone BR armazenado como dígitos */
 export function normalizePhone(raw: string): string {
@@ -23,21 +23,27 @@ const PhoneSchema = z
   .transform(normalizePhone)
   .refine((phone) => phone.length >= 10 && phone.length <= 13, 'Invalid phone')
 
+// SEC-PASSWORD-01: só falhas estruturais obrigatórias no schema (comprimento/Unicode).
+// Risco local/HIBP é AVISO anulável, avaliado no servidor via assertPasswordMayBeSet.
 function registrationPasswordSchema(role: PasswordRole) {
   return z
     .string()
-    .max(PASSWORD_MAX_LENGTH)
+    .max(512) // limite de sanidade antes da contagem por code points
     .superRefine((password, context) => {
-      const issue = passwordPolicyIssue(password, role)
+      const issue = passwordStructureIssue(password, role)
       if (issue) context.addIssue({ code: 'custom', message: issue })
     })
 }
+
+// SEC-PASSWORD-01: aceite explícito e efêmero do aviso de risco; ausente = false.
+const AcceptPasswordRisk = z.boolean().optional().default(false)
 
 const RegistrationBase = z.object({
   name: z.string().trim().min(2).max(120),
   email: NormalizedEmail,
   acceptedTerms: z.literal(true),
   turnstileToken: TurnstileTokenValueSchema,
+  acceptPasswordRisk: AcceptPasswordRisk,
 })
 
 const CustomerRegistration = RegistrationBase.extend({
@@ -97,7 +103,8 @@ export type VerifyRecoveryInput = z.infer<typeof VerifyRecoverySchema>
 
 export const ResetPasswordSchema = z.object({
   resetTicket: z.string().min(40).max(512),
-  newPassword: z.string().min(8).max(PASSWORD_MAX_LENGTH),
+  newPassword: z.string().min(1).max(512), // estrutura por papel validada no servidor
+  acceptPasswordRisk: AcceptPasswordRisk,
 }).strict()
 export type ResetPasswordInput = z.infer<typeof ResetPasswordSchema>
 

@@ -108,9 +108,17 @@ describe('StartRegistrationSchema', () => {
     expect(() => StartRegistrationSchema.parse({ ...customer, password: 'x'.repeat(129) })).toThrow()
   })
 
-  it('rejects common passwords case-insensitively', () => {
-    expect(() => StartRegistrationSchema.parse({ ...customer, password: 'SeNhA123' })).toThrow()
-    expect(() => StartRegistrationSchema.parse({ ...driver, password: 'PASSWORDPASSWORD' })).toThrow()
+  it('accepts common passwords structurally (risk is a server-side warning, not a schema block)', () => {
+    expect(StartRegistrationSchema.parse({ ...customer, password: 'SeNhA123' }).password).toBe('SeNhA123')
+    expect(StartRegistrationSchema.parse({ ...driver, password: 'PASSWORDPASSWORD' }).password).toBe('PASSWORDPASSWORD')
+  })
+
+  it('defaults acceptPasswordRisk to false and accepts explicit booleans only', () => {
+    expect(StartRegistrationSchema.parse(customer).acceptPasswordRisk).toBe(false)
+    expect(StartRegistrationSchema.parse({ ...customer, acceptPasswordRisk: true }).acceptPasswordRisk).toBe(true)
+    expect(StartRegistrationSchema.parse({ ...customer, acceptPasswordRisk: false }).acceptPasswordRisk).toBe(false)
+    expect(() => StartRegistrationSchema.parse({ ...customer, acceptPasswordRisk: 'yes' })).toThrow()
+    expect(() => StartRegistrationSchema.parse({ ...customer, acceptPasswordRisk: 1 })).toThrow()
   })
 
   it('requires an email, accepted terms, and a Turnstile token', () => {
@@ -206,14 +214,15 @@ describe('VerifyRecoverySchema', () => {
 describe('ResetPasswordSchema', () => {
   const valid = { resetTicket: 't'.repeat(40), newPassword: 'new pass' }
 
-  it('bounds ticket and password without mutating password whitespace', () => {
-    expect(ResetPasswordSchema.parse(valid)).toEqual(valid)
+  it('bounds the ticket and defaults acceptPasswordRisk without mutating password whitespace', () => {
+    expect(ResetPasswordSchema.parse(valid)).toEqual({ ...valid, acceptPasswordRisk: false })
     expect(ResetPasswordSchema.parse({ ...valid, newPassword: '  secure password  ' }).newPassword)
       .toBe('  secure password  ')
     expect(() => ResetPasswordSchema.parse({ ...valid, resetTicket: 't'.repeat(39) })).toThrow()
     expect(() => ResetPasswordSchema.parse({ ...valid, resetTicket: 't'.repeat(513) })).toThrow()
-    expect(() => ResetPasswordSchema.parse({ ...valid, newPassword: 'x'.repeat(7) })).toThrow()
-    expect(() => ResetPasswordSchema.parse({ ...valid, newPassword: 'x'.repeat(129) })).toThrow()
+    // Role-specific length (8 vs 15) is enforced server-side; the schema only bounds sanity.
+    expect(ResetPasswordSchema.parse({ ...valid, acceptPasswordRisk: true }).acceptPasswordRisk).toBe(true)
+    expect(() => ResetPasswordSchema.parse({ ...valid, acceptPasswordRisk: 'yes' })).toThrow()
   })
 
   it('accepts no attacker-controlled identity or proof selectors', () => {

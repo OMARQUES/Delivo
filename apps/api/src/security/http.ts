@@ -6,11 +6,13 @@ export type SecurityHttpCode =
   | 'FLOW_INVALID_OR_EXPIRED'
   | 'CODE_INVALID_OR_EXPIRED'
   | 'PASSWORD_POLICY_REJECTED'
+  | 'PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED'
+  | 'PASSWORD_SECURITY_UNAVAILABLE'
   | 'EMAIL_DELIVERY_UNAVAILABLE'
 
 export class SecurityHttpError extends Error {
   constructor(
-    public status: 400 | 403 | 429 | 503,
+    public status: 400 | 403 | 409 | 429 | 503,
     public code: SecurityHttpCode,
     message: string,
     public retryAfterSeconds?: number,
@@ -27,4 +29,7 @@ export const TURNSTILE_REQUIRED_MESSAGE = 'Verificação de segurança necessár
 export const FLOW_INVALID_OR_EXPIRED_MESSAGE = 'Fluxo inválido ou expirado.'
 export const CODE_INVALID_OR_EXPIRED_MESSAGE = 'Código inválido ou expirado.'
 export const PASSWORD_POLICY_REJECTED_MESSAGE = 'A senha não atende à política de segurança.'
+// SEC-PASSWORD-01: aviso genérico — nunca expõe origem (LOCAL/HIBP) nem contagem.
+export const PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED_MESSAGE = 'Esta senha já apareceu em listas de senhas conhecidas. Recomendamos escolher outra.'
+export const PASSWORD_SECURITY_UNAVAILABLE_MESSAGE = 'Serviço de senha temporariamente indisponível.'
 export const EMAIL_DELIVERY_UNAVAILABLE_MESSAGE = 'Serviço de email temporariamente indisponível.'
