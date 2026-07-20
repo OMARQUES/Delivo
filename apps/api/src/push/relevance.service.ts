@@ -34,6 +34,7 @@ async function orderRow(tx: Db | DbTransaction, id: string) {
     requestedDriverId: orders.requestedDriverId,
     status: orders.status,
     batchId: orders.batchId,
+    customerHandoffConfirmAvailableAt: orders.customerHandoffConfirmAvailableAt,
     deadline: orders.storeAcceptanceDeadlineAt,
     cancelRequestedAt: orders.cancelRequestedAt,
     driverRequestedAt: orders.driverRequestedAt,
@@ -140,6 +141,11 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
     const order = await orderRow(tx, row.referenceId)
     return !!order && order.storeOwnerId === row.recipientUserId && !!order.cancelRequestedAt
       && ['PREPARING', 'READY', 'OUT_FOR_DELIVERY'].includes(order.status)
+  }
+  if (kind === 'HANDOFF_SELF_CONFIRM_AVAILABLE') {
+    const order = await orderRow(tx, row.referenceId)
+    return !!order && order.customerId === row.recipientUserId && !!order.customerHandoffConfirmAvailableAt
+      && ['READY', 'OUT_FOR_DELIVERY'].includes(order.status)
   }
   if (kind === 'ORDER_AMENDMENT_PROPOSED') {
     const [amendment] = await tx.select({ status: orderAmendments.status, customerId: orders.customerId })

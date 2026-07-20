@@ -215,6 +215,8 @@ export async function storeUpdateOrderStatus(
     if (!order) throw new OrderError('Pedido não encontrado', 404)
     if (to !== 'CANCELLED' && (await getPendingAmendment(tx, orderId))) throw new OrderError('Resolva a alteração pendente antes de avançar o pedido', 409)
     if (order.fulfillment === 'DELIVERY' && to === 'DELIVERED') throw new OrderError('Entrega ao cliente só pode ser finalizada pelo entregador', 409)
+    // ORDER-HANDOFF-02: Customer pickup completion requires the verified code endpoint.
+    if (order.fulfillment === 'PICKUP' && to === 'DELIVERED') throw new OrderError('Retirada do cliente exige o código de confirmação', 409)
     if (order.fulfillment === 'DELIVERY' && order.driverId && to === 'OUT_FOR_DELIVERY') throw new OrderError('Pedido com entregador deve ser coletado pelo app do entregador', 409)
     if (to === 'ACCEPTED' && order.status === 'PENDING' && order.storeAcceptanceDeadlineAt && order.storeAcceptanceDeadlineAt <= now) {
       const result = await cancelLockedOrder(tx, {

@@ -622,3 +622,17 @@ describe('ORDER-HANDOFF-02 customer code visibility', () => {
     expect(noSecret.status).toBe(503)
   })
 })
+
+describe('ORDER-HANDOFF-02 customer self-confirmation', () => {
+  it('confirms receipt only after fallback unlock', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    await testDb.update(orders).set({ status: 'OUT_FOR_DELIVERY', driverId: driverUserId, driverAssignmentMode: 'GENERAL_POOL', driverAssignmentPayCents: 500 }).where(eq(orders.id, order.id))
+    // before unlock the confirm route is rejected
+    expect((await req(`/orders/${order.id}/handoff/confirm`, { method: 'POST', body: '{}' })).status).toBe(409)
+    await testDb.update(orders).set({ customerHandoffConfirmAvailableAt: new Date(), customerHandoffConfirmReason: 'WRONG_CODE' }).where(eq(orders.id, order.id))
+    const res = await req(`/orders/${order.id}/handoff/confirm`, { method: 'POST', body: '{}' })
+    expect(res.status).toBe(200)
+    const [row] = await testDb.select().from(orders).where(eq(orders.id, order.id))
+    expect(row!.status).toBe('DELIVERED')
+  })
+})

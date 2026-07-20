@@ -13,6 +13,7 @@ import { ledgerEntries, orders, paymentOperations, payments, users } from '../sr
 import * as mp from '../src/payments/mercadopago'
 import { fakePaymentProvider, providerSnapshot } from './helpers/payment-provider'
 import { createAddress } from '../src/services/address.service'
+import { deriveCustomerHandoffCode, resolveHandoffCodeSecret } from '../src/security/handoff-crypto'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct, replaceProductOptions } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
@@ -127,6 +128,11 @@ function req(path: string, init: RequestInit = {}, t = ownerToken) {
     ...init,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}`, ...(init.headers as Record<string, string>) },
   }, env)
+}
+
+const handoffSecret = resolveHandoffCodeSecret(env.HANDOFF_CODE_SECRET)
+function pickupCode(orderId: string) {
+  return deriveCustomerHandoffCode(handoffSecret, { customerId, orderId, mode: 'FIXED', version: 1 })
 }
 
 describe('GET /store/me/orders', () => {
@@ -265,19 +271,23 @@ describe('PATCH /store/me/orders/:id/status', () => {
     expect((await req(`/store/me/orders/${o2.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'CANCELLED' }) })).status).toBe(400)
   })
 
-  it('pickup: READY -> DELIVERED direct', async () => {
+  it('pickup: READY completes only through the verified code endpoint', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout({ fulfillment: 'PICKUP', addressId: undefined }))
     await testDb.update(orders).set({ paymentMethod: 'PIX_ONLINE' }).where(eq(orders.id, o.id))
-    for (const to of ['ACCEPTED', 'PREPARING', 'READY', 'DELIVERED']) {
+    for (const to of ['ACCEPTED', 'PREPARING', 'READY']) {
       expect((await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to }) })).status).toBe(200)
     }
+    // Legacy direct READY -> DELIVERED is blocked; the verified code endpoint completes it.
+    expect((await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'DELIVERED' }) })).status).toBe(409)
+    const verify = await req(`/store/me/orders/${o.id}/handoff/verify`, { method: 'POST', body: JSON.stringify({ code: await pickupCode(o.id) }) })
+    expect(verify.status).toBe(200)
     const entries = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, o.id))
     expect(entries.map((e) => ({ party: e.party, type: e.type, amountCents: e.amountCents }))).toEqual([
       { party: 'STORE', type: 'STORE_SALE_CREDIT', amountCents: o.subtotalCents },
     ])
   })
 
-  it('delivery com entregador: loja não finaliza cliente; pickup continua finalizável', async () => {
+  it('delivery com entregador: loja não finaliza cliente; pickup exige código', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'ACCEPTED' }) })
     await requestDriver(testDb, storeId, o.id)
@@ -291,9 +301,11 @@ describe('PATCH /store/me/orders/:id/status', () => {
     expect((await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'DELIVERED' }) })).status).toBe(409)
 
     const { order: p } = await createOrder(testDb, customerId, checkout({ fulfillment: 'PICKUP', addressId: undefined }))
-    for (const to of ['ACCEPTED', 'PREPARING', 'READY', 'DELIVERED']) {
+    for (const to of ['ACCEPTED', 'PREPARING', 'READY']) {
       expect((await req(`/store/me/orders/${p.id}/status`, { method: 'PATCH', body: JSON.stringify({ to }) })).status).toBe(200)
     }
+    expect((await req(`/store/me/orders/${p.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'DELIVERED' }) })).status).toBe(409)
+    expect((await req(`/store/me/orders/${p.id}/handoff/verify`, { method: 'POST', body: JSON.stringify({ code: await pickupCode(p.id) }) })).status).toBe(200)
   })
 })
 

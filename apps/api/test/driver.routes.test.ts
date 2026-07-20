@@ -10,8 +10,9 @@ vi.mock('../src/db/client', async () => {
 import { eq, inArray } from 'drizzle-orm'
 import { app } from '../src/app'
 import { createTestSession } from './helpers/test-db'
-import { ledgerEntries, platformSettings, stores, users } from '../src/db/schema'
+import { ledgerEntries, orders, platformSettings, stores, users } from '../src/db/schema'
 import { PLATFORM_SETTINGS_ID } from '../src/services/platform-settings.service'
+import { deriveCustomerHandoffCode, resolveHandoffCodeSecret } from '../src/security/handoff-crypto'
 import { createAddress } from '../src/services/address.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
@@ -110,6 +111,11 @@ function req(path: string, init: RequestInit = {}, token = driverToken) {
   }, env)
 }
 
+const handoffSecret = resolveHandoffCodeSecret(env.HANDOFF_CODE_SECRET!)
+async function customerCode(orderId: string) {
+  return deriveCustomerHandoffCode(handoffSecret, { customerId, orderId, mode: 'FIXED', version: 1 })
+}
+
 async function ledgerSummary(orderId: string) {
   const rows = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, orderId))
   return rows
@@ -152,7 +158,7 @@ describe('driver flow via HTTP', () => {
       await storeUpdateOrderStatus(testDb, storeId, order.id, to as OrderStatus, customerId)
     }
     expect((await req(`/driver/orders/${order.id}/collect`, { method: 'POST' }, driverToken)).status).toBe(200)
-    expect((await req(`/driver/orders/${order.id}/deliver`, { method: 'POST' }, driverToken)).status).toBe(200)
+    expect((await req(`/driver/orders/${order.id}/deliver`, { method: 'POST', body: JSON.stringify({ code: await customerCode(order.id) }) }, driverToken)).status).toBe(200)
     expect(await ledgerSummary(order.id)).toEqual([
       { party: 'DRIVER', type: 'DRIVER_DELIVERY_CREDIT', amountCents: 500 },
       { party: 'STORE', type: 'STORE_DRIVER_FEE_DEBIT', amountCents: -500 },
@@ -233,5 +239,19 @@ describe('ORDER-HANDOFF-02 pickup proof via HTTP', () => {
     const orderId = await readyAssigned('CLICK')
     const res = await app.request(`/driver/orders/${orderId}/pickup-proof`, { headers: { Authorization: `Bearer ${driverToken}` } }, { ...env, HANDOFF_CODE_SECRET: undefined })
     expect(res.status).toBe(503)
+  })
+
+  it('deliver requires the current Customer code; a wrong code is generic and unlocks self-confirm', async () => {
+    const order = await makeRequestedOrder() // NONE mode from default setup
+    await req(`/driver/orders/${order.id}/accept`, { method: 'POST' }, driverToken)
+    for (const to of ['PREPARING', 'READY']) await storeUpdateOrderStatus(testDb, storeId, order.id, to as OrderStatus, customerId)
+    await req(`/driver/orders/${order.id}/collect`, { method: 'POST' }, driverToken)
+    const wrong = await req(`/driver/orders/${order.id}/deliver`, { method: 'POST', body: JSON.stringify({ code: '000000' }) }, driverToken)
+    expect(wrong.status).toBe(409)
+    const [row] = await testDb.select().from(orders).where(eq(orders.id, order.id))
+    expect(row!.status).toBe('OUT_FOR_DELIVERY')
+    expect(row!.customerHandoffConfirmAvailableAt).not.toBeNull()
+    const ok = await req(`/driver/orders/${order.id}/deliver`, { method: 'POST', body: JSON.stringify({ code: await customerCode(order.id) }) }, driverToken)
+    expect(ok.status).toBe(200)
   })
 })

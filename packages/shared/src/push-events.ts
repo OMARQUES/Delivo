@@ -21,6 +21,7 @@ export const PUSH_EVENT_KINDS = [
   'REFUND_REVIEW_REQUIRED',
   'DELIVERY_FAILED',
   'ORDER_DELIVERED',
+  'HANDOFF_SELF_CONFIRM_AVAILABLE',
   'STORE_ORDER_AVAILABLE',
   'STORE_ORDER_ACCEPTANCE_EXPIRING',
   'CUSTOMER_CANCEL_REQUESTED',
@@ -196,6 +197,10 @@ export const PUSH_EVENT_CATALOG = {
     CUSTOMER_WEB: customer('VISIBLE', 'Pedido entregue', 'Seu pedido foi entregue.'),
     STORE_WEB: storeOrder('SILENT', '', ''),
   }),
+  // ORDER-HANDOFF-02: code-free prompt after a wrong receipt attempt unlocks self-confirmation.
+  HANDOFF_SELF_CONFIRM_AVAILABLE: definition('ORDER', {
+    CUSTOMER_WEB: customer('VISIBLE', 'Confirme o recebimento', 'Confirme o recebimento no app.', 'high'),
+  }, 'CURRENT'),
   STORE_ORDER_AVAILABLE: definition('ORDER', { STORE_WEB: storeOrder('VISIBLE', 'Novo pedido', 'Há um novo pedido aguardando aceite.', 'high') }, 'CURRENT'),
   STORE_ORDER_ACCEPTANCE_EXPIRING: definition('ORDER', { STORE_WEB: storeOrder('VISIBLE', 'Aceite próximo do prazo', 'Um pedido será cancelado se não for aceito.', 'high') }, 'CURRENT'),
   CUSTOMER_CANCEL_REQUESTED: definition('ORDER', { STORE_WEB: storeOrder('VISIBLE', 'Cancelamento solicitado', 'Um cliente solicitou cancelamento.', 'high') }, 'CURRENT'),

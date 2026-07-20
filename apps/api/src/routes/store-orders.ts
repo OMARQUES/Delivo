@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
 import { AmendmentProposalSchema, BatchBroadcastSchema, SpecificDriverRequestSchema, StatusUpdateSchema } from '@delivery/shared/schemas'
-import { StorePickupConfirmSchema } from '@delivery/shared'
+import { HandoffCodeSubmitSchema, StorePickupConfirmSchema } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { processPushOutboxInBackground } from '../push/background.service'
@@ -24,6 +24,7 @@ import {
   storeConfirmBatchPickup,
   storeConfirmOrderPickup,
 } from '../services/pickup-handoff.service'
+import { HandoffCompletionError, verifyAndCompleteCustomerHandoff } from '../services/handoff-completion.service'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
@@ -47,6 +48,7 @@ function rethrow(e: unknown): never {
   if (e instanceof DispatchError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof PickupHandoffError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof HandoffCompletionError) throw new HTTPException(e.status, { message: e.message })
   throw e
 }
 
@@ -110,6 +112,26 @@ storeOrderRoutes.openapi(
   async (c) => c.json(await storeReleaseDriver(
     c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
   ).catch(rethrow), 200),
+)
+
+storeOrderRoutes.openapi(
+  createRoute({
+    method: 'post', path: '/store/me/orders/{id}/handoff/verify',
+    request: { params: IdParam, body: { content: { 'application/json': { schema: HandoffCodeSubmitSchema } } } },
+    responses: { 200: { description: 'Retirada confirmada', content: { 'application/json': { schema: PickupOut } } } },
+  }),
+  async (c) => {
+    const secret = resolveHandoffSecret(c)
+    const storeId = await ownStoreId(c)
+    await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
+    await consumeAll(c, [POLICIES.handoffCodeSubmitIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+    const outcome = await verifyAndCompleteCustomerHandoff(c.get('db'), {
+      purpose: 'CUSTOMER_PICKUP', storeId, actorUserId: c.get('auth')!.sub, orderId: c.req.valid('param').id,
+      submittedCode: c.req.valid('json').code, secret, now: new Date(),
+    }).catch(rethrow)
+    if (outcome.result !== 'COMPLETED') throw new HTTPException(409, { message: 'Código inválido ou confirmação indisponível' })
+    return c.json(outcome.order!, 200)
+  },
 )
 
 storeOrderRoutes.openapi(

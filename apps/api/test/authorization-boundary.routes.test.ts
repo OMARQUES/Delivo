@@ -165,7 +165,8 @@ describe('cross-tenant isolation — foreign resources are inaccessible', () => 
 
     expect((await req(`/driver/earnings/orders/${order.id}`, driverB)).status).toBe(404)
     blocked((await req(`/driver/orders/${order.id}/collect`, driverB, { method: 'POST', body: '{}' })).status)
-    blocked((await req(`/driver/orders/${order.id}/deliver`, driverB, { method: 'POST', body: '{}' })).status)
+    // Deliver requires a code; a foreign driver with a well-formed body still fails closed.
+    blocked((await req(`/driver/orders/${order.id}/deliver`, driverB, { method: 'POST', body: JSON.stringify({ code: '000000' }) })).status)
   })
 })
 

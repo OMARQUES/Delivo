@@ -2,7 +2,7 @@ import { createRoute, z } from '@hono/zod-openapi'
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { AvailabilitySchema, DeliveryFailSchema, DriverArrivalSchema, StartShiftSchema } from '@delivery/shared/schemas'
-import { PickupQrScanSchema } from '@delivery/shared'
+import { HandoffCodeSubmitSchema, PickupQrScanSchema } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { authMiddleware, requireRole } from '../middleware/auth'
@@ -14,12 +14,12 @@ import {
   getDriverOrderPickupProof,
   PickupHandoffError,
 } from '../services/pickup-handoff.service'
+import { HandoffCompletionError, verifyAndCompleteCustomerHandoff } from '../services/handoff-completion.service'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 import {
   DispatchError,
   acceptDelivery,
   acceptShiftDelivery,
-  completeDelivery,
   confirmArrival,
   ensureDriverProfile,
   failDelivery,
@@ -86,8 +86,12 @@ function rethrow(e: unknown): never {
   if (e instanceof OfferError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ShiftProposalError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof PickupHandoffError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof HandoffCompletionError) throw new HTTPException(e.status, { message: e.message })
   throw e
 }
+
+/** ORDER-HANDOFF-02: one generic result for wrong code, lock, or already-terminal. */
+const HANDOFF_GENERIC_MESSAGE = 'Código inválido ou confirmação indisponível'
 
 /** ORDER-HANDOFF-02: fail-closed 503 when the handoff secret is missing/malformed. */
 function resolveHandoffSecret(c: Context<AppContext>): Uint8Array {
@@ -408,10 +412,20 @@ driverRoutes.openapi(
   createRoute({
     method: 'post',
     path: '/driver/orders/{id}/deliver',
-    request: { params: IdParam },
+    request: { params: IdParam, body: { content: { 'application/json': { schema: HandoffCodeSubmitSchema } } } },
     responses: { 200: { description: 'Entregue', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) => c.json(toDriverActionResult(await completeDelivery(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow)), 200),
+  async (c) => {
+    const secret = resolveHandoffSecret(c)
+    await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
+    await consumeAll(c, [POLICIES.handoffCodeSubmitIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+    const outcome = await verifyAndCompleteCustomerHandoff(c.get('db'), {
+      purpose: 'DELIVERY', driverUserId: c.get('auth')!.sub, orderId: c.req.valid('param').id,
+      submittedCode: c.req.valid('json').code, secret, now: new Date(),
+    }).catch(rethrow)
+    if (outcome.result !== 'COMPLETED') throw new HTTPException(409, { message: HANDOFF_GENERIC_MESSAGE })
+    return c.json(toDriverActionResult(outcome.order!), 200)
+  },
 )
 
 driverRoutes.openapi(

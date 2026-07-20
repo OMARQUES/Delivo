@@ -4,7 +4,7 @@ import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
 import { driverShifts, drivers, orderItems, orders, stores, users } from '../db/schema'
 import { addEvent } from './order-status.service'
-import { recordHalfFee, recordOrderLedger } from './finance.service'
+import { recordHalfFee } from './finance.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery } from './driver-delivery.dto'
 import { listReturnEvidenceDescriptors, type ReturnEvidenceDescriptor } from './return.service'
@@ -14,6 +14,7 @@ import {
   invalidatePickupAssignment,
   snapshotOrderPickupAssignment,
 } from './pickup-handoff.service'
+import { applyDelivered } from './handoff-completion.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class DispatchError extends Error {
@@ -360,32 +361,20 @@ export async function storeReleaseDriver(db: Db, storeId: string, orderId: strin
   })
 }
 
+/**
+ * Low-level driver completion used by internal/test callers. The production driver
+ * deliver route requires the Customer code via handoff-completion; this path shares
+ * the same canonical DELIVERED transition (event/Push/ledger/audit).
+ */
 export async function completeDelivery(db: Db, driverUserId: string, orderId: string) {
   return db.transaction(async (tx) => {
-    const [candidate] = await tx.select({ shiftId: orders.shiftId }).from(orders).where(and(
+    const [candidate] = await tx.select({ id: orders.id, shiftId: orders.shiftId }).from(orders).where(and(
       eq(orders.id, orderId),
       eq(orders.driverId, driverUserId),
       eq(orders.status, 'OUT_FOR_DELIVERY'),
-    )).limit(1)
+    )).for('update')
     if (!candidate) throw new DispatchError('Pedido não está em rota', 409)
-    // Ordem global dos locks: turno -> pedido. O aceite de reajuste usa a mesma
-    // ordem, evitando que reajuste e conclusão creditem o mesmo pedido duas vezes.
-    if (candidate.shiftId) {
-      await tx.select({ id: driverShifts.id }).from(driverShifts)
-        .where(eq(driverShifts.id, candidate.shiftId)).for('update')
-    }
-    const [delivered] = await tx.update(orders).set({ status: 'DELIVERED' }).where(and(
-      eq(orders.id, orderId),
-      eq(orders.driverId, driverUserId),
-      eq(orders.status, 'OUT_FOR_DELIVERY'),
-    )).returning()
-    if (!delivered) throw new DispatchError('Pedido não está em rota', 409)
-    const occurrenceId = await addEvent(tx, orderId, 'DELIVERED', 'DRIVER', driverUserId)
-    await enqueueOrderPushEvent(tx, {
-      kind: 'ORDER_DELIVERED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
-    })
-    await recordOrderLedger(tx, orderId)
-    return delivered
+    return applyDelivered(tx, { id: candidate.id, shiftId: candidate.shiftId }, 'OUT_FOR_DELIVERY', { role: 'DRIVER', userId: driverUserId }, 'INTERNAL')
   })
 }
 
