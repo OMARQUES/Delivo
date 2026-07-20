@@ -957,6 +957,13 @@ Final route-matrix review also corrected missing/invalid sessions from `401` to
 the approved generic `404`, without R2 access or audit rows; blocked/suspended
 live principals retain the shared authentication middleware's `403` behavior.
 
+**Manual local smoke (2026-07-19, user-reported):** `PASS` for private uploads,
+two-slot behavior, authenticated Driver/Store/Admin rendering, generic negative
+access, post-confirmation Driver denial, immediate logical expiry, scheduled R2
+deletion/tombstone, and sanitized aggregate audit inspection. No identifier,
+object key, image, token, or PII was recorded. This closes the local smoke only;
+the remote staging completion boundary below remains pending.
+
 Remote staging bucket provisioning, deployment, role-matrix smoke, expiry/delete
 smoke, and sanitized operational evidence remain unauthorized/not executed;
 therefore this task is `PARTIAL`, not `DONE`.
