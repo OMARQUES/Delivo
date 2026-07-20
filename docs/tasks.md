@@ -1813,7 +1813,37 @@ silently complete the order or weaken actor/order authorization.
 
 **Status:** `IN_PROGRESS`
 **Implementation branch:** `feat/secure-order-handoff`
+**Implementation worktree:** `.claude/worktrees/feat+secure-order-handoff`
 **Priority:** P0 before real-value deliveries.
+
+**Backend progress (2026-07-20, plan Tasks 1–4 of 6 complete):** implemented inline
+in the isolated worktree branched from local `946257f`; no subagents, no deploy, no
+provider mutation, no database reset.
+
+- Task 1 `b0b9ed9` — schema (migration `0039_secure_order_handoff`), HMAC crypto
+  primitives (`HANDOFF_CODE_SECRET`, ≥32-byte fail-closed), effective-mode resolver,
+  audited Store/global pickup settings, `platform_setting_events` values to text.
+- Task 2 `7975130` — Customer code lifecycle (`GET/PATCH/POST /me/handoff-code*`),
+  per-order/fixed derivation, safe order-detail visibility, rate limits.
+- Task 3 `37e00fa` — Store→Driver pickup proof: assignment snapshot/invalidation,
+  PIN/QR issuance, canonical collection transition, NONE/CLICK/QR/`QR_FALLBACK`,
+  batch atomicity, driver/store proof + QR-consume routes.
+- Task 4 `c9f45f2` — verified Customer receipt (driver deliver `{code}`, store
+  verify), five-attempt + 60s lock, first-wrong fallback + `HANDOFF_SELF_CONFIRM_AVAILABLE`
+  Push, Customer self-confirm, ADMIN override + support view; removed legacy no-code
+  driver deliver and Store `READY→DELIVERED` pickup paths.
+
+Automated evidence: shared `25 files / 179 tests`, API `108 files / 1273 tests`, and
+workspace `typecheck` all pass; migration `0039` applies from an already-`0038`
+disposable local test database. A diff/secret scan found no plaintext code, PIN,
+token, or secret value outside `.dev.vars.example`. `pnpm lint`, `pnpm build`, staging
+dry-runs, and migration-from-zero remain part of the pending Task 6 gate.
+
+**Pending (next session):** plan Task 5 (Customer/Store/Driver/ADMIN UIs, adds
+`qrcode` + `@zxing/browser`) and Task 6 (authorization matrices, migration-from-zero
+verification, full repository gate, sanitized manual runbook). Status stays
+`IN_PROGRESS`; it becomes `PARTIAL` only after Task 6's automated gate, and `DONE`
+only after authorized manual multi-role smoke.
 **Objective:** prove that the correct Driver collected the correct order and that
 the Customer received it, including Customer pickup, without turning the normal
 handoff into a slow or invasive flow.
