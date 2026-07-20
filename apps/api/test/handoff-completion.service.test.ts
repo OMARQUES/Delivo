@@ -33,7 +33,6 @@ import {
   orders,
   platformSettings,
   pushOutbox,
-  stores,
   users,
 } from '../src/db/schema'
 import { PLATFORM_SETTINGS_ID } from '../src/services/platform-settings.service'

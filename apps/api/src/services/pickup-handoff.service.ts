@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNull } from 'drizzle-orm'
 import type { DriverAssignmentMode, DriverPickupProof, PickupConfirmationMode, PickupProof } from '@delivery/shared'
 import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db, DbTransaction } from '../db/client'
@@ -45,8 +45,9 @@ export async function snapshotOrderPickupAssignment(
   tx: DbTransaction,
   orderId: string,
   assignmentMode: DriverAssignmentMode,
-  _now: Date,
+  now: Date,
 ): Promise<void> {
+  void now
   const [order] = await tx.select({ storeId: orders.storeId }).from(orders).where(eq(orders.id, orderId)).limit(1)
   if (!order) throw new PickupHandoffError('Pedido não encontrado', 404)
   const mode = await resolveEffectiveMode(tx, order.storeId, assignmentMode)
@@ -61,8 +62,9 @@ export async function snapshotBatchPickupAssignment(
   tx: DbTransaction,
   batchId: string,
   assignmentMode: DriverAssignmentMode,
-  _now: Date,
+  now: Date,
 ): Promise<void> {
+  void now
   const [batch] = await tx.select({ storeId: deliveryBatches.storeId }).from(deliveryBatches).where(eq(deliveryBatches.id, batchId)).limit(1)
   if (!batch) throw new PickupHandoffError('Pacote não encontrado', 404)
   const mode = await resolveEffectiveMode(tx, batch.storeId, assignmentMode)
