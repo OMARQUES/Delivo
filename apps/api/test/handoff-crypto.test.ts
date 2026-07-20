@@ -118,6 +118,20 @@ describe('pickup QR token', () => {
     expect(await verifyPickupQrToken(secret, 'hqr1.notbase64.1.sig', now)).toBeNull()
     expect(await verifyPickupQrToken(secret, `hqr1.${'a'.repeat(600)}.1.2`, now)).toBeNull()
   })
+
+  it('rejects non-canonical base64url encodings instead of accepting token aliases', async () => {
+    const token = await signPickupQrToken(secret, { challengeId, expiresAt })
+    const parts = token.split('.')
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+    const signature = parts[3]!
+    const lastIndex = alphabet.indexOf(signature.at(-1)!)
+    // A 32-byte HMAC has two unused bits in its last unpadded base64url
+    // character. Incrementing that character preserves the decoded bytes in
+    // permissive decoders, but must not produce a second accepted token form.
+    expect(lastIndex % 4).toBe(0)
+    parts[3] = `${signature.slice(0, -1)}${alphabet[lastIndex + 1]}`
+    expect(await verifyPickupQrToken(secret, parts.join('.'), now)).toBeNull()
+  })
 })
 
 describe('timingSafeEqual', () => {

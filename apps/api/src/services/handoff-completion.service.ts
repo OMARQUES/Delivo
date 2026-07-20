@@ -47,10 +47,10 @@ async function recordAudit(
 }
 
 /**
- * The single DELIVERED transition. The order must already be locked and validated by the
- * caller. Preserves the canonical shift -> order lock order before ledger work.
+ * The single DELIVERED transition. The shift and order must already be locked and
+ * validated by the caller in that order.
  */
-export async function applyDelivered(
+async function applyDelivered(
   tx: DbTransaction,
   order: { id: string; shiftId: string | null },
   fromStatus: OrderStatus,
@@ -58,9 +58,6 @@ export async function applyDelivered(
   reason: string,
   note: string | null = null,
 ): Promise<typeof orders.$inferSelect> {
-  if (order.shiftId) {
-    await tx.select({ id: driverShifts.id }).from(driverShifts).where(eq(driverShifts.id, order.shiftId)).for('update')
-  }
   const [delivered] = await tx
     .update(orders)
     .set({ status: 'DELIVERED' })
@@ -74,6 +71,18 @@ export async function applyDelivered(
   await recordOrderLedger(tx, order.id)
   await recordAudit(tx, order.id, 'DELIVERED', actor.role, actor.userId, reason, note)
   return delivered
+}
+
+async function lockOrderAfterShift(tx: DbTransaction, orderId: string): Promise<typeof orders.$inferSelect> {
+  const [snapshot] = await tx.select({ shiftId: orders.shiftId }).from(orders).where(eq(orders.id, orderId)).limit(1)
+  if (!snapshot) throw new HandoffCompletionError('Pedido não encontrado', 404)
+  if (snapshot.shiftId) {
+    await tx.select({ id: driverShifts.id }).from(driverShifts).where(eq(driverShifts.id, snapshot.shiftId)).for('update')
+  }
+  const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update')
+  if (!order) throw new HandoffCompletionError('Pedido não encontrado', 404)
+  if (order.shiftId !== snapshot.shiftId) throw new HandoffCompletionError('Pedido mudou — recarregue', 409)
+  return order
 }
 
 type VerifyInput = {
@@ -91,8 +100,7 @@ export async function verifyAndCompleteCustomerHandoff(
   input: VerifyInput,
 ): Promise<{ result: HandoffResult; order?: typeof orders.$inferSelect }> {
   return db.transaction(async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.id, input.orderId)).for('update')
-    if (!order) throw new HandoffCompletionError('Pedido não encontrado', 404)
+    const order = await lockOrderAfterShift(tx, input.orderId)
     // Actor + fulfillment scope. Cross-tenant/wrong-actor reads the generic not-found path.
     if (input.purpose === 'DELIVERY') {
       if (order.driverId !== input.driverUserId || order.fulfillment !== 'DELIVERY') throw new HandoffCompletionError('Pedido não encontrado', 404)
@@ -172,8 +180,8 @@ export async function confirmCustomerReceipt(
   orderId: string,
 ): Promise<{ result: HandoffResult; order?: typeof orders.$inferSelect }> {
   return db.transaction(async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update')
-    if (!order || order.customerId !== customerId) throw new HandoffCompletionError('Pedido não encontrado', 404)
+    const order = await lockOrderAfterShift(tx, orderId)
+    if (order.customerId !== customerId) throw new HandoffCompletionError('Pedido não encontrado', 404)
     if (TERMINAL.includes(order.status)) return { result: 'ALREADY_TERMINAL' as const }
     if (order.customerHandoffConfirmAvailableAt == null) throw new HandoffCompletionError('Confirmação não disponível', 409)
     const fromStatus: OrderStatus = order.fulfillment === 'DELIVERY' ? 'OUT_FOR_DELIVERY' : 'READY'
@@ -192,8 +200,7 @@ export async function overrideOrderHandoff(
   requestId: string,
 ): Promise<{ order: typeof orders.$inferSelect }> {
   return db.transaction(async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update')
-    if (!order) throw new HandoffCompletionError('Pedido não encontrado', 404)
+    const order = await lockOrderAfterShift(tx, orderId)
     if (TERMINAL.includes(order.status)) throw new HandoffCompletionError('Pedido não pode ser sobrescrito neste estado', 409)
     if (order.returnPendingAt) throw new HandoffCompletionError('Pedido com devolução pendente', 409)
     const fromStatus: OrderStatus = order.fulfillment === 'DELIVERY' ? 'OUT_FOR_DELIVERY' : 'READY'

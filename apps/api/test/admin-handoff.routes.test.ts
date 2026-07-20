@@ -89,6 +89,12 @@ describe('admin handoff override', () => {
       method: 'POST', body: JSON.stringify({ reason: 'TECHNICAL_FAILURE', note: 'Cliente confirmou por telefone, app fora do ar.' }),
     })
     expect(override.status).toBe(200)
+    const overrideBody = await override.json() as Record<string, unknown>
+    expect(overrideBody).toMatchObject({ id: orderId, status: 'DELIVERED', fulfillment: 'DELIVERY' })
+    expect(overrideBody).not.toHaveProperty('addressText')
+    expect(overrideBody).not.toHaveProperty('taxId')
+    expect(overrideBody).not.toHaveProperty('customerId')
+    expect(overrideBody).not.toHaveProperty('driverId')
     expect((await testDb.select().from(orders).where(eq(orders.id, orderId)))[0]!.status).toBe('DELIVERED')
     const audit = await testDb.select().from(orderHandoffEvents).where(eq(orderHandoffEvents.orderId, orderId))
     expect(audit.some((a) => a.kind === 'OVERRIDE' && a.reason === 'TECHNICAL_FAILURE')).toBe(true)

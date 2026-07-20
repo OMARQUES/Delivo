@@ -113,10 +113,28 @@ describe('handoff schema — column defaults & checks', () => {
     expect(after!.pickupConfirmationModeSnapshot).toBe('QR')
   })
 
+  it('rejects incoherent order pickup snapshots', async () => {
+    await expect(testDb.update(orders)
+      .set({ pickupConfirmationModeSnapshot: 'CLICK', pickupAssignmentGeneration: null })
+      .where(sql`${orders.id} = ${orderId}`)).rejects.toThrow()
+    await expect(testDb.update(orders)
+      .set({ pickupConfirmationModeSnapshot: null, pickupAssignmentGeneration: crypto.randomUUID() })
+      .where(sql`${orders.id} = ${orderId}`)).rejects.toThrow()
+  })
+
   it('delivery batches expose nullable handoff snapshot columns', async () => {
     const [b] = await testDb.select().from(deliveryBatches).where(sql`${deliveryBatches.id} = ${batchId}`)
     expect(b!.pickupConfirmationModeSnapshot).toBeNull()
     expect(b!.pickupAssignmentGeneration).toBeNull()
+  })
+
+  it('rejects incoherent batch pickup snapshots', async () => {
+    await expect(testDb.update(deliveryBatches)
+      .set({ pickupConfirmationModeSnapshot: 'QR', pickupAssignmentGeneration: null })
+      .where(sql`${deliveryBatches.id} = ${batchId}`)).rejects.toThrow()
+    await expect(testDb.update(deliveryBatches)
+      .set({ pickupConfirmationModeSnapshot: null, pickupAssignmentGeneration: crypto.randomUUID() })
+      .where(sql`${deliveryBatches.id} = ${batchId}`)).rejects.toThrow()
   })
 })
 

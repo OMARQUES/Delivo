@@ -2629,7 +2629,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "orders_pickup_snapshot_coherent": {
+          "name": "orders_pickup_snapshot_coherent",
+          "value": "(\"orders\".\"pickup_confirmation_mode_snapshot\" is null) = (\"orders\".\"pickup_assignment_generation\" is null)"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.return_evidence": {
@@ -3199,7 +3204,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "delivery_batches_pickup_snapshot_coherent": {
+          "name": "delivery_batches_pickup_snapshot_coherent",
+          "value": "(\"delivery_batches\".\"pickup_confirmation_mode_snapshot\" is null) = (\"delivery_batches\".\"pickup_assignment_generation\" is null)"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.drivers": {

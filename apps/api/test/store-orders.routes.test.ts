@@ -291,7 +291,8 @@ describe('PATCH /store/me/orders/:id/status', () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to: 'ACCEPTED' }) })
     await requestDriver(testDb, storeId, o.id)
-    const { acceptDelivery, collectDelivery } = await import('../src/services/dispatch.service')
+    const { acceptDelivery } = await import('../src/services/dispatch.service')
+    const { collectOrderForTest: collectDelivery } = await import('./helpers/handoff')
     await acceptDelivery(testDb, driverUserId, o.id)
     for (const to of ['PREPARING', 'READY']) {
       expect((await req(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to }) })).status).toBe(200)

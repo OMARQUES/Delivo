@@ -4,7 +4,8 @@ import { createActiveStoreTestFixture, type StoreFixtureInput, closeTestDb, migr
 import { createAddress } from '../src/services/address.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
-import { acceptDelivery, completeDelivery, listAvailableDeliveries, setAvailability } from '../src/services/dispatch.service'
+import { acceptDelivery, listAvailableDeliveries, setAvailability } from '../src/services/dispatch.service'
+import { collectBatchForTest as collectBatch, completeDeliveryForTest as completeDelivery } from './helpers/handoff'
 import { createOrder } from '../src/services/order.service'
 import { storeUpdateOrderStatus } from '../src/services/order-status.service'
 import { updateStore } from '../src/services/store.service'
@@ -16,7 +17,6 @@ import {
   acceptBatch,
   broadcastBatch,
   cancelBatch,
-  collectBatch,
   createBatch,
   listAvailableBatches,
   listShiftBatches,

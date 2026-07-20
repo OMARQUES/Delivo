@@ -5,11 +5,7 @@ import { deliveryBatches, driverShifts, orders, storeDrivers, stores, users } fr
 import { ensureDriverProfile } from './dispatch.service'
 import { getActiveShift } from './shift.service'
 import { addEvent } from './order-events'
-import {
-  applyBatchCollectedTransition,
-  invalidatePickupAssignment,
-  snapshotBatchPickupAssignment,
-} from './pickup-handoff.service'
+import { invalidatePickupAssignment, snapshotBatchPickupAssignment } from './pickup-handoff.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverOfferPush, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class BatchError extends Error {
@@ -345,25 +341,5 @@ export async function refuseBatch(db: Db, driverUserId: string, batchId: string)
       referenceKind: 'BATCH', referenceId: batchId, reasonCode: 'REFUSED',
     })
     return refused
-  })
-}
-
-/**
- * Low-level batch collect used by internal/test callers. The production driver route
- * enforces the effective pickup mode (NONE only) via pickup-handoff before collecting.
- * The canonical status/event/Push transition is shared to avoid per-mode duplication.
- */
-export async function collectBatch(db: Db, driverUserId: string, batchId: string) {
-  return db.transaction(async (tx) => {
-    const [batch] = await tx.select().from(deliveryBatches)
-      .where(and(
-        eq(deliveryBatches.id, batchId),
-        eq(deliveryBatches.driverId, driverUserId),
-        eq(deliveryBatches.status, 'ACCEPTED'),
-      ))
-      .for('update')
-    if (!batch) throw new BatchError('Pacote não encontrado', 404)
-    const { collected } = await applyBatchCollectedTransition(tx, batchId, { role: 'DRIVER', userId: driverUserId }, 'NONE')
-    return { ...batch, status: 'COLLECTED' as const, collected }
   })
 }

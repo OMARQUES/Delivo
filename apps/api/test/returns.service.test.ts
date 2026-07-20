@@ -5,9 +5,10 @@ import { createAddress } from '../src/services/address.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
 import {
-  acceptDelivery, acceptShiftDelivery, collectDelivery, confirmArrival,
+  acceptDelivery, acceptShiftDelivery, confirmArrival,
   failDelivery, releaseDelivery, setAvailability, storeReleaseDriver,
 } from '../src/services/dispatch.service'
+import { collectOrderForTest as collectDelivery } from './helpers/handoff'
 import { createOrder } from '../src/services/order.service'
 import { requestDriver, requestDriverOwn, storeUpdateOrderStatus } from '../src/services/order-status.service'
 import {

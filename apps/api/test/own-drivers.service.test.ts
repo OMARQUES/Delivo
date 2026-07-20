@@ -17,10 +17,11 @@ import {
   requestDriverSpecific, storeUpdateOrderStatus, withdrawDriverRequest,
 } from '../src/services/order-status.service'
 import {
-  acceptDelivery, acceptShiftDelivery, collectDelivery, completeDelivery,
+  acceptDelivery, acceptShiftDelivery,
   listAvailableDeliveries, listShiftDeliveries, refuseDirectDelivery,
   setAvailability,
 } from '../src/services/dispatch.service'
+import { collectOrderForTest as collectDelivery, completeDeliveryForTest as completeDelivery } from './helpers/handoff'
 import { driverShifts, ledgerEntries, orders, storeDrivers, stores, users } from '../src/db/schema'
 
 const storeInput: StoreFixtureInput = {

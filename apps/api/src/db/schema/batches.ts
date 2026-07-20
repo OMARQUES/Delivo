@@ -1,4 +1,5 @@
-import { index, pgEnum, pgTable, timestamp, uuid } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import { check, index, pgEnum, pgTable, timestamp, uuid } from 'drizzle-orm/pg-core'
 import { BATCH_STATUSES } from '@delivery/shared/constants'
 import { stores } from './stores'
 import { driverRequestTarget } from './orders'
@@ -28,5 +29,9 @@ export const deliveryBatches = pgTable(
   (t) => [
     index('delivery_batches_store_status_idx').on(t.storeId, t.status),
     index('delivery_batches_status_idx').on(t.status),
+    check(
+      'delivery_batches_pickup_snapshot_coherent',
+      sql`(${t.pickupConfirmationModeSnapshot} is null) = (${t.pickupAssignmentGeneration} is null)`,
+    ),
   ],
 )

@@ -15,11 +15,10 @@ import {
   listAvailableDeliveries,
   acceptDelivery,
   releaseDelivery,
-  collectDelivery,
-  completeDelivery,
   failDelivery,
   listDriverDeliveries,
 } from '../src/services/dispatch.service'
+import { collectOrderForTest as collectDelivery, completeDeliveryForTest as completeDelivery } from './helpers/handoff'
 
 const storeInput: StoreFixtureInput = {
   name: 'Pizzaria',
@@ -168,7 +167,7 @@ describe('release / collect / deliver / fail', () => {
   it('release before collect returns order to pool; collect requires READY/AWAITING_DRIVER', async () => {
     const order = await makeRequestedOrder()
     await acceptDelivery(testDb, driver1, order.id)
-    await expect(collectDelivery(testDb, driver1, order.id)).rejects.toThrow(DispatchError)
+    await expect(collectDelivery(testDb, driver1, order.id)).rejects.toMatchObject({ status: 409 })
     await releaseDelivery(testDb, driver1, order.id)
     expect(await listAvailableDeliveries(testDb, driver1)).toHaveLength(1)
   })
@@ -193,7 +192,7 @@ describe('release / collect / deliver / fail', () => {
     await acceptDelivery(testDb, driver1, order.id)
     await storeUpdateOrderStatus(testDb, storeId, order.id, 'PREPARING', customerId)
     await storeUpdateOrderStatus(testDb, storeId, order.id, 'READY', customerId)
-    await expect(collectDelivery(testDb, driver2, order.id)).rejects.toThrow(DispatchError)
+    await expect(collectDelivery(testDb, driver2, order.id)).rejects.toMatchObject({ status: 404 })
     await collectDelivery(testDb, driver1, order.id)
     await failDelivery(testDb, driver1, order.id, { reason: 'NO_ANSWER', note: 'liguei 3x' })
     const failed = await getCustomerOrder(testDb, customerId, order.id)

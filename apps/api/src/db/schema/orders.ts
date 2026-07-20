@@ -1,6 +1,7 @@
 import {
-  doublePrecision, integer, pgEnum, pgTable, real, text, timestamp, uniqueIndex, uuid, index,
+  check, doublePrecision, integer, pgEnum, pgTable, real, text, timestamp, uniqueIndex, uuid, index,
 } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
 import { CANCELLATION_CODES, DRIVER_ASSIGNMENT_MODES, DRIVER_REQUEST_TARGETS, ORDER_STATUSES, RETURN_COMPENSATION_MODES, RETURN_REASONS } from '@delivery/shared/constants'
 import { stores } from './stores'
 import { users } from './users'
@@ -113,6 +114,10 @@ export const orders = pgTable(
     index('orders_shift_idx').on(t.shiftId),
     index('orders_acceptance_deadline_idx').on(t.status, t.storeAcceptanceDeadlineAt),
     index('orders_late_cancel_idx').on(t.status, t.lateCancellationEligibleAt),
+    check(
+      'orders_pickup_snapshot_coherent',
+      sql`(${t.pickupConfirmationModeSnapshot} is null) = (${t.pickupAssignmentGeneration} is null)`,
+    ),
   ],
 )
 

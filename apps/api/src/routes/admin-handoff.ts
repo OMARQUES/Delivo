@@ -49,9 +49,9 @@ adminHandoffRoutes.openapi(
   async (c) => {
     await consumeAll(c, [POLICIES.handoffAdminOverridePrincipalHour], c.get('auth')!.sub)
     await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-    const { order } = await overrideOrderHandoff(
+    await overrideOrderHandoff(
       c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json'), c.get('requestId'),
     ).catch(rethrow)
-    return c.json(order, 200)
+    return c.json(await getAdminOrderHandoff(c.get('db'), c.req.valid('param').id).catch(rethrow), 200)
   },
 )

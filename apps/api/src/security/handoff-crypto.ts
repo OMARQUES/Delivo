@@ -44,16 +44,6 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-function base64UrlToBytes(value: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null
-  try {
-    const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'))
-    return Uint8Array.from(binary, (c) => c.charCodeAt(0))
-  } catch {
-    return null
-  }
-}
-
 function uuidToBytes(uuid: string): Uint8Array | null {
   const hex = uuid.replace(/-/g, '')
   if (!/^[0-9a-fA-F]{32}$/.test(hex)) return null
@@ -156,12 +146,12 @@ export async function verifyPickupQrToken(
   if (parts.length !== 4) return null
   const [prefix, opaque, expiresStr, signature] = parts
   if (prefix !== QR_PREFIX) return null
-  const challengeBytes = base64UrlToBytes(opaque!)
+  const challengeBytes = decodeCanonicalBase64Url(opaque!)
   if (!challengeBytes || challengeBytes.byteLength !== 16) return null
   if (!/^\d{1,15}$/.test(expiresStr!)) return null
   const expiresUnixSeconds = Number(expiresStr)
   if (!Number.isSafeInteger(expiresUnixSeconds)) return null
-  const providedSignature = base64UrlToBytes(signature!)
+  const providedSignature = decodeCanonicalBase64Url(signature!)
   if (!providedSignature) return null
   const challengeId = bytesToUuid(challengeBytes)
   const expectedSignature = await hmacSha256(secret, qrMessage(challengeId, expiresUnixSeconds))

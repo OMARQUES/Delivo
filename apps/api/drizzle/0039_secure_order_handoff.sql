@@ -75,3 +75,7 @@ CREATE UNIQUE INDEX "pickup_handoff_challenges_active_batch_unique" ON "pickup_h
 CREATE INDEX "pickup_handoff_challenges_expiry_idx" ON "pickup_handoff_challenges" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "store_setting_events_store_idx" ON "store_setting_events" USING btree ("store_id","created_at");--> statement-breakpoint
 ALTER TABLE "users" ADD CONSTRAINT "users_handoff_code_version_min" CHECK ("users"."handoff_code_version" >= 1);
+--> statement-breakpoint
+ALTER TABLE "orders" ADD CONSTRAINT "orders_pickup_snapshot_coherent" CHECK (("orders"."pickup_confirmation_mode_snapshot" is null) = ("orders"."pickup_assignment_generation" is null));
+--> statement-breakpoint
+ALTER TABLE "delivery_batches" ADD CONSTRAINT "delivery_batches_pickup_snapshot_coherent" CHECK (("delivery_batches"."pickup_confirmation_mode_snapshot" is null) = ("delivery_batches"."pickup_assignment_generation" is null));

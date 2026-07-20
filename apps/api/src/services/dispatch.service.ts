@@ -10,11 +10,9 @@ import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery
 import { listReturnEvidenceDescriptors, type ReturnEvidenceDescriptor } from './return.service'
 import { createReturnObligation } from './return-obligation.service'
 import {
-  applyOrderCollectedTransition,
   invalidatePickupAssignment,
   snapshotOrderPickupAssignment,
 } from './pickup-handoff.service'
-import { applyDelivered } from './handoff-completion.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class DispatchError extends Error {
@@ -27,7 +25,6 @@ export class DispatchError extends Error {
 }
 
 const ACCEPTABLE: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER']
-const COLLECTIBLE: OrderStatus[] = ['READY', 'AWAITING_DRIVER']
 
 export async function ensureDriverProfile(db: Db, userId: string) {
   await db.insert(drivers).values({ userId }).onConflictDoNothing()
@@ -279,28 +276,6 @@ export async function refuseDirectDelivery(db: Db, driverUserId: string, orderId
   })
 }
 
-/**
- * Low-level driver collect used by internal/test callers. The production driver route
- * enforces the effective pickup mode (NONE only) via pickup-handoff before collecting.
- * The canonical status/event/Push transition is shared to avoid per-mode duplication.
- */
-export async function collectDelivery(db: Db, driverUserId: string, orderId: string) {
-  return db.transaction(async (tx) => {
-    const [order] = await tx
-      .select({ id: orders.id, status: orders.status })
-      .from(orders)
-      .where(and(
-        eq(orders.id, orderId),
-        eq(orders.driverId, driverUserId),
-        isNull(orders.batchId),
-        inArray(orders.status, COLLECTIBLE),
-      ))
-      .for('update')
-    if (!order) throw new DispatchError('Pedido ainda não está pronto para coleta', 409)
-    return applyOrderCollectedTransition(tx, order, { role: 'DRIVER', userId: driverUserId }, 'coletado na loja', 'NONE')
-  })
-}
-
 export async function confirmArrival(db: Db, driverUserId: string, orderId: string, gps: DriverArrivalInput) {
   return db.transaction(async (tx) => {
     const [arrived] = await tx.update(orders).set({ driverArrivedAt: new Date() }).where(and(
@@ -358,23 +333,6 @@ export async function storeReleaseDriver(db: Db, storeId: string, orderId: strin
       referenceKind: 'ORDER', referenceId: orderId, orderId,
     })
     return released
-  })
-}
-
-/**
- * Low-level driver completion used by internal/test callers. The production driver
- * deliver route requires the Customer code via handoff-completion; this path shares
- * the same canonical DELIVERED transition (event/Push/ledger/audit).
- */
-export async function completeDelivery(db: Db, driverUserId: string, orderId: string) {
-  return db.transaction(async (tx) => {
-    const [candidate] = await tx.select({ id: orders.id, shiftId: orders.shiftId }).from(orders).where(and(
-      eq(orders.id, orderId),
-      eq(orders.driverId, driverUserId),
-      eq(orders.status, 'OUT_FOR_DELIVERY'),
-    )).for('update')
-    if (!candidate) throw new DispatchError('Pedido não está em rota', 409)
-    return applyDelivered(tx, { id: candidate.id, shiftId: candidate.shiftId }, 'OUT_FOR_DELIVERY', { role: 'DRIVER', userId: driverUserId }, 'INTERNAL')
   })
 }
 
