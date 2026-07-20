@@ -13,8 +13,11 @@ import { getStoreByOwner, StoreError } from '../services/store.service'
 import {
   assertOwnedProduct,
   CatalogError, createCategory, createProduct, deleteCategory, deleteProduct,
-  getStoreCatalog, replaceProductOptions, setProductPhoto, updateCategory, updateOption, updateProduct,
+  getStoreCatalog, replaceProductOptions, updateCategory, updateOption, updateProduct,
 } from '../services/catalog.service'
+import { UPLOAD_POLICIES, createUploadObjectKey, resolveUploadQuotaConfig } from '../uploads/config'
+import { UploadError, createCloudflareImageProcessor, normalizeUserImage } from '../uploads/image-normalizer'
+import { attachProductPhotoUpload, deleteNewObjectIfDefinitelyUnreferenced } from '../uploads/upload-storage.service'
 import type { AppContext } from '../env'
 import type { Context } from 'hono'
 import { consumeAll } from '../security/auth-abuse'
@@ -27,7 +30,7 @@ export const storeCatalogRoutes = createRouter()
 storeCatalogRoutes.use('/store/*', authMiddleware, requireRole('STORE'))
 
 function rethrow(e: unknown): never {
-  if (e instanceof CatalogError || e instanceof StoreError)
+  if (e instanceof CatalogError || e instanceof StoreError || e instanceof UploadError)
     throw new HTTPException(e.status, { message: e.message })
   throw e
 }
@@ -120,22 +123,48 @@ storeCatalogRoutes.openapi(
   ),
 )
 
-const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
-const MAX_PHOTO_BYTES = 2 * 1024 * 1024
+const DECLARED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+const MAX_PHOTO_BYTES = UPLOAD_POLICIES.PRODUCT_PHOTO.rawMaxBytes
 
 storeCatalogRoutes.put('/store/me/products/:id/photo', async (c) => {
   const storeId = await ownStoreId(c)
   const id = c.req.param('id')
-  const type = c.req.header('Content-Type') ?? ''
-  if (!IMAGE_TYPES.includes(type)) throw new HTTPException(400, { message: 'Envie png, jpeg ou webp' })
+  const declaredType = (c.req.header('Content-Type') ?? '').split(';', 1)[0]!.trim().toLowerCase()
+  if (!DECLARED_IMAGE_TYPES.includes(declaredType)) throw new HTTPException(400, { message: 'Envie uma imagem JPEG, PNG ou WebP válida' })
+  // Ownership antes de processar/armazenar (a transação de anexação revalida).
   await assertOwnedProduct(c.get('db'), storeId, id).catch(rethrow)
+  const quota = resolveUploadQuotaConfig(c.env)
   await consumeAll(c, [POLICIES.productUploadPrincipalHour, POLICIES.productUploadPrincipalDay], c.get('auth')!.sub)
   await consumeAll(c, [POLICIES.productUploadIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-  const body = await readLimitedArrayBuffer(c.req.raw, MAX_PHOTO_BYTES, 'Imagem vazia ou maior que 2MB')
-  if (body.byteLength === 0 || body.byteLength > MAX_PHOTO_BYTES)
-    throw new HTTPException(400, { message: 'Imagem vazia ou maior que 2MB' })
-  const key = `products/${crypto.randomUUID()}.${type.split('/')[1]}`
-  await c.env.BUCKET.put(key, body, { httpMetadata: { contentType: type } })
-  await setProductPhoto(c.get('db'), storeId, id, key).catch(rethrow)
+  const body = await readLimitedArrayBuffer(c.req.raw, MAX_PHOTO_BYTES, 'A imagem excede os limites permitidos')
+
+  const processor = createCloudflareImageProcessor(c.env.IMAGES)
+  const normalized = await normalizeUserImage({
+    processor, kind: 'PRODUCT_PHOTO', declaredContentType: declaredType, rawBytes: body,
+  }).catch(rethrow)
+
+  const key = createUploadObjectKey('PRODUCT_PHOTO')
+  try {
+    await c.env.BUCKET.put(key, normalized.bytes, { httpMetadata: { contentType: normalized.contentType } })
+  } catch {
+    throw new HTTPException(503, { message: 'Não foi possível salvar a imagem; tente novamente' })
+  }
+
+  let attachment
+  try {
+    attachment = await attachProductPhotoUpload(c.get('db'), {
+      storeId, productId: id, key, sizeBytes: normalized.sizeBytes, quotaBytes: quota.publicMediaBytes,
+    })
+  } catch (e) {
+    await deleteNewObjectIfDefinitelyUnreferenced({ db: c.get('db'), bucket: c.env.BUCKET, kind: 'PRODUCT_PHOTO', key })
+    if (e instanceof UploadError || e instanceof CatalogError || e instanceof StoreError) rethrow(e)
+    console.error('product photo attach failed', { storeId, errorClass: e instanceof Error ? e.name : typeof e })
+    throw new HTTPException(500, { message: 'Erro interno' })
+  }
+
+  if (attachment.replacedKey) {
+    await c.env.BUCKET.delete(attachment.replacedKey).catch(() =>
+      console.error('replaced product photo delete failed', { storeId }))
+  }
   return c.json({ photoKey: key }, 200)
 })

@@ -10,8 +10,10 @@ import { app } from '../src/app'
 import { createTestSession } from './helpers/test-db'
 import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { POLICIES, type RateLimitPolicy } from '../src/security/rate-limit-policies'
+import { fakeImages } from './helpers/fake-images'
 
 const put = vi.fn(async () => ({}))
+const del = vi.fn(async () => undefined)
 const env = {
   APP_ENV: 'local' as const,
   JWT_SECRET: 'test-secret',
@@ -20,8 +22,11 @@ const env = {
   TURNSTILE_EXPECTED_HOSTNAMES: 'localhost',
   ALLOWED_ORIGINS: 'http://localhost:5173',
   HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
-  BUCKET: { put } as unknown as R2Bucket,
+  BUCKET: { put, delete: del } as unknown as R2Bucket,
+  IMAGES: fakeImages(),
 }
+const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+const CANONICAL_PHOTO = /^products\/v1\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/
 
 const storeInput: StoreFixtureInput = {
   name: 'Pizzaria', slug: 'pizzaria', category: 'PIZZARIA', phone: '4433334444',
@@ -132,10 +137,10 @@ describe('products routes', () => {
     const photo = await req(`/store/me/products/${prod.id}/photo`, {
       method: 'PUT',
       headers: { 'Content-Type': 'image/png' },
-      body: new Uint8Array([1, 2, 3]) as unknown as BodyInit,
+      body: PNG_BYTES as unknown as BodyInit,
     })
     expect(photo.status).toBe(200)
-    expect(((await photo.json()) as { photoKey: string }).photoKey).toMatch(/^products\//)
+    expect(((await photo.json()) as { photoKey: string }).photoKey).toMatch(CANONICAL_PHOTO)
 
     expect((await req(`/store/me/products/${prod.id}`, { method: 'DELETE' })).status).toBe(204)
   })

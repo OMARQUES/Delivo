@@ -145,12 +145,6 @@ export async function setStoreCommission(db: Db, storeId: string, commissionBps:
   return row
 }
 
-export async function setStoreLogo(db: Db, storeId: string, logoKey: string) {
-  const [row] = await db.update(stores).set({ logoKey }).where(eq(stores.id, storeId)).returning()
-  if (!row) throw new StoreError('Loja não encontrada', 404)
-  return row
-}
-
 /** Lista completa pro admin (inclui inativas + owner). */
 export async function listAllStores(db: Db) {
   return db.select().from(stores)

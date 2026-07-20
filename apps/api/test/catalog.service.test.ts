@@ -3,8 +3,9 @@ import { createActiveStoreTestFixture, type StoreFixtureInput, migrateTestDb, tr
 import {
   CatalogError, createCategory, deleteCategory, deleteProduct, createProduct,
   updateOption, updateProduct, replaceProductOptions, getStoreCatalog, getPublicMenu,
-  searchProducts, importCsvCatalog, setProductPhoto, assertOwnedProduct,
+  searchProducts, importCsvCatalog, assertOwnedProduct,
 } from '../src/services/catalog.service'
+import { attachProductPhotoUpload } from '../src/uploads/upload-storage.service'
 
 const storeInput: StoreFixtureInput = {
   name: 'Pizzaria do João', slug: 'pizzaria-do-joao', category: 'PIZZARIA', phone: '4433334444',
@@ -109,7 +110,9 @@ describe('products + options tree', () => {
     const p = await makeProduct()
     const upd = await updateProduct(testDb, storeId, p.id, { isAvailable: false, basePriceCents: 3500 })
     expect(upd.isAvailable).toBe(false)
-    await setProductPhoto(testDb, storeId, p.id, 'products/x.png')
+    await attachProductPhotoUpload(testDb, {
+      storeId, productId: p.id, key: `products/v1/${crypto.randomUUID()}.webp`, sizeBytes: 100, quotaBytes: 1_000_000,
+    })
     await deleteProduct(testDb, storeId, p.id)
     const catalog = await getStoreCatalog(testDb, storeId)
     expect(catalog[0]!.products).toHaveLength(0)

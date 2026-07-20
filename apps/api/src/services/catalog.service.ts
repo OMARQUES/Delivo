@@ -118,15 +118,6 @@ export async function deleteProduct(db: Db, storeId: string, id: string) {
   if (rows.length === 0) throw new CatalogError('Produto não encontrado', 404)
 }
 
-export async function setProductPhoto(db: Db, storeId: string, id: string, photoKey: string) {
-  const [row] = await db
-    .update(products)
-    .set({ photoKey })
-    .where(and(eq(products.id, id), eq(products.storeId, storeId)))
-    .returning()
-  if (!row) throw new CatalogError('Produto não encontrado', 404)
-  return row
-}
 
 // ---------- árvore de opções (replace-all atômico) ----------
 

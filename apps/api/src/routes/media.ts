@@ -3,7 +3,10 @@ import type { AppContext } from '../env'
 
 /** Serve objetos do R2 (logos, fotos). Rota pública, cache forte (chaves imutáveis). */
 export const mediaRoutes = new Hono<AppContext>()
-const PUBLIC_MEDIA_KEY = /^(logos|products)\/[0-9a-f-]+\.(png|jpg|jpeg|webp)$/i
+// SEC-UPLOAD-01: só chaves canônicas `v1` WebP com UUID minúsculo são servíveis.
+// SEC-MEDIA-01: `returns/*` (evidência privada) nunca é público — negado por não casar.
+const PUBLIC_MEDIA_KEY =
+  /^(logos|products)\/v1\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/
 
 mediaRoutes.get('/media/:key{.+}', async (c) => {
   const key = c.req.param('key')
@@ -12,7 +15,7 @@ mediaRoutes.get('/media/:key{.+}', async (c) => {
   if (!obj) return c.json({ error: 'Not Found' }, 404)
   return new Response(obj.body, {
     headers: {
-      'Content-Type': obj.httpMetadata?.contentType ?? 'application/octet-stream',
+      'Content-Type': 'image/webp',
       'Cache-Control': 'public, max-age=31536000, immutable',
       'X-Content-Type-Options': 'nosniff',
     },
