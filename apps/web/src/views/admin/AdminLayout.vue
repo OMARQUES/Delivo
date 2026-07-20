@@ -8,6 +8,7 @@
         <RouterLink to="/admin/financeiro" class="underline">Financeiro</RouterLink>
         <RouterLink to="/admin/devolucoes" class="underline">Devoluções</RouterLink>
         <RouterLink to="/admin/configuracoes" class="underline">Configurações</RouterLink>
+        <RouterLink to="/admin/handoff" class="underline">Confirmação assistida</RouterLink>
       </nav>
     </header>
     <RouterView />

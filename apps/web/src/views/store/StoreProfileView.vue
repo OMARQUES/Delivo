@@ -15,6 +15,7 @@ type Store = {
   minOrderCents: number | null
   deliveryEtaMinutes: [number, number] | null; pickupEtaMinutes: [number, number] | null
   isPaused: boolean; openingHours: Hours[]; pixKey: string | null
+  pickupConfirmationMode: 'CLICK' | 'QR' | 'NONE'
 }
 
 const DOWS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
@@ -135,6 +136,16 @@ async function uploadLogo(ev: Event) {
         @input="(e) => (form.pixKey = (e.target as HTMLInputElement).value || null)"
       />
       <p class="text-xs text-gray-500">Usada pela plataforma para repassar suas vendas online (semanal).</p>
+    </section>
+
+    <section class="space-y-2">
+      <h2 class="font-semibold">Confirmação da coleta pelo entregador</h2>
+      <select v-model="form.pickupConfirmationMode" class="w-full rounded border p-2">
+        <option value="CLICK">Conferir PIN e confirmar com um clique</option>
+        <option value="QR">Entregador lê o QR da loja</option>
+        <option value="NONE">Sem confirmação da loja</option>
+      </select>
+      <p class="text-xs text-gray-600">No pool geral, a política da plataforma pode elevar “sem confirmação” para conferência por PIN.</p>
     </section>
 
     <section class="space-y-2">

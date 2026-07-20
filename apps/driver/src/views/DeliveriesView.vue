@@ -12,6 +12,7 @@ import {
   type PaymentMethod,
 } from '@delivery/shared/constants'
 import { api, apiBlob } from '../lib/api'
+import PickupQrScanner from '../components/PickupQrScanner.vue'
 
 type ReturnEvidenceDescriptor = {
   id: string
@@ -47,6 +48,7 @@ type Delivery = {
   returnEvidence?: ReturnEvidenceDescriptor[]
   returnPhotoCount?: number
 }
+type PickupProof = { mode: 'CLICK' | 'QR' | 'NONE'; pin: string; requiresQrScan: boolean }
 
 const active = ref<Delivery[]>([])
 const doneList = ref<Delivery[]>([])
@@ -56,6 +58,10 @@ const failFor = ref<Delivery | null>(null)
 const failReason = ref<DeliveryFailReason>('NO_ANSWER')
 const failNote = ref('')
 const uploadingReturnFor = ref<string | null>(null)
+const pickupProofs = ref<Record<string, PickupProof>>({})
+const deliveryCodes = ref<Record<string, string>>({})
+const scanningFor = ref<string | null>(null)
+const handoffBusy = ref<string | null>(null)
 let timer: ReturnType<typeof setInterval> | undefined
 let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
@@ -136,7 +142,7 @@ onBeforeUnmount(() => {
   revokeEvidenceUrls()
 })
 
-async function act(o: Delivery, action: 'collect' | 'deliver' | 'release') {
+async function act(o: Delivery, action: 'collect' | 'release') {
   error.value = ''
   try {
     await api(`/driver/orders/${o.id}/${action}`, { method: 'POST' })
@@ -144,6 +150,32 @@ async function act(o: Delivery, action: 'collect' | 'deliver' | 'release') {
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
+}
+
+async function loadPickupProof(kind: 'orders' | 'batches', id: string) {
+  handoffBusy.value = id; error.value = ''
+  try { pickupProofs.value[id] = await api<PickupProof>(`/driver/${kind}/${id}/pickup-proof`) }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível carregar a confirmação.' }
+  finally { handoffBusy.value = null }
+}
+
+async function consumeQr(token: string) {
+  const resource = scanningFor.value
+  scanningFor.value = null
+  if (!resource) return
+  handoffBusy.value = resource; error.value = ''
+  try { await api('/driver/pickup-qr/consume', { method: 'POST', body: JSON.stringify({ token }) }); delete pickupProofs.value[resource]; await load() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'QR inválido ou expirado. Tente novamente.' }
+  finally { handoffBusy.value = null }
+}
+
+async function deliver(o: Delivery) {
+  const code = deliveryCodes.value[o.id] ?? ''
+  if (!/^\d{6}$/.test(code) || handoffBusy.value) return
+  handoffBusy.value = o.id; error.value = ''
+  try { await api(`/driver/orders/${o.id}/deliver`, { method: 'POST', body: JSON.stringify({ code }) }); delete deliveryCodes.value[o.id]; await load() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Código inválido ou confirmação indisponível.' }
+  finally { handoffBusy.value = null }
 }
 
 async function arrive(o: Delivery) {
@@ -296,11 +328,13 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
           <div class="mt-2 flex flex-wrap gap-2 text-sm">
             <a :href="waze(batch.deliveries[0]!.storeLat, batch.deliveries[0]!.storeLng)" target="_blank" class="rounded border px-2 py-1 underline">Waze loja</a>
             <a :href="`https://wa.me/55${batch.deliveries[0]!.storePhone}`" target="_blank" class="rounded border px-2 py-1 underline">WhatsApp loja</a>
-            <button
-              :disabled="!batch.ready"
-              class="rounded bg-black px-2 py-1 text-white disabled:opacity-40"
-              @click="actBatch(batch.batchId, 'collect')"
-            >Coletei tudo</button>
+            <button v-if="batch.ready && !pickupProofs[batch.batchId]" :disabled="handoffBusy === batch.batchId" class="rounded border px-2 py-1" @click="loadPickupProof('batches', batch.batchId)">Ver confirmação de coleta</button>
+            <template v-if="pickupProofs[batch.batchId]">
+              <strong class="rounded bg-white px-2 py-1 font-mono text-lg tracking-widest">PIN {{ pickupProofs[batch.batchId]!.pin }}</strong>
+              <button v-if="pickupProofs[batch.batchId]!.mode === 'NONE'" class="rounded bg-black px-2 py-1 text-white" @click="actBatch(batch.batchId, 'collect')">Coletei tudo</button>
+              <span v-else-if="pickupProofs[batch.batchId]!.mode === 'CLICK'" class="rounded bg-white px-2 py-1">Informe o PIN à loja e aguarde a confirmação.</span>
+              <button v-else class="rounded bg-black px-2 py-1 text-white" @click="scanningFor = batch.batchId">Ler QR da loja</button>
+            </template>
             <button class="rounded border border-red-400 px-2 py-1 text-red-600" @click="actBatch(batch.batchId, 'release')">Liberar pacote</button>
           </div>
         </li>
@@ -316,7 +350,13 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
             <a :href="`https://wa.me/55${o.storePhone}`" target="_blank" class="rounded border px-2 py-1 underline">WhatsApp loja</a>
             <button v-if="!o.driverArrivedAt" class="rounded border border-blue-500 px-2 py-1 text-blue-700" @click="arrive(o)">📍 Cheguei na loja</button>
             <span v-else class="rounded bg-blue-100 px-2 py-1 text-xs">📍 chegada registrada</span>
-            <button v-if="collectible(o)" class="rounded bg-black px-2 py-1 text-white" @click="act(o, 'collect')">Coletei</button>
+            <button v-if="collectible(o) && !pickupProofs[o.id]" :disabled="handoffBusy === o.id" class="rounded border px-2 py-1" @click="loadPickupProof('orders', o.id)">Ver confirmação de coleta</button>
+            <template v-if="pickupProofs[o.id]">
+              <strong class="rounded bg-gray-50 px-2 py-1 font-mono text-lg tracking-widest">PIN {{ pickupProofs[o.id]!.pin }}</strong>
+              <button v-if="pickupProofs[o.id]!.mode === 'NONE'" class="rounded bg-black px-2 py-1 text-white" @click="act(o, 'collect')">Coletei</button>
+              <span v-else-if="pickupProofs[o.id]!.mode === 'CLICK'" class="rounded bg-blue-50 px-2 py-1">Informe o PIN à loja e aguarde a confirmação.</span>
+              <button v-else class="rounded bg-black px-2 py-1 text-white" @click="scanningFor = o.id">Ler QR da loja</button>
+            </template>
             <span v-else-if="waiting(o)" class="rounded bg-yellow-100 px-2 py-1 text-xs">aguardando ficar pronto...</span>
             <button class="rounded border border-red-400 px-2 py-1 text-red-600" @click="act(o, 'release')">Liberar</button>
           </div>
@@ -338,13 +378,20 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
           <div class="mt-2 flex flex-wrap gap-2 text-sm">
             <a v-if="o.addressLat && o.addressLng" :href="waze(o.addressLat, o.addressLng)" target="_blank" class="rounded border px-2 py-1 underline">Waze cliente</a>
             <a v-if="wa(o.customerPhone)" :href="wa(o.customerPhone)!" target="_blank" class="rounded border px-2 py-1 underline">WhatsApp cliente</a>
-            <button class="rounded bg-green-600 px-2 py-1 text-white" @click="act(o, 'deliver')">Entreguei</button>
+            <input v-model="deliveryCodes[o.id]" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" aria-label="Código de recebimento do cliente" placeholder="Código de 6 dígitos" class="min-w-0 flex-1 rounded border p-2" />
+            <button :disabled="!/^[0-9]{6}$/.test(deliveryCodes[o.id] ?? '') || handoffBusy === o.id" class="rounded bg-green-600 px-2 py-1 text-white disabled:opacity-40" @click="deliver(o)">Finalizar entrega</button>
             <button class="rounded border border-red-400 px-2 py-1 text-red-600" @click="failFor = o">Não consegui</button>
           </div>
         </li>
       </ul>
       <p v-if="toDeliver.length === 0" class="mt-1 text-sm text-gray-500">Nada em rota.</p>
     </section>
+
+    <div v-if="scanningFor" class="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-4">
+      <div class="w-full max-w-md rounded bg-white p-3">
+        <PickupQrScanner @decoded="consumeQr" @cancel="scanningFor = null" @error="error = 'Câmera indisponível. Peça à loja a confirmação manual.'" />
+      </div>
+    </div>
 
     <details>
       <summary class="cursor-pointer font-semibold">Histórico ({{ history.length }})</summary>

@@ -33,6 +33,7 @@ type Order = {
   driverName: string | null
   payment: { qrCode: string | null; qrCodeBase64: string | null; expiresAt: string | null } | null
   paymentResolution: 'PROCESSING' | 'NOT_CHARGED' | 'REFUNDED' | 'REVIEW_REQUIRED' | null
+  handoff: { code: string; mode: 'FIXED' | 'PER_ORDER'; customerMayConfirm: boolean } | null
   cancellationPolicy?: {
     action: 'DIRECT' | 'REQUEST_STORE' | 'NONE'
     reason: string
@@ -53,6 +54,7 @@ const order = ref<Order | null>(null)
 const error = ref('')
 const copied = ref(false)
 const isCancelling = ref(false)
+const confirmingHandoff = ref(false)
 const showDelayedWarning = ref(false)
 const delayedTrigger = ref<HTMLButtonElement | null>(null)
 const delayedPrimary = ref<HTMLButtonElement | null>(null)
@@ -177,6 +179,23 @@ async function resolveAmendment(action: 'approve' | 'reject') {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
 }
+
+async function confirmHandoff() {
+  if (!order.value?.handoff?.customerMayConfirm || confirmingHandoff.value) return
+  if (!confirm('Confirmar que o pedido foi recebido?')) return
+  confirmingHandoff.value = true
+  try {
+    await api(`/orders/${order.value.id}/handoff/confirm`, { method: 'POST', body: '{}' })
+  } catch (cause) {
+    // A confirmação pode ter vencido uma corrida com o código do entregador.
+    // Recarregar o estado autoritativo evita exibir uma falha falsa se já terminou.
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar.'
+  } finally {
+    await load()
+    if (order.value?.status === 'DELIVERED') error.value = ''
+    confirmingHandoff.value = false
+  }
+}
 </script>
 
 <template>
@@ -238,6 +257,20 @@ async function resolveAmendment(action: 'approve' | 'reject') {
       <p v-if="order.driverName && !isFinal" class="rounded border border-blue-200 bg-blue-50 p-2 text-sm">
         🛵 {{ order.driverName }} é seu entregador
       </p>
+
+      <section v-if="order.handoff" class="space-y-2 rounded border border-emerald-300 bg-emerald-50 p-3">
+        <p class="font-semibold">Código de {{ order.fulfillment === 'PICKUP' ? 'retirada' : 'recebimento' }}</p>
+        <p class="font-mono text-3xl font-bold tracking-[.3em]" aria-label="Código de confirmação de seis dígitos">{{ order.handoff.code }}</p>
+        <p class="text-sm">Você pode enviar este código à pessoa que vai receber ou retirar o pedido.</p>
+        <button
+          v-if="order.handoff.customerMayConfirm"
+          data-testid="customer-handoff-confirm"
+          type="button"
+          :disabled="confirmingHandoff"
+          class="w-full rounded bg-emerald-700 p-2 text-white disabled:opacity-50"
+          @click="confirmHandoff"
+        >{{ confirmingHandoff ? 'Confirmando…' : 'Confirmar recebimento no app' }}</button>
+      </section>
 
       <p v-if="order.cancelRequestedAt && order.status !== 'CANCELLED'" class="rounded border border-yellow-300 bg-yellow-50 p-2 text-sm">
         Cancelamento solicitado — aguardando a loja.

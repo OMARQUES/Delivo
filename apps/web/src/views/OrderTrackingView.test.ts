@@ -13,6 +13,7 @@ const baseOrder = {
   items: [], storeName: 'Pizzaria', storePhone: null, storeSlug: 'pizzaria', driverName: null,
   payment: { qrCode: null, qrCodeBase64: null, expiresAt: '2026-07-16T12:30:00.000Z' },
   paymentResolution: 'PROCESSING', amendment: null, events: [],
+  handoff: null,
   cancellationPolicy: { action: 'DIRECT', reason: 'FAST', lateEligibleAt: null, requiresInTransitConfirmation: false },
 }
 
@@ -20,6 +21,29 @@ beforeEach(() => {
   mocks.api.mockReset()
   vi.stubEnv('VITE_DISABLE_POLLING', 'true')
   vi.stubGlobal('confirm', vi.fn(() => true))
+})
+
+describe('OrderTrackingView handoff', () => {
+  it('shows the server-provided code immediately and confirms fallback authoritatively', async () => {
+    const active = { ...baseOrder, status: 'OUT_FOR_DELIVERY', handoff: { code: '123456', mode: 'FIXED', customerMayConfirm: true } }
+    mocks.api.mockResolvedValueOnce(active).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ...active, status: 'DELIVERED', handoff: null })
+    const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: true, CustomerPushControl: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('123456')
+    await wrapper.get('[data-testid="customer-handoff-confirm"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api).toHaveBeenCalledWith('/orders/order-1/handoff/confirm', { method: 'POST', body: '{}' })
+    expect(wrapper.text()).not.toContain('123456')
+    wrapper.unmount()
+  })
+
+  it('never renders a code when handoff is null', async () => {
+    mocks.api.mockResolvedValueOnce(baseOrder)
+    const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: true, CustomerPushControl: true } } })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Código de retirada')
+    wrapper.unmount()
+  })
 })
 afterEach(() => vi.unstubAllGlobals())
 

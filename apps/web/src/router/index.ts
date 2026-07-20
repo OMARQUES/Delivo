@@ -86,11 +86,17 @@ export const router = createRouter({
           name: 'admin-settings',
           component: () => import('../views/admin/AdminSettingsView.vue'),
         },
+        {
+          path: 'handoff',
+          name: 'admin-handoff',
+          component: () => import('../views/admin/AdminHandoffView.vue'),
+        },
       ],
     },
     { path: '/busca', name: 'search', component: () => import('../views/SearchView.vue') },
     { path: '/checkout', name: 'checkout', component: () => import('../views/CheckoutView.vue'), meta: { requiresAuth: true } },
     { path: '/pedidos', name: 'my-orders', component: () => import('../views/MyOrdersView.vue'), meta: { requiresAuth: true } },
+    { path: '/perfil', name: 'customer-profile', component: () => import('../views/CustomerProfileView.vue'), meta: { requiresRole: ['CUSTOMER'] } },
     { path: '/pedido/:orderId', name: 'order-tracking', component: () => import('../views/OrderTrackingView.vue'), meta: { requiresAuth: true } },
     // deep-link da loja: exemplo.com.br/NomeDaLoja — SEMPRE por último
     {

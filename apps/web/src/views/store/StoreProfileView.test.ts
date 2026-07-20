@@ -9,7 +9,7 @@ const store = {
   deliveryFeeMode: 'FIXED', deliveryFixedFeeCents: 500,
   deliveryMinFeeCents: null, deliveryPerKmCents: null, deliveryMaxKm: null,
   minOrderCents: null, deliveryEtaMinutes: [20, 40], pickupEtaMinutes: [10, 20],
-  isPaused: false, openingHours: [], pixKey: null,
+  isPaused: false, openingHours: [], pixKey: null, pickupConfirmationMode: 'CLICK',
 } as const
 
 const mocks = vi.hoisted(() => ({ api: vi.fn() }))
@@ -23,9 +23,20 @@ beforeEach(() => {
     if (path === '/store/me' && init?.method === 'PATCH') return { ...store, isPaused: true }
     return undefined
   })
+
 })
 
 describe('StoreProfileView availability synchronization', () => {
+  it('saves the Store pickup confirmation preference', async () => {
+    const wrapper = mount(StoreProfileView, { global: { stubs: { MapPicker: true } } })
+    await flushPromises()
+    const select = wrapper.findAll('select').find((node) => node.text().includes('Conferir PIN'))!
+    await select.setValue('QR')
+    await wrapper.findAll('button').find((button) => button.text() === 'Salvar')!.trigger('click')
+    await flushPromises()
+    expect(mocks.api).toHaveBeenCalledWith('/store/me', expect.objectContaining({ body: expect.stringContaining('"pickupConfirmationMode":"QR"') }))
+  })
+
   it('uses the shared isPaused value and synchronizes a successful full Profile save', async () => {
     const wrapper = mount(StoreProfileView, {
       global: { stubs: { MapPicker: true } },

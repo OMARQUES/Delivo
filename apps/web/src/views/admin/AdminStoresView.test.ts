@@ -9,6 +9,7 @@ const pendingStore = {
   category: 'OUTROS',
   commissionBps: 0,
   securityStatus: 'PENDING_ACTIVATION',
+  pickupConfirmationMode: 'CLICK',
 }
 
 function response(body: unknown, status = 200) {
@@ -34,6 +35,22 @@ beforeEach(() => {
 })
 
 describe('AdminStoresView', () => {
+  it('changes selected stores atomically and clears the selection', async () => {
+    const active = { ...pendingStore, securityStatus: 'ACTIVE', name: 'Loja A' }
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response([active]))
+      .mockResolvedValueOnce(response({ requested: 1, changed: 1, unchanged: 0 }))
+      .mockResolvedValueOnce(response([{ ...active, pickupConfirmationMode: 'QR' }]))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    await wrapper.get('select').setValue('QR')
+    await wrapper.get('section button').trigger('click'); await flushPromises()
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ storeIds: [active.id], pickupConfirmationMode: 'QR' })
+    expect(wrapper.text()).toContain('1 loja(s) alterada(s)')
+    expect(wrapper.text()).toContain('Coleta: QR')
+  })
+
   it('provisions owner by email without password field or password payload', async () => {
     const resendAt = new Date(Date.now() + 60_000).toISOString()
     const fetchMock = vi.fn<typeof fetch>()

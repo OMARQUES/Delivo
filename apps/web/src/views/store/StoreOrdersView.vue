@@ -11,6 +11,7 @@ import {
   type PaymentMethod,
 } from '@delivery/shared/constants'
 import { api, apiBlob } from '../../lib/api'
+import PickupQrProof from '../../components/PickupQrProof.vue'
 
 type ReturnEvidenceDescriptor = {
   id: string
@@ -56,6 +57,7 @@ type Batch = {
   refusedAt: string | null
 }
 type ActiveShift = { id: string; driverUserId: string; driverName: string }
+type PickupProof = { mode: 'CLICK' | 'QR' | 'NONE'; pin: string; qrToken: string | null; qrExpiresAt: string | null }
 type Detail = OrderRow & {
   subtotalCents: number
   deliveryFeeCents: number | null
@@ -83,6 +85,9 @@ const selected = ref<Set<string>>(new Set())
 const batches = ref<Batch[]>([])
 const shifts = ref<ActiveShift[]>([])
 const evidenceUrls = ref<Record<string, string>>({})
+const pickupProofs = ref<Record<string, PickupProof>>({})
+const customerCodes = ref<Record<string, string>>({})
+const handoffBusy = ref<string | null>(null)
 let timer: ReturnType<typeof setInterval> | undefined
 let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
@@ -208,9 +213,38 @@ const NEXT: Partial<Record<OrderStatus, { to: OrderStatus; label: string }[]>> =
   PREPARING: [{ to: 'READY', label: 'Pronto' }],
   READY: [
     { to: 'OUT_FOR_DELIVERY', label: 'Saiu p/ entrega' },
-    { to: 'DELIVERED', label: 'Cliente retirou' },
   ],
   OUT_FOR_DELIVERY: [{ to: 'DELIVERED', label: 'Entregue' }],
+}
+
+async function loadPickupProof(kind: 'orders' | 'batches', id: string) {
+  handoffBusy.value = id; error.value = ''
+  try { pickupProofs.value[id] = await api<PickupProof>(`/store/me/${kind}/${id}/pickup-proof`, { method: 'POST', body: '{}' }) }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível carregar a prova de coleta.' }
+  finally { handoffBusy.value = null }
+}
+
+async function confirmPickup(kind: 'orders' | 'batches', id: string, method: 'CLICK' | 'QR_FALLBACK') {
+  if (method === 'QR_FALLBACK' && !confirm('Use esta opção somente se a câmera/QR falhar. Confirmar manualmente a coleta?')) return
+  handoffBusy.value = id; error.value = ''
+  try {
+    await api(`/store/me/${kind}/${id}/pickup-confirm`, { method: 'POST', body: JSON.stringify({ method }) })
+    delete pickupProofs.value[id]
+    await load()
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar a coleta.' }
+  finally { handoffBusy.value = null }
+}
+
+async function verifyCustomerPickup(orderId: string) {
+  const code = customerCodes.value[orderId] ?? ''
+  if (!/^\d{6}$/.test(code) || handoffBusy.value) return
+  handoffBusy.value = orderId; error.value = ''
+  try {
+    await api(`/store/me/orders/${orderId}/handoff/verify`, { method: 'POST', body: JSON.stringify({ code }) })
+    delete customerCodes.value[orderId]
+    await load()
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Código inválido ou confirmação indisponível.' }
+  finally { handoffBusy.value = null }
 }
 
 function actionsFor(o: OrderRow) {
@@ -467,7 +501,8 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
         >Criar pacote ({{ selected.size }})</button>
       </div>
       <ul v-if="batches.length" class="mt-3 space-y-2 text-sm">
-        <li v-for="batch in batches" :key="batch.id" class="flex flex-wrap items-center justify-between gap-2 rounded bg-gray-50 p-2">
+        <li v-for="batch in batches" :key="batch.id" class="space-y-2 rounded bg-gray-50 p-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
           <span>📦 {{ batch.count }} entregas · {{ formatBRL(batch.feeTotalCents) }} · {{ BATCH_STATUS_LABELS[batch.status] }}<span v-if="batch.refusedAt" class="ml-2 text-red-600">❌ recusado — escolha outro destino</span></span>
           <span class="flex flex-wrap gap-2">
             <template v-if="batch.status === 'OPEN' || (batch.status === 'PENDING' && batch.target !== 'GENERAL')">
@@ -483,6 +518,19 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
               @click="cancelBatch(batch.id)"
             >Cancelar</button>
           </span>
+          </div>
+          <div v-if="batch.status === 'ACCEPTED'" class="rounded border bg-white p-2">
+            <button v-if="!pickupProofs[batch.id]" type="button" :disabled="handoffBusy === batch.id" class="rounded border px-2 py-1" @click="loadPickupProof('batches', batch.id)">Abrir confirmação da coleta do pacote</button>
+            <template v-else>
+              <p class="text-sm">PIN do pacote: <strong class="font-mono text-xl tracking-widest">{{ pickupProofs[batch.id]!.pin }}</strong></p>
+              <PickupQrProof v-if="pickupProofs[batch.id]!.mode === 'QR' && pickupProofs[batch.id]!.qrToken" :token="pickupProofs[batch.id]!.qrToken!" :expires-at="pickupProofs[batch.id]!.qrExpiresAt" />
+              <button v-if="pickupProofs[batch.id]!.mode === 'CLICK'" class="rounded bg-black px-2 py-1 text-white" @click="confirmPickup('batches', batch.id, 'CLICK')">Confirmar coleta do pacote</button>
+              <div v-else-if="pickupProofs[batch.id]!.mode === 'QR'" class="flex gap-2">
+                <button class="rounded border px-2 py-1" @click="loadPickupProof('batches', batch.id)">Renovar QR</button>
+                <button class="rounded border px-2 py-1" @click="confirmPickup('batches', batch.id, 'QR_FALLBACK')">Confirmar manualmente</button>
+              </div>
+            </template>
+          </div>
         </li>
       </ul>
     </section>
@@ -552,6 +600,23 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
             >
               Cancelar
             </button>
+          </div>
+          <div v-if="o.fulfillment === 'PICKUP' && o.status === 'READY'" class="mt-2 flex gap-2 rounded border bg-gray-50 p-2">
+            <input v-model="customerCodes[o.id]" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" aria-label="Código de retirada do cliente" placeholder="Código de 6 dígitos" class="min-w-0 flex-1 rounded border p-2" />
+            <button :disabled="!/^[0-9]{6}$/.test(customerCodes[o.id] ?? '') || handoffBusy === o.id" class="rounded bg-black px-3 text-white disabled:opacity-40" @click="verifyCustomerPickup(o.id)">Confirmar retirada</button>
+          </div>
+          <div v-if="o.fulfillment === 'DELIVERY' && o.driverId && !o.batchId && ['READY', 'AWAITING_DRIVER'].includes(o.status)" class="mt-2 rounded border bg-gray-50 p-2">
+            <button v-if="!pickupProofs[o.id]" type="button" :disabled="handoffBusy === o.id" class="rounded border px-2 py-1" @click="loadPickupProof('orders', o.id)">Abrir confirmação da coleta</button>
+            <template v-else>
+              <p>PIN informado pelo entregador: <strong class="font-mono text-xl tracking-widest">{{ pickupProofs[o.id]!.pin }}</strong></p>
+              <PickupQrProof v-if="pickupProofs[o.id]!.mode === 'QR' && pickupProofs[o.id]!.qrToken" :token="pickupProofs[o.id]!.qrToken!" :expires-at="pickupProofs[o.id]!.qrExpiresAt" />
+              <button v-if="pickupProofs[o.id]!.mode === 'CLICK'" class="rounded bg-black px-2 py-1 text-white" @click="confirmPickup('orders', o.id, 'CLICK')">Confirmar coleta</button>
+              <div v-else-if="pickupProofs[o.id]!.mode === 'QR'" class="flex gap-2">
+                <button class="rounded border px-2 py-1" @click="loadPickupProof('orders', o.id)">Renovar QR</button>
+                <button class="rounded border px-2 py-1" @click="confirmPickup('orders', o.id, 'QR_FALLBACK')">Confirmar coleta manualmente</button>
+              </div>
+              <p v-else class="text-sm text-gray-600">Este pedido não exige ação da loja.</p>
+            </template>
           </div>
         </li>
       </ul>

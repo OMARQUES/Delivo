@@ -12,6 +12,7 @@ type AdminStore = {
   category: string
   securityStatus: StoreSecurityStatus
   commissionBps: number
+  pickupConfirmationMode: 'CLICK' | 'QR' | 'NONE'
 }
 type VerificationTiming = { expiresAt: string; resendAt: string }
 type ProvisionResponse = { store: AdminStore; verification: VerificationTiming }
@@ -26,6 +27,8 @@ const turnstileStoreId = ref<string | null>(null)
 const turnstileToken = ref<string | null>(null)
 const now = ref(Date.now())
 const activationTiming = reactive<Record<string, { expiresAt: number; resendAt: number }>>({})
+const selectedStores = ref<Set<string>>(new Set())
+const bulkPickupMode = ref<'CLICK' | 'QR' | 'NONE'>('CLICK')
 let timer: number | null = null
 
 const form = reactive({
@@ -178,6 +181,26 @@ async function saveCommission(store: AdminStore, percentStr: string) {
     busyStoreId.value = null
   }
 }
+
+function toggleStore(id: string) {
+  const next = new Set(selectedStores.value)
+  if (next.has(id)) next.delete(id); else if (next.size < 200) next.add(id)
+  selectedStores.value = next
+}
+
+async function savePickupModes() {
+  if (selectedStores.value.size === 0 || saving.value) return
+  saving.value = true; error.value = ''; notice.value = ''
+  try {
+    const result = await api<{ requested: number; changed: number; unchanged: number }>('/admin/stores/pickup-confirmation-mode', {
+      method: 'PATCH', body: JSON.stringify({ storeIds: [...selectedStores.value], pickupConfirmationMode: bulkPickupMode.value }),
+    })
+    notice.value = `${result.changed} loja(s) alterada(s); ${result.unchanged} já estavam nesse modo.`
+    selectedStores.value = new Set()
+    await load()
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível alterar os modos.' }
+  finally { saving.value = false }
+}
 </script>
 
 <template>
@@ -190,6 +213,14 @@ async function saveCommission(store: AdminStore, percentStr: string) {
     </div>
     <p v-if="error" class="mt-2 text-sm text-red-600">{{ error }}</p>
     <p v-if="notice" class="mt-2 text-sm text-green-700">{{ notice }}</p>
+
+    <section class="mt-4 flex flex-wrap items-center gap-2 rounded border p-3">
+      <strong class="text-sm">Coleta das lojas selecionadas ({{ selectedStores.size }})</strong>
+      <select v-model="bulkPickupMode" class="rounded border p-2">
+        <option value="CLICK">PIN + clique</option><option value="QR">QR</option><option value="NONE">Sem confirmação</option>
+      </select>
+      <button type="button" :disabled="selectedStores.size === 0 || saving" class="rounded bg-black px-3 py-2 text-white disabled:opacity-40" @click="savePickupModes">Aplicar</button>
+    </section>
 
     <form v-if="showForm" class="mt-4 space-y-2 rounded border p-4" @submit.prevent="createStore">
       <input v-model="form.name" required placeholder="Nome da loja" class="w-full rounded border p-2" @blur="suggestSlug" />
@@ -215,9 +246,11 @@ async function saveCommission(store: AdminStore, percentStr: string) {
 
     <ul class="mt-4 divide-y rounded border">
       <li v-for="store in stores" :key="store.id" class="flex items-start justify-between gap-3 p-3">
+        <input type="checkbox" :checked="selectedStores.has(store.id)" :aria-label="`Selecionar ${store.name}`" @change="toggleStore(store.id)" />
         <div class="min-w-0 flex-1">
           <p class="font-medium">{{ store.name }} <span class="text-xs text-gray-500">/{{ store.slug }}</span></p>
           <p class="text-xs text-gray-500">{{ store.category }} · {{ statusLabels[store.securityStatus] }}</p>
+          <p class="text-xs text-gray-500">Coleta: {{ { CLICK: 'PIN + clique', QR: 'QR', NONE: 'sem confirmação' }[store.pickupConfirmationMode] }}</p>
           <label class="mt-1 flex items-center gap-1 text-xs text-gray-600">
             Comissão:
             <input

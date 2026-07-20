@@ -6,9 +6,10 @@ type Settings = {
   storeAcceptanceTimeoutMinutes: number
   delayedCancellationMinutes: number
   returnRouteBonusPercent: number
+  generalPoolPickupProofRequired: boolean
   updatedAt: string
 }
-const form = reactive({ storeAcceptanceTimeoutMinutes: 10, delayedCancellationMinutes: 90, returnRouteBonusPercent: 50 })
+const form = reactive({ storeAcceptanceTimeoutMinutes: 10, delayedCancellationMinutes: 90, returnRouteBonusPercent: 50, generalPoolPickupProofRequired: true })
 const loading = ref(true)
 const saving = ref(false)
 const message = ref('')
@@ -22,6 +23,7 @@ async function load() {
     form.storeAcceptanceTimeoutMinutes = value.storeAcceptanceTimeoutMinutes
     form.delayedCancellationMinutes = value.delayedCancellationMinutes
     form.returnRouteBonusPercent = value.returnRouteBonusPercent
+    form.generalPoolPickupProofRequired = value.generalPoolPickupProofRequired
   } catch (e) { error.value = e instanceof Error ? e.message : 'Não foi possível carregar configurações' }
   finally { loading.value = false }
 }
@@ -50,6 +52,10 @@ onMounted(load)
       </label>
       <label class="block">Bônus rota de devolução (%, 0–100)
         <input v-model.number="form.returnRouteBonusPercent" type="number" min="0" max="100" required class="mt-1 block w-full border p-2">
+      </label>
+      <label class="flex items-start gap-2">
+        <input v-model="form.generalPoolPickupProofRequired" type="checkbox" class="mt-1">
+        <span>Exigir confirmação da loja no pool geral quando a preferência da loja for “sem confirmação”.</span>
       </label>
       <p v-if="error" role="alert" class="text-red-700">{{ error }}</p>
       <p v-if="message" role="status" class="text-green-700">{{ message }}</p>
