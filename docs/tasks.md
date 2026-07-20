@@ -1119,9 +1119,9 @@ logs/tests. Pre-existing ignored user env/HAR files untouched.
 
 **Manual completion evidence (2026-07-20, user-reported):** CUSTOMER, STORE and
 DRIVER credential flows were exercised and reported PASS. A later live HIBP
-request failed transiently and correctly followed the approved warning-only,
-fail-open path; a sanitized probe in the same local Workers runtime then returned
-HTTP 200 (~106 KiB in 133 ms). The automated suites above cover the compromised-
+request exposed the Workers receiver bug tracked and corrected by
+`SEC-PASSWORD-COR-02`; its sanitized high-fidelity smoke now returns `PWNED`
+without the false `NETWORK` warning. The automated suites above cover the compromised-
 password warning and explicit override, ADMIN/bootstrap, fresh Turnstile proof,
 HIBP-unavailable fail-open, missing-pepper sanitized `503`, login/rehash/reset,
 format invariants and race safety. The user explicitly accepted
@@ -1142,8 +1142,8 @@ oversized merely because the current HIBP corpus returns more than 1,200 suffixe
 A direct API probe returned 2,066 valid lines and a probe executed inside local
 `workerd` returned HTTP 200 with 2,612 lines in 111 ms. Therefore no HIBP key,
 account, domain, Worker header workaround, or longer timeout is required. The
-previous `NETWORK` warning was not reproduced and remains a valid transient
-fail-open condition.
+separate persistent `NETWORK` warning was later proven to be a Workers invocation
+bug and is governed by `SEC-PASSWORD-COR-02`.
 
 **Scope and invariants:** remove the stale line-count ceiling, increase the
 streaming byte ceiling to 512 KiB, and retain canonical suffix/count validation,
@@ -1168,6 +1168,49 @@ workspace lint e `git diff --check` passaram. Smoke externo read-only retornou
 `PWNED` para uma senha pública conhecida e `NONE` para a frase de prova; probe
 separado dentro de `workerd` retornou HTTP 200, 2.612 linhas e aproximadamente
 100 KiB. Nenhum reset, cadastro, deploy, segredo ou mutação externa foi feito.
+
+### SEC-PASSWORD-COR-02 — Preserve Workers fetch invocation semantics
+
+**Status:** `DONE`
+**Priority:** P0, corrective dependency of `SEC-PASSWORD-01`
+**Objective:** make the live HIBP checker callable in Cloudflare Workers instead
+of failing open on every request because the global `fetch` function is invoked
+with the checker instance as its receiver.
+
+**Verified root cause (2026-07-20):** host and direct `workerd` requests to the
+same HIBP range returned HTTP 200, while the real checker returned `UNAVAILABLE`
+in 10/10 attempts within 0–3 ms. A controlled runtime probe showed direct and
+detached `fetch` calls returning 200, but a property call equivalent to
+`this.fetchImpl(...)` throwing `TypeError: Illegal invocation` because the
+receiver was the checker object. The generic catch misclassified this programming
+error as `NETWORK`.
+
+**Scope and invariants:** invoke the injected/global fetch as a standalone
+function; add a receiver-sensitive regression test; preserve k-anonymity,
+padding, honest User-Agent, three-second deadline, 512 KiB streaming bound,
+canonical parsing, no retry/key, sanitized warnings and fail-open behavior. Do
+not change password policy, UI, environment files, provider configuration or
+observability payloads.
+
+**Acceptance criteria:**
+
+- [x] A receiver-sensitive fetch stub proves RED against the current property call.
+- [x] The minimal invocation change makes that regression GREEN without changing
+      injected-fetch compatibility or any HIBP security/failure behavior.
+- [x] The real checker returns `PWNED` or `NONE`, not `UNAVAILABLE`, in a local
+      `workerd` smoke against the official range API.
+- [x] Focused password tests, full API suite, typecheck, lint and diff-check pass.
+- [x] No password, SHA-1 material, prefix/suffix, provider body or breach count is
+      logged, persisted, committed or returned by the smoke.
+
+**Verification evidence (2026-07-20):** TDD produced the expected RED
+(`UNAVAILABLE` instead of `PWNED`) with a receiver-sensitive fetch and GREEN after
+detaching the function before invocation. Focused tests passed **19/19**; API
+suite passed **1,181/1,181**; API typecheck, workspace lint/build and
+`git diff --check` passed. The real corrected checker executed inside local
+`workerd` against the official range endpoint and returned `PWNED` in **3/3**
+attempts (93/40/30 ms) without a warning. The temporary probe was removed; no
+account, database, environment, provider configuration or deployment was mutated.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 

@@ -71,6 +71,21 @@ describe('PwnedPasswordsChecker adapter', () => {
     expect(headers['User-Agent']).toMatch(/\S/)
   })
 
+  it('invokes an injected fetch without using the checker as its receiver', async () => {
+    const suffix = (await sha1Upper(PW)).slice(5)
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const receiverSensitiveFetch = function (this: unknown): Promise<Response> {
+      if (this !== undefined) return Promise.reject(new TypeError('Illegal invocation'))
+      return Promise.resolve(textResponse(`${suffix}:7`))
+    }
+    const checker = new PwnedPasswordsChecker({
+      fetch: receiverSensitiveFetch as unknown as typeof fetch,
+    })
+
+    await expect(checker.assess(PW)).resolves.toBe('PWNED')
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
   it('returns NONE for count 0 and for no suffix match (CRLF supported)', async () => {
     const suffix = (await sha1Upper(PW)).slice(5)
     const zero = new PwnedPasswordsChecker({ fetch: (async () => textResponse(`${suffix}:0\r\nFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:9`)) as unknown as typeof fetch })

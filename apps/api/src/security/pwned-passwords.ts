@@ -98,7 +98,8 @@ export class PwnedPasswordsChecker implements PasswordRiskChecker {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
-      const response = await this.fetchImpl(`${HIBP_URL}${prefix}`, {
+      const fetchImpl = this.fetchImpl
+      const response = await fetchImpl(`${HIBP_URL}${prefix}`, {
         method: 'GET',
         headers: { 'Add-Padding': 'true', 'User-Agent': HIBP_USER_AGENT },
         signal: controller.signal,
