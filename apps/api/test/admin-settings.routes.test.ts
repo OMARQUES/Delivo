@@ -46,4 +46,17 @@ describe('admin settings', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ storeAcceptanceTimeoutMinutes: 2, delayedCancellationMinutes: 10, amendmentResponseTimeoutMinutes: 12, returnRouteBonusPercent: 50 })
   })
+
+  it('exposes and toggles generalPoolPickupProofRequired (default true)', async () => {
+    const admin = await token()
+    const initial = await request('/admin/settings', {}, admin)
+    expect(await initial.json()).toMatchObject({ generalPoolPickupProofRequired: true })
+    const off = await request('/admin/settings', { method: 'PATCH', body: JSON.stringify({ generalPoolPickupProofRequired: false }) }, admin)
+    expect(off.status).toBe(200)
+    expect(await off.json()).toMatchObject({ generalPoolPickupProofRequired: false })
+    // wrong type rejected
+    expect((await request('/admin/settings', { method: 'PATCH', body: JSON.stringify({ generalPoolPickupProofRequired: 'yes' }) }, admin)).status).toBe(400)
+    const back = await request('/admin/settings', { method: 'PATCH', body: JSON.stringify({ generalPoolPickupProofRequired: true }) }, admin)
+    expect(await back.json()).toMatchObject({ generalPoolPickupProofRequired: true })
+  })
 })

@@ -1811,7 +1811,8 @@ silently complete the order or weaken actor/order authorization.
 
 ### ORDER-HANDOFF-02 — Secure pickup and delivery confirmation
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
+**Implementation branch:** `feat/secure-order-handoff`
 **Priority:** P0 before real-value deliveries.
 **Objective:** prove that the correct Driver collected the correct order and that
 the Customer received it, including Customer pickup, without turning the normal

@@ -3,6 +3,7 @@ import { HTTPException } from 'hono/http-exception'
 import type { Context } from 'hono'
 import { eq } from 'drizzle-orm'
 import { StoreCreateSchema } from '@delivery/shared/schemas'
+import { AdminStorePickupModeSchema } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import { stores } from '../db/schema'
 import type { AppContext } from '../env'
@@ -14,6 +15,7 @@ import { importCsvCatalog } from '../services/catalog.service'
 import {
   listAllStores, setStoreCommission, setStoreSecurityStatus, StoreError,
 } from '../services/store.service'
+import { bulkSetStorePickupConfirmationMode, HandoffSettingsError } from '../services/handoff-settings.service'
 import {
   getPendingStoreActivationTarget,
   provisionStoreWithOwner,
@@ -28,6 +30,7 @@ adminStoreRoutes.use('/admin/*', authMiddleware, requireRole('ADMIN'))
 
 function rethrow(e: unknown): never {
   if (e instanceof StoreError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof HandoffSettingsError) throw new HTTPException(e.status, { message: e.message })
   throw e
 }
 
@@ -167,6 +170,29 @@ adminStoreRoutes.openapi(
     const { commissionBps } = c.req.valid('json')
     const store = await setStoreCommission(c.get('db'), id, commissionBps).catch(rethrow)
     return c.json(store, 200)
+  },
+)
+
+adminStoreRoutes.openapi(
+  createRoute({
+    method: 'patch', path: '/admin/stores/pickup-confirmation-mode',
+    request: { body: { content: { 'application/json': { schema: AdminStorePickupModeSchema } } } },
+    responses: {
+      200: {
+        description: 'Modo de coleta atualizado em lote',
+        content: { 'application/json': { schema: z.object({ requested: z.number().int(), changed: z.number().int(), unchanged: z.number().int() }) } },
+      },
+    },
+  }),
+  async (c) => {
+    const { storeIds, pickupConfirmationMode } = c.req.valid('json')
+    const result = await bulkSetStorePickupConfirmationMode(c.get('db'), {
+      storeIds,
+      mode: pickupConfirmationMode,
+      actorUserId: c.get('auth')!.sub,
+      requestId: c.get('requestId'),
+    }).catch(rethrow)
+    return c.json(result, 200)
   },
 )
 

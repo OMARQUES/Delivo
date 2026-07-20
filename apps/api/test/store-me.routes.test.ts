@@ -100,6 +100,30 @@ describe('GET/PATCH /store/me', () => {
     expect(((await get.json()) as { pixKey: string }).pixKey).toBe('chave@pix.com')
   })
 
+  it('owner sets pickupConfirmationMode with an audit row; public store never leaks it', async () => {
+    const { store, token } = await makeStore()
+    const patch = await app.request('/store/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pickupConfirmationMode: 'QR' }),
+    }, env)
+    expect(patch.status).toBe(200)
+    expect(((await patch.json()) as { pickupConfirmationMode: string }).pickupConfirmationMode).toBe('QR')
+
+    const { storeSettingEvents } = await import('../src/db/schema')
+    const audit = await testDb.select().from(storeSettingEvents).where(sql`${storeSettingEvents.storeId} = ${store.id}`)
+    expect(audit).toHaveLength(1)
+    expect(audit[0]).toMatchObject({ key: 'pickupConfirmationMode', previousValue: 'CLICK', newValue: 'QR' })
+
+    // Owner GET sees it, public slug endpoint does not.
+    const owner = await app.request('/store/me', { headers: { Authorization: `Bearer ${token}` } }, env)
+    expect(((await owner.json()) as { pickupConfirmationMode: string }).pickupConfirmationMode).toBe('QR')
+    const publicRes = await app.request(`/stores/${store.slug}`, {}, env)
+    if (publicRes.status === 200) {
+      expect(await publicRes.text()).not.toContain('pickupConfirmationMode')
+    }
+  })
+
   it('401 anon, 403 CUSTOMER e STORE sem loja', async () => {
     expect((await app.request('/store/me', {}, env)).status).toBe(401)
     const cust = await createTestSession({ sub: crypto.randomUUID(), role: 'CUSTOMER', name: 'C' }, env.JWT_SECRET)

@@ -8,20 +8,28 @@ export const PLATFORM_SETTINGS_DEFAULTS = {
   delayedCancellationMinutes: 90,
   amendmentResponseTimeoutMinutes: 10,
   returnRouteBonusPercent: 50,
+  generalPoolPickupProofRequired: true,
 } as const
 
 export type PlatformSettings = typeof platformSettings.$inferSelect
-export type PlatformSettingsPatch = Partial<Pick<
-  PlatformSettings,
-  'storeAcceptanceTimeoutMinutes' | 'delayedCancellationMinutes' | 'amendmentResponseTimeoutMinutes' | 'returnRouteBonusPercent'
->>
+type NumericSettingKey =
+  | 'storeAcceptanceTimeoutMinutes'
+  | 'delayedCancellationMinutes'
+  | 'amendmentResponseTimeoutMinutes'
+  | 'returnRouteBonusPercent'
+type BooleanSettingKey = 'generalPoolPickupProofRequired'
+export type PlatformSettingsPatch = Partial<Pick<PlatformSettings, NumericSettingKey | BooleanSettingKey>>
 
 export class PlatformSettingsError extends Error {
   readonly status = 400
 }
 
-function validate(key: keyof PlatformSettingsPatch, value: number): void {
-  if (!Number.isInteger(value)) throw new PlatformSettingsError(`${key} deve ser inteiro`)
+function validate(key: keyof PlatformSettingsPatch, value: number | boolean): void {
+  if (key === 'generalPoolPickupProofRequired') {
+    if (typeof value !== 'boolean') throw new PlatformSettingsError(`${key} deve ser booleano`)
+    return
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value)) throw new PlatformSettingsError(`${key} deve ser inteiro`)
   if (key === 'storeAcceptanceTimeoutMinutes' && (value < 1 || value > 180)) {
     throw new PlatformSettingsError(`${key} deve estar entre 1 e 180`)
   }
@@ -57,7 +65,7 @@ export async function updatePlatformSettings(
   for (const key of keys) {
     const value = patch[key]
     if (value === undefined) continue
-    validate(key, value)
+    validate(key, value as number | boolean)
   }
   return db.transaction(async (tx) => {
     let [current] = await tx.select().from(platformSettings).where(eq(platformSettings.id, PLATFORM_SETTINGS_ID)).for('update')
@@ -72,8 +80,8 @@ export async function updatePlatformSettings(
     if (!updated) throw new Error('platform settings update failed')
     await tx.insert(platformSettingEvents).values(changes.map((key) => ({
       key,
-      previousValue: current[key] as number,
-      newValue: patch[key] as number,
+      previousValue: String(current[key]),
+      newValue: String(patch[key]),
       actorUserId,
       requestId,
     })))

@@ -12,6 +12,7 @@ const Out = z.object({
   delayedCancellationMinutes: z.number().int(),
   amendmentResponseTimeoutMinutes: z.number().int(),
   returnRouteBonusPercent: z.number().int(),
+  generalPoolPickupProofRequired: z.boolean(),
   updatedAt: z.string(),
 })
 const Patch = z.object({
@@ -19,6 +20,7 @@ const Patch = z.object({
   delayedCancellationMinutes: z.number().int().optional(),
   amendmentResponseTimeoutMinutes: z.number().int().optional(),
   returnRouteBonusPercent: z.number().int().optional(),
+  generalPoolPickupProofRequired: z.boolean().optional(),
 }).strict()
 
 function rethrow(error: unknown): never {
@@ -32,6 +34,7 @@ function response(settings: Awaited<ReturnType<typeof getPlatformSettings>>) {
     delayedCancellationMinutes: settings.delayedCancellationMinutes,
     amendmentResponseTimeoutMinutes: settings.amendmentResponseTimeoutMinutes,
     returnRouteBonusPercent: settings.returnRouteBonusPercent,
+    generalPoolPickupProofRequired: settings.generalPoolPickupProofRequired,
     updatedAt: settings.updatedAt.toISOString(),
   }
 }

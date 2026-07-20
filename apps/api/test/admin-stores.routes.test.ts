@@ -305,6 +305,52 @@ describe('PATCH /admin/stores/:id/commission', () => {
   })
 })
 
+async function seedActiveStore(n: number) {
+  const [owner] = await testDb.insert(users).values({
+    name: `Owner ${n}`, email: `owner${n}@bulk.test`, role: 'STORE', status: 'ACTIVE', emailVerifiedAt: new Date(),
+  }).returning()
+  const [store] = await testDb.insert(stores).values({
+    ownerUserId: owner!.id, name: `Loja ${n}`, slug: `loja-bulk-${n}`, category: 'PIZZARIA',
+    phone: '4433334444', city: 'C', addressText: 'Rua A, 1', lat: -23.5, lng: -51.9, securityStatus: 'ACTIVE',
+  }).returning()
+  return store!
+}
+
+describe('PATCH /admin/stores/pickup-confirmation-mode', () => {
+  it('changes selected stores atomically and reports authoritative counts', async () => {
+    const a = await seedActiveStore(1)
+    const b = await seedActiveStore(2)
+    const res = await req('/admin/stores/pickup-confirmation-mode', {
+      method: 'PATCH', body: JSON.stringify({ storeIds: [a.id, b.id], pickupConfirmationMode: 'QR' }),
+    }, await adminToken())
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ requested: 2, changed: 2, unchanged: 0 })
+    const rows = await testDb.select().from(stores)
+    expect(rows.every((s) => s.pickupConfirmationMode === 'QR')).toBe(true)
+  })
+
+  it('fails 404 and changes nothing when any store is absent', async () => {
+    const a = await seedActiveStore(3)
+    const res = await req('/admin/stores/pickup-confirmation-mode', {
+      method: 'PATCH', body: JSON.stringify({ storeIds: [a.id, crypto.randomUUID()], pickupConfirmationMode: 'NONE' }),
+    }, await adminToken())
+    expect(res.status).toBe(404)
+    const [row] = await testDb.select().from(stores).where(eq(stores.id, a.id))
+    expect(row!.pickupConfirmationMode).toBe('CLICK')
+  })
+
+  it('rejects duplicate ids (400) and enforces ADMIN-only access', async () => {
+    const a = await seedActiveStore(4)
+    expect((await req('/admin/stores/pickup-confirmation-mode', {
+      method: 'PATCH', body: JSON.stringify({ storeIds: [a.id, a.id], pickupConfirmationMode: 'QR' }),
+    }, await adminToken())).status).toBe(400)
+    const body = JSON.stringify({ storeIds: [a.id], pickupConfirmationMode: 'QR' })
+    expect((await req('/admin/stores/pickup-confirmation-mode', { method: 'PATCH', body })).status).toBe(401)
+    expect((await req('/admin/stores/pickup-confirmation-mode', { method: 'PATCH', body }, await storeToken())).status).toBe(403)
+    expect((await req('/admin/stores/pickup-confirmation-mode', { method: 'PATCH', body }, await customerToken())).status).toBe(403)
+  })
+})
+
 describe('POST /admin/stores/:id/catalog/import', () => {
   it('imports csv, returns counts + line errors', async () => {
     const create = await req('/admin/stores', { method: 'POST', body: JSON.stringify(storeInput) }, await adminToken())

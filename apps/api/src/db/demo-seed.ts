@@ -193,6 +193,8 @@ async function main(): Promise<void> {
         delayedCancellationMinutes: 10,
         amendmentResponseTimeoutMinutes: 10,
         returnRouteBonusPercent: 50,
+        // ORDER-HANDOFF-02: general-pool pickup proof is required by default.
+        generalPoolPickupProofRequired: true,
       }).onConflictDoUpdate({
         target: schema.platformSettings.id,
         set: {
@@ -200,6 +202,7 @@ async function main(): Promise<void> {
           delayedCancellationMinutes: 10,
           amendmentResponseTimeoutMinutes: 10,
           returnRouteBonusPercent: 50,
+          generalPoolPickupProofRequired: true,
           updatedAt: new Date(),
         },
       })

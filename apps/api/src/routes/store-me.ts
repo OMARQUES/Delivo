@@ -4,6 +4,7 @@ import { StoreUpdateSchema } from '@delivery/shared/schemas'
 import { createRouter } from '../app-factory'
 import { authMiddleware, requireRole } from '../middleware/auth'
 import { getStoreByOwner, updateStore, StoreError } from '../services/store.service'
+import { setStorePickupConfirmationMode, HandoffSettingsError } from '../services/handoff-settings.service'
 import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
@@ -18,6 +19,7 @@ storeMeRoutes.use('/store/*', authMiddleware, requireRole('STORE'))
 
 function rethrow(e: unknown): never {
   if (e instanceof StoreError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof HandoffSettingsError) throw new HTTPException(e.status, { message: e.message })
   throw e
 }
 
@@ -44,8 +46,24 @@ storeMeRoutes.openapi(
   async (c) => {
     const store = await getStoreByOwner(c.get('db'), c.get('auth')!.sub)
     if (!store) throw new HTTPException(404, { message: 'Loja não encontrada' })
-    const updated = await updateStore(c.get('db'), store.id, c.req.valid('json')).catch(rethrow)
-    return c.json(updated, 200)
+    const { pickupConfirmationMode, ...rest } = c.req.valid('json')
+    if (pickupConfirmationMode === undefined && Object.keys(rest).length === 0) {
+      throw new HTTPException(400, { message: 'Nada para atualizar' })
+    }
+    // Pickup preference is audited via the dedicated store-setting command, never a raw update.
+    if (pickupConfirmationMode !== undefined) {
+      await setStorePickupConfirmationMode(c.get('db'), {
+        storeId: store.id,
+        mode: pickupConfirmationMode,
+        actorUserId: c.get('auth')!.sub,
+        requestId: c.get('requestId'),
+      }).catch(rethrow)
+    }
+    if (Object.keys(rest).length > 0) {
+      await updateStore(c.get('db'), store.id, rest).catch(rethrow)
+    }
+    const updated = await getStoreByOwner(c.get('db'), c.get('auth')!.sub)
+    return c.json(updated!, 200)
   },
 )
 

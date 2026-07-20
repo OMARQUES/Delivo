@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { NormalizedEmail, normalizePhone } from './auth.schema'
 import { RESERVED_SLUGS, STORE_CATEGORIES } from './store'
+import { PICKUP_CONFIRMATION_MODES } from './handoff'
 
 const SlugSchema = z
   .string()
@@ -62,6 +63,7 @@ export const StoreUpdateSchema = z
     isPaused: z.boolean(),
     openingHours: OpeningHoursSchema,
     pixKey: z.string().trim().min(3).max(140).nullable(),
+    pickupConfirmationMode: z.enum(PICKUP_CONFIRMATION_MODES),
   })
   .partial()
 export type StoreUpdateInput = z.infer<typeof StoreUpdateSchema>

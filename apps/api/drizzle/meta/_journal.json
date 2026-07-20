@@ -274,6 +274,13 @@
       "when": 1784514903152,
       "tag": "0038_secure_user_image_upload",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1784580473076,
+      "tag": "0039_secure_order_handoff",
+      "breakpoints": true
     }
   ]
 }

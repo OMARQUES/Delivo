@@ -5,6 +5,7 @@ import { CANCELLATION_CODES, DRIVER_ASSIGNMENT_MODES, DRIVER_REQUEST_TARGETS, OR
 import { stores } from './stores'
 import { users } from './users'
 import { products } from './catalog'
+import { pickupConfirmationMode } from './handoff-enums'
 
 export const orderStatus = pgEnum('order_status', ORDER_STATUSES)
 export const fulfillmentType = pgEnum('fulfillment_type', ['DELIVERY', 'PICKUP'])
@@ -92,6 +93,14 @@ export const orders = pgTable(
     driverReturnedAt: timestamp('driver_returned_at', { withTimezone: true }),
     /** DELIVERY_FAILED: motivo (enum em shared) */
     failReason: text('fail_reason'),
+    // ORDER-HANDOFF-02: pickup proof snapshot, frozen at driver assignment. Store/global
+    // preference changes never rewrite these; release/reassignment obtains a new generation.
+    pickupConfirmationModeSnapshot: pickupConfirmationMode('pickup_confirmation_mode_snapshot'),
+    pickupAssignmentGeneration: uuid('pickup_assignment_generation'),
+    // ORDER-HANDOFF-02: set once when the first wrong receipt attempt unlocks Customer
+    // self-confirmation; reason is a code-free marker (e.g. WRONG_CODE).
+    customerHandoffConfirmAvailableAt: timestamp('customer_handoff_confirm_available_at', { withTimezone: true }),
+    customerHandoffConfirmReason: text('customer_handoff_confirm_reason'),
     idempotencyKey: text('idempotency_key').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),

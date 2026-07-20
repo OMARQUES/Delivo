@@ -4,6 +4,7 @@ import {
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { users } from './users'
+import { pickupConfirmationMode } from './handoff-enums'
 
 export const deliveryFeeMode = pgEnum('delivery_fee_mode', ['FIXED', 'DISTANCE'])
 export const storeSecurityStatus = pgEnum('store_security_status', ['ACTIVE', 'SUSPENDED', 'CLOSED', 'PENDING_ACTIVATION'])
@@ -44,6 +45,9 @@ export const stores = pgTable(
       .notNull()
       .default(sql`'[]'::jsonb`),
     isPaused: boolean('is_paused').notNull().default(false),
+    // ORDER-HANDOFF-02: Store pickup-proof preference (default CLICK). The effective
+    // mode is snapshotted at assignment; changing this never rewrites an active order.
+    pickupConfirmationMode: pickupConfirmationMode('pickup_confirmation_mode').notNull().default('CLICK'),
     securityStatus: storeSecurityStatus('security_status').notNull().default('ACTIVE'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
