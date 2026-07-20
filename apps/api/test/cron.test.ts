@@ -216,11 +216,11 @@ describe('deleteExpiredRateLimitBuckets', () => {
 describe('scheduled identity maintenance', () => {
   it('runs private evidence cleanup in the scheduled handler', async () => {
     const { order } = await createOrder(testDb, customerId, checkout())
-    const key = `returns/${crypto.randomUUID()}.jpg`
+    const key = `return-evidence/v1/${crypto.randomUUID()}.webp`
     await testDb.insert(returnEvidence).values({
       orderId: order.id,
       objectKey: key,
-      contentType: 'image/jpeg',
+      contentType: 'image/webp',
       sizeBytes: 3,
       expiresAt: new Date(Date.now() - 1_000),
     })
@@ -235,8 +235,8 @@ describe('scheduled identity maintenance', () => {
     const { order } = await createOrder(testDb, customerId, checkout())
     await testDb.insert(returnEvidence).values({
       orderId: order.id,
-      objectKey: `returns/${crypto.randomUUID()}.jpg`,
-      contentType: 'image/jpeg',
+      objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`,
+      contentType: 'image/webp',
       sizeBytes: 3,
       expiresAt: new Date(Date.now() - 1_000),
     })

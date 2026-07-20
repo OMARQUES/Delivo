@@ -14,6 +14,7 @@ import { ledgerEntries, orderEvents, orders, returnEvidence, users } from '../sr
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { POLICIES, type RateLimitPolicy } from '../src/security/rate-limit-policies'
+import { FAKE_WEBP_OUTPUT, fakeImages } from './helpers/fake-images'
 
 const bucketPut = vi.fn(async () => undefined)
 const bucketDelete = vi.fn(async () => undefined)
@@ -30,7 +31,14 @@ const env = {
   HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
   BUCKET: { put: bucketPut, delete: bucketDelete } as unknown as R2Bucket,
   EVIDENCE_BUCKET: { put: evidencePut, delete: evidenceDelete } as unknown as R2Bucket,
+  IMAGES: fakeImages(),
 }
+// Bytes com assinatura válida por tipo declarado (o normalizador exige magic bytes).
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46])
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+const WEBP = (() => { const b = new Uint8Array(16); b.set([0x52, 0x49, 0x46, 0x46], 0); b.set([0x57, 0x45, 0x42, 0x50], 8); return b })()
+const IMG: Record<string, Uint8Array> = { 'image/jpeg': JPEG, 'image/png': PNG, 'image/webp': WEBP }
+const CANONICAL_SIZE = FAKE_WEBP_OUTPUT.byteLength
 const input: StoreFixtureInput = {
   name: 'Loja', slug: 'loja-return-route', category: 'MERCADO', phone: '4433334444', city: 'C',
   addressText: 'Rua A', lat: -23.5, lng: -51.9,
@@ -143,27 +151,28 @@ describe('rotas de devolução', () => {
     ])
   })
 
-  it('grava evidência só no bucket privado, com no máximo 2 imagens do próprio driver', async () => {
+  it('grava só WebP canônico no bucket privado, com no máximo 2 imagens do próprio driver', async () => {
     const order = await failedOrder()
-    const upload = (type = 'image/jpeg', body: BodyInit = new Uint8Array([1, 2, 3]), headers = {}) =>
+    const upload = (type = 'image/jpeg', body: BodyInit = (IMG[type] ?? JPEG) as BodyInit, headers = {}) =>
       req(`/driver/orders/${order.id}/return-photo`, { method: 'PUT', body, headers: { 'Content-Type': type, ...headers } }, driverToken)
 
-    expect((await upload('image/svg+xml')).status).toBe(400)
-    expect((await upload('image/jpeg', new Uint8Array())).status).toBe(400)
-    expect((await upload('image/jpeg', new Uint8Array([1]), { 'Content-Length': String(5 * 1024 * 1024 + 1) })).status).toBe(400)
+    expect((await upload('image/svg+xml')).status).toBe(400) // tipo declarado não permitido
+    expect((await upload('image/jpeg', new Uint8Array())).status).toBe(413) // vazio
+    expect((await upload('image/jpeg', JPEG, { 'Content-Length': String(5 * 1024 * 1024 + 1) })).status).toBe(413) // declarado grande demais
+    expect((await upload('image/jpeg', PNG)).status).toBe(400) // declarado jpeg mas bytes PNG (spoof)
     expect(evidencePut).not.toHaveBeenCalled()
 
     const first = await upload()
     expect(first.status).toBe(201)
     const firstBody = await first.json() as Record<string, unknown>
     expect(Object.keys(firstBody).sort()).toEqual(['contentType', 'createdAt', 'id'])
-    expect(firstBody).toMatchObject({ contentType: 'image/jpeg' })
+    expect(firstBody).toMatchObject({ contentType: 'image/webp' }) // canônico, nunca o tipo de origem
     expect(z.uuid().safeParse(firstBody.id).success).toBe(true)
     expect(z.iso.datetime().safeParse(firstBody.createdAt).success).toBe(true)
-    expect(JSON.stringify(firstBody)).not.toContain('returns/')
+    expect(JSON.stringify(firstBody)).not.toContain('return-evidence/')
 
     expect((await upload('image/png')).status).toBe(201)
-    expect((await upload('image/webp')).status).toBe(400)
+    expect((await upload('image/webp')).status).toBe(400) // 3ª imagem: slot cheio
     expect(evidencePut).toHaveBeenCalledTimes(2)
     expect(bucketPut).not.toHaveBeenCalled()
     expect(bucketDelete).not.toHaveBeenCalled()
@@ -172,24 +181,26 @@ describe('rotas de devolução', () => {
     expect(rows).toHaveLength(2)
     const stored = rows.find((row) => row.id === firstBody.id)!
     expect(stored).toMatchObject({
-      orderId: order.id, objectKey: `returns/${firstBody.id}.jpg`,
-      contentType: 'image/jpeg', sizeBytes: 3, deletedAt: null,
+      orderId: order.id, objectKey: `return-evidence/v1/${firstBody.id}.webp`,
+      contentType: 'image/webp', sizeBytes: CANONICAL_SIZE, deletedAt: null,
     })
     expect(stored.expiresAt.getTime() - stored.createdAt.getTime()).toBe(90 * 86_400_000)
+    // R2 recebe apenas os bytes canônicos WebP, nunca a origem.
     expect(evidencePut).toHaveBeenNthCalledWith(1, stored.objectKey, expect.anything(), {
-      httpMetadata: { contentType: 'image/jpeg' },
+      httpMetadata: { contentType: 'image/webp' },
     })
+    expect(new Uint8Array(evidencePut.mock.calls[0]![1] as ArrayBuffer)).toEqual(FAKE_WEBP_OUTPUT)
 
     const other = await failedOrder()
     await testDb.update(orders).set({ driverId: crypto.randomUUID() }).where(eq(orders.id, other.id))
     expect((await req(`/driver/orders/${other.id}/return-photo`, {
-      method: 'PUT', body: new Uint8Array([1]), headers: { 'Content-Type': 'image/jpeg' },
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg' },
     }, driverToken)).status).toBe(404)
 
     const done = await failedOrder()
     await testDb.update(orders).set({ returnedAt: new Date() }).where(eq(orders.id, done.id))
     expect((await req(`/driver/orders/${done.id}/return-photo`, {
-      method: 'PUT', body: new Uint8Array([1]), headers: { 'Content-Type': 'image/jpeg' },
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg' },
     }, driverToken)).status).toBe(404)
     expect(evidencePut).toHaveBeenCalledTimes(2)
   })
@@ -197,12 +208,12 @@ describe('rotas de devolução', () => {
   it('projeta descritores seguros para driver, loja e admin sem vazar chave bruta', async () => {
     const order = await failedOrder()
     const upload = (type: string) => req(`/driver/orders/${order.id}/return-photo`, {
-      method: 'PUT', body: new Uint8Array([1, 2, 3]), headers: { 'Content-Type': type },
+      method: 'PUT', body: IMG[type] as BodyInit, headers: { 'Content-Type': type },
     }, driverToken)
     expect((await upload('image/jpeg')).status).toBe(201)
     expect((await upload('image/png')).status).toBe(201)
 
-    const descriptor = { id: expect.any(String), contentType: expect.any(String), createdAt: expect.any(String) }
+    const descriptor = { id: expect.any(String), contentType: 'image/webp', createdAt: expect.any(String) }
     for (const [path, token] of [
       ['/admin/returns', adminToken],
       ['/store/me/orders?scope=returns', storeToken],
@@ -225,22 +236,22 @@ describe('rotas de devolução', () => {
   it('falha fechada com erro sanitizado quando bucket, banco ou retenção quebram', async () => {
     const order = await failedOrder()
     const upload = () => req(`/driver/orders/${order.id}/return-photo`, {
-      method: 'PUT', body: new Uint8Array([1, 2, 3]), headers: { 'Content-Type': 'image/jpeg' },
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg' },
     }, driverToken)
 
     // Retenção inválida falha fechada antes de qualquer escrita.
     const badEnv = { ...env, RETURN_EVIDENCE_RETENTION_DAYS: 'nope' }
     const badConfig = await app.request(`/driver/orders/${order.id}/return-photo`, {
-      method: 'PUT', body: new Uint8Array([1]), headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${driverToken}` },
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${driverToken}` },
     }, badEnv)
     expect(badConfig.status).toBe(500)
     expect(evidencePut).not.toHaveBeenCalled()
 
     // Falha do bucket: erro sanitizado, sem linha no banco e sem chave no corpo.
-    evidencePut.mockRejectedValueOnce(new Error('r2 down returns/leaked-key.jpg'))
+    evidencePut.mockRejectedValueOnce(new Error('r2 down return-evidence/v1/leaked.webp'))
     const bucketFail = await upload()
     expect(bucketFail.status).toBe(503)
-    expect(await bucketFail.text()).not.toContain('returns/')
+    expect(await bucketFail.text()).not.toContain('return-evidence/')
     expect(await testDb.select().from(returnEvidence)).toHaveLength(0)
 
     // Falha do attach no banco: limpeza best-effort do objeto recém-gravado.
@@ -261,7 +272,7 @@ describe('rotas de devolução', () => {
   it('renova expiresAt das evidências ativas só na primeira confirmação da devolução', async () => {
     const order = await failedOrder()
     const upload = () => req(`/driver/orders/${order.id}/return-photo`, {
-      method: 'PUT', body: new Uint8Array([1, 2, 3]), headers: { 'Content-Type': 'image/jpeg' },
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg' },
     }, driverToken)
     expect((await upload()).status).toBe(201)
     expect((await upload()).status).toBe(201)
@@ -277,6 +288,23 @@ describe('rotas de devolução', () => {
     expect((await req(`/store/me/orders/${order.id}/confirm-return`, { method: 'POST' }, storeToken)).status).toBe(409)
     const again = await testDb.select().from(returnEvidence)
     for (const row of again) expect(row.expiresAt.getTime()).toBe(returnedAt.getTime() + 90 * 86_400_000)
+  })
+
+  it('rejeita upload que estoura a quota privada da Store e remove o objeto do perdedor', async () => {
+    // Preenche a quota privada mínima (5 MiB) com evidência ativa de outro pedido da Store.
+    const filler = await failedOrder()
+    await testDb.insert(returnEvidence).values({
+      orderId: filler.id, objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`,
+      contentType: 'image/webp', sizeBytes: 5_242_880, expiresAt: new Date(Date.now() + 86_400_000),
+    })
+    const order = await failedOrder()
+    const res = await app.request(`/driver/orders/${order.id}/return-photo`, {
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${driverToken}` },
+    }, { ...env, PRIVATE_EVIDENCE_QUOTA_BYTES: '5242880' })
+    expect(res.status).toBe(409)
+    // O objeto recém-gravado foi compensado; só a evidência-filler permanece.
+    expect(evidenceDelete).toHaveBeenCalledTimes(1)
+    expect(await testDb.select().from(returnEvidence)).toHaveLength(1)
   })
 
   it('rate-limits return photo before reading body or writing R2', async () => {
@@ -297,12 +325,12 @@ describe('rotas de devolução', () => {
     const order = await failedOrder()
     // Ocupa um slot: sobra exatamente um para a corrida (tombstones também contam).
     await testDb.insert(returnEvidence).values({
-      orderId: order.id, objectKey: 'returns/seed.jpg', contentType: 'image/jpeg',
+      orderId: order.id, objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`, contentType: 'image/webp',
       sizeBytes: 3, expiresAt: new Date(Date.now() + 86_400_000),
     })
     const responses = await Promise.all(Array.from({ length: 2 }, () => req(
       `/driver/orders/${order.id}/return-photo`,
-      { method: 'PUT', body: new Uint8Array([1]), headers: { 'Content-Type': 'image/jpeg' } },
+      { method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg' } },
       driverToken,
     )))
     expect(responses.map((response) => response.status).sort()).toEqual([201, 400])

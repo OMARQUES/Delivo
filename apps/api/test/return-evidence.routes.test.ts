@@ -65,7 +65,7 @@ async function failedOrder(over: Partial<typeof orders.$inferInsert> = {}) {
 
 async function seedEvidence(orderId: string, over: Partial<typeof returnEvidence.$inferInsert> = {}) {
   const [row] = await testDb.insert(returnEvidence).values({
-    orderId, objectKey: `returns/${crypto.randomUUID()}.jpg`, contentType: 'image/jpeg',
+    orderId, objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`, contentType: 'image/webp',
     sizeBytes: 3, expiresAt: new Date(Date.now() + 86_400_000), ...over,
   }).returning()
   return row!
@@ -118,7 +118,7 @@ describe('GET /return-evidence/:evidenceId — authorized reads', () => {
     const { order, evidence } = await activeEvidence()
     const res = await req(`/return-evidence/${evidence.id}`, driverToken)
     expect(res.status).toBe(200)
-    expect(res.headers.get('content-type')).toBe('image/jpeg')
+    expect(res.headers.get('content-type')).toBe('image/webp')
     expect(res.headers.get('content-length')).toBe('3')
     expect(res.headers.get('content-disposition')).toBe('inline; filename="evidence"')
     expect(res.headers.get('cache-control')).toBe('private, no-store')

@@ -15,16 +15,11 @@ export const RETURN_EVIDENCE_MAX_SIZE_BYTES = 5 * 1024 * 1024
 export const RETURN_EVIDENCE_SLOT_LIMIT = 2
 
 /**
- * Allowlist de Content-Type declarado → extensão validada da chave interna.
- * Validação de conteúdo (magic bytes) é escopo do SEC-UPLOAD-01, não daqui.
+ * SEC-UPLOAD-01: após o boundary central de upload, a evidência é sempre um WebP
+ * canônico. O tipo declarado do request é validado/normalizado pelo `normalizeUserImage`;
+ * aqui o Content-Type armazenado e exposto no descritor é invariavelmente `image/webp`.
  */
-export const RETURN_EVIDENCE_CONTENT_TYPE_EXTENSIONS = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-} as const
-
-export type ReturnEvidenceContentType = keyof typeof RETURN_EVIDENCE_CONTENT_TYPE_EXTENSIONS
+export type ReturnEvidenceContentType = 'image/webp'
 
 const DAY_MS = 86_400_000
 

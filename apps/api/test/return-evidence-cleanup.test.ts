@@ -54,7 +54,7 @@ async function seedOrder() {
 async function seedEvidence(over: Partial<typeof returnEvidence.$inferInsert> = {}) {
   const order = await seedOrder()
   const [evidence] = await testDb.insert(returnEvidence).values({
-    orderId: order.id, objectKey: `returns/${crypto.randomUUID()}.jpg`, contentType: 'image/jpeg',
+    orderId: order.id, objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`, contentType: 'image/webp',
     sizeBytes: 3, expiresAt: new Date(Date.now() - 1_000), ...over,
   }).returning()
   return evidence!

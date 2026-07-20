@@ -1,6 +1,7 @@
-import { and, asc, count, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
+import { and, asc, count, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { orders, returnEvidence, stores, users } from '../db/schema'
+import { quotaExceededError } from '../uploads/image-normalizer'
 import { addEvent } from './order-events'
 import { recordReturnLedger } from './finance.service'
 import { enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
@@ -47,6 +48,7 @@ export async function markDriverReturned(db: Db, driverUserId: string, orderId: 
 export async function getDriverPendingReturn(db: Db, driverUserId: string, orderId: string) {
   const [order] = await db.select({
     id: orders.id,
+    storeId: orders.storeId,
   }).from(orders).where(and(
     eq(orders.id, orderId),
     eq(orders.driverId, driverUserId),
@@ -91,6 +93,7 @@ export async function countOrderReturnEvidence(db: Db, orderId: string): Promise
  */
 export async function attachReturnEvidence(db: Db, input: {
   driverUserId: string
+  storeId: string
   orderId: string
   evidenceId: string
   objectKey: string
@@ -98,21 +101,39 @@ export async function attachReturnEvidence(db: Db, input: {
   sizeBytes: number
   now: Date
   retentionDays: number
+  privateQuotaBytes: number
 }): Promise<ReturnEvidenceDescriptor> {
   return db.transaction(async (tx) => {
+    // SEC-UPLOAD-01: Store-first lock — mesma ordem das rotas públicas — serializa a
+    // quota privada da Store contra uploads concorrentes em pedidos diferentes.
+    const [store] = await tx.select({ id: stores.id }).from(stores)
+      .where(eq(stores.id, input.storeId)).for('update')
+    if (!store) throw new ReturnError('Devolução pendente não encontrada', 404)
+
     const [order] = await tx.select({ id: orders.id }).from(orders).where(and(
       eq(orders.id, input.orderId),
+      eq(orders.storeId, input.storeId),
       eq(orders.driverId, input.driverUserId),
       inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']),
       isNotNull(orders.returnPendingAt),
       isNull(orders.returnedAt),
     )).for('update')
     if (!order) throw new ReturnError('Devolução pendente não encontrada', 404)
+
     const [slot] = await tx.select({ total: count() }).from(returnEvidence)
       .where(eq(returnEvidence.orderId, input.orderId))
     if ((slot?.total ?? 0) >= RETURN_EVIDENCE_SLOT_LIMIT) {
       throw new ReturnError(`Devolução aceita no máximo ${RETURN_EVIDENCE_SLOT_LIMIT} imagens`, 400)
     }
+
+    // Quota privada = evidência ativa (retida) dos pedidos desta Store; tombstones não contam.
+    const [usage] = await tx
+      .select({ total: sql<string>`coalesce(sum(${returnEvidence.sizeBytes}), 0)` })
+      .from(returnEvidence)
+      .innerJoin(orders, eq(returnEvidence.orderId, orders.id))
+      .where(and(eq(orders.storeId, input.storeId), isNull(returnEvidence.deletedAt)))
+    if (Number(usage?.total ?? 0) + input.sizeBytes > input.privateQuotaBytes) throw quotaExceededError()
+
     const [row] = await tx.insert(returnEvidence).values({
       id: input.evidenceId,
       orderId: input.orderId,
