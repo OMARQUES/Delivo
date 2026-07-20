@@ -79,12 +79,24 @@ describe('PwnedPasswordsChecker adapter', () => {
     expect(await absent.assess(PW)).toBe('NONE')
   })
 
+  it('accepts a valid padded range with more than 2,000 suffixes', async () => {
+    const suffix = (await sha1Upper(PW)).slice(5)
+    const rows = Array.from({ length: 2_001 }, (_value, index) => (
+      `${index.toString(16).toUpperCase().padStart(35, '0')}:0`
+    )).filter((row) => !row.startsWith(`${suffix}:`))
+    rows.push(`${suffix}:7`)
+    const checker = new PwnedPasswordsChecker({
+      fetch: (async () => textResponse(rows.join('\r\n'))) as unknown as typeof fetch,
+    })
+
+    await expect(checker.assess(PW)).resolves.toBe('PWNED')
+  })
+
   it.each([
     ['timeout', () => Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), 'TIMEOUT'],
     ['network', () => Promise.reject(new Error('econnreset')), 'NETWORK'],
     ['non-200', () => Promise.resolve(textResponse('whatever', 503)), 'HTTP'],
-    ['oversize body', () => Promise.resolve(textResponse('A'.repeat(128 * 1024 + 1))), 'OVERSIZE'],
-    ['too many lines', () => Promise.resolve(textResponse(Array.from({ length: 1201 }, (_v, i) => `${i.toString(16).toUpperCase().padStart(35, '0')}:1`).join('\n'))), 'OVERSIZE'],
+    ['oversize body', () => Promise.resolve(textResponse('A'.repeat(512 * 1024 + 1))), 'OVERSIZE'],
     ['invalid suffix', () => Promise.resolve(textResponse('not-a-valid-suffix:1')), 'MALFORMED'],
     ['invalid count', () => Promise.resolve(textResponse('0000000000000000000000000000000000A:notnum')), 'MALFORMED'],
     ['malformed line', () => Promise.resolve(textResponse('no-colon-here')), 'MALFORMED'],

@@ -1124,6 +1124,47 @@ missing-pepper sanitized `503`, login/rehash/reset behavior, and an aggregate DB
 every PASSWORD row uses `pwd$v1$pbkdf2-sha256$600000$p1$`. No reset, provider call, deploy,
 or external smoke was performed as part of implementation.
 
+### SEC-PASSWORD-COR-01 — Accept current HIBP range responses
+
+**Status:** `DONE`
+**Priority:** P0, corrective dependency of `SEC-PASSWORD-01`
+**Implementation plan:**
+[`2026-07-20-hibp-range-response-correction.md`](superpowers/plans/2026-07-20-hibp-range-response-correction.md).
+
+**Objective:** stop classifying valid, padded Pwned Passwords range responses as
+oversized merely because the current HIBP corpus returns more than 1,200 suffixes.
+
+**Verified root cause (2026-07-20):** the adapter has a hard 1,200-line ceiling.
+A direct API probe returned 2,066 valid lines and a probe executed inside local
+`workerd` returned HTTP 200 with 2,612 lines in 111 ms. Therefore no HIBP key,
+account, domain, Worker header workaround, or longer timeout is required. The
+previous `NETWORK` warning was not reproduced and remains a valid transient
+fail-open condition.
+
+**Scope and invariants:** remove the stale line-count ceiling, increase the
+streaming byte ceiling to 512 KiB, and retain canonical suffix/count validation,
+duplicate-conflict detection, k-anonymity, `Add-Padding`, honest `User-Agent`,
+three-second deadline, no retry/key, sanitized failure logs, and fail-open
+behavior. Do not add cache, Queue, provider credentials, password logging, or
+incremental browser queries.
+
+**Acceptance criteria:**
+
+- [x] A valid response with more than 2,000 lines can return `PWNED` or `NONE`.
+- [x] A response above 512 KiB remains bounded and fails open as `OVERSIZE`.
+- [x] Malformed lines, unsafe counts and conflicting duplicates still fail open.
+- [x] Only the five-character SHA-1 prefix leaves the Worker; full password/hash,
+      prefix, provider body and count remain absent from logs and persistence.
+- [x] Focused password tests, API suite, typecheck, lint and diff-check pass.
+
+**Verification evidence (2026-07-20):** TDD reproduziu RED com uma resposta
+canônica acima de 2.000 sufixos e GREEN após remover apenas o teto obsoleto de
+linhas. Testes focados **18/18**, suíte API **1.180/1.180**, API typecheck,
+workspace lint e `git diff --check` passaram. Smoke externo read-only retornou
+`PWNED` para uma senha pública conhecida e `NONE` para a frase de prova; probe
+separado dentro de `workerd` retornou HTTP 200, 2.612 linhas e aproximadamente
+100 KiB. Nenhum reset, cadastro, deploy, segredo ou mutação externa foi feito.
+
 ### SEC-SESSIONS-01 — Session/device lifecycle
 
 **Status:** `READY`

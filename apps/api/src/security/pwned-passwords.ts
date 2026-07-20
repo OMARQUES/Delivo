@@ -24,8 +24,7 @@ export interface PasswordRiskChecker {
 const HIBP_URL = 'https://api.pwnedpasswords.com/range/'
 const HIBP_USER_AGENT = 'Delivo-Password-Modernization/1.0'
 const HIBP_TIMEOUT_MS = 3_000
-const MAX_BODY_BYTES = 128 * 1024
-const MAX_LINES = 1_200
+const MAX_BODY_BYTES = 512 * 1024
 const SUFFIX_RE = /^[0-9A-F]{35}$/
 const COUNT_RE = /^[0-9]+$/
 
@@ -65,7 +64,6 @@ async function readCappedText(response: Response): Promise<string | null> {
 /** Parseia o corpo do range; retorna o count do sufixo, ou lança se malformado. */
 function suffixCount(body: string, suffix: string): number {
   const lines = body.split(/\r?\n/).filter((line) => line.length > 0)
-  if (lines.length > MAX_LINES) throw new Error('OVERSIZE_LINES')
   const seen = new Map<string, number>()
   let match = 0
   for (const line of lines) {
@@ -112,8 +110,8 @@ export class PwnedPasswordsChecker implements PasswordRiskChecker {
 
       try {
         return suffixCount(body, suffix) > 0 ? 'PWNED' : 'NONE'
-      } catch (error) {
-        warn(error instanceof Error && error.message === 'OVERSIZE_LINES' ? 'OVERSIZE' : 'MALFORMED')
+      } catch {
+        warn('MALFORMED')
         return 'UNAVAILABLE'
       }
     } catch (error) {
