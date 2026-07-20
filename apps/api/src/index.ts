@@ -18,6 +18,7 @@ import { dispatchDuePushOutbox } from './push/outbox.service'
 import { expireDueAmendments } from './services/amendment.service'
 import { closeExpiredOffers } from './services/offer.service'
 import { runReturnEvidenceCleanup } from './services/return-evidence-cleanup.service'
+import { orphanSummaryHasActivity, reconcileUploadOrphans } from './uploads/orphan-reconciliation.service'
 import { resolveReturnEvidenceRetentionDays } from './services/return-evidence-config'
 
 function emailFailureClass(error: unknown): string {
@@ -83,6 +84,16 @@ export default {
         }
       } catch {
         console.error('cron: falha na limpeza de evidência privada', { failureClass: 'UNEXPECTED' })
+      }
+      try {
+        // SEC-UPLOAD-01: reconcilia órfãos R2 dos três prefixos v1 (uma página por escopo).
+        // Estágio isolado — sua falha não impede push/pagamento/demais estágios.
+        const orphans = await reconcileUploadOrphans({
+          db, publicBucket: env.BUCKET, evidenceBucket: env.EVIDENCE_BUCKET, now,
+        })
+        if (orphanSummaryHasActivity(orphans)) console.log('cron: órfãos de upload reconciliados', orphans)
+      } catch {
+        console.error('cron: falha na reconciliação de órfãos', { failureClass: 'UNEXPECTED' })
       }
       const push = await dispatchDuePushOutbox(db, env, {
         limit: 10,

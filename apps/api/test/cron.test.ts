@@ -254,6 +254,27 @@ describe('scheduled identity maintenance', () => {
     expect(scheduledClientEnd).toHaveBeenCalledTimes(1)
   })
 
+  it('reconciles aged upload orphans in the scheduled handler as an isolated stage', async () => {
+    const oldKey = `logos/v1/${crypto.randomUUID()}.webp`
+    const publicDelete = vi.fn(async () => undefined)
+    const publicList = vi.fn(async (o: { prefix: string }) => (o.prefix === 'logos/v1/'
+      ? { objects: [{ key: oldKey, uploaded: new Date(Date.now() - 25 * 60 * 60 * 1000), size: 10 }], truncated: false, delimitedPrefixes: [] }
+      : { objects: [], truncated: false, delimitedPrefixes: [] }))
+    const publicBucket = { list: publicList, delete: publicDelete } as unknown as R2Bucket
+    const evidenceBucket = {
+      list: vi.fn(async () => ({ objects: [], truncated: false, delimitedPrefixes: [] })),
+      delete: vi.fn(async () => undefined),
+    } as unknown as R2Bucket
+
+    await worker.scheduled({ scheduledTime: Date.now() } as ScheduledEvent, cronEnv({
+      BUCKET: publicBucket, EVIDENCE_BUCKET: evidenceBucket,
+    }))
+
+    // O órfão antigo e sem referência foi apagado; o cron encerrou normalmente.
+    expect(publicDelete).toHaveBeenCalledWith(oldKey)
+    expect(scheduledClientEnd).toHaveBeenCalledTimes(1)
+  })
+
   it('does not resolve email configuration when no outbox row is due', async () => {
     await truncateAll()
     const fetchSpy = vi.fn<typeof fetch>()
