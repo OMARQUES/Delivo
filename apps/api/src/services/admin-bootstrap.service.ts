@@ -93,6 +93,66 @@ async function assertPasswordProvider(
   return provider.passwordHash
 }
 
+type BootstrapPreflight =
+  | { kind: 'CREATE'; passwordHash: string }
+  | { kind: 'EXISTING'; adminId: string; passwordHash: string }
+
+/**
+ * Faz todo trabalho externo/caro antes do advisory lock. Risco + hash só existem no
+ * primeiro cadastro. Em reruns, a senha armazenada é verificada fora da transação;
+ * HIBP nunca participa porque nenhuma credencial nova será definida.
+ */
+async function prepareBootstrap(
+  db: Db,
+  input: BootstrapAdminInput,
+  ctx: BootstrapContext,
+): Promise<BootstrapPreflight> {
+  const admins = await db.select().from(users)
+    .where(eq(users.role, 'ADMIN'))
+    .orderBy(users.createdAt, users.id)
+    .limit(2)
+  if (admins.length > 1) fail('BOOTSTRAP_UNAVAILABLE')
+
+  const existing = admins[0]
+  if (!existing) {
+    const { normalizedPassword } = await assertPasswordMayBeSet({
+      password: input.password,
+      role: 'ADMIN',
+      acceptPasswordRisk: ctx.acceptPasswordRisk,
+      checker: ctx.security.riskChecker,
+    })
+    return {
+      kind: 'CREATE',
+      passwordHash: await hashPassword(normalizedPassword, ctx.security.hash),
+    }
+  }
+  if (existing.email !== input.email || existing.registrationSource !== 'BOOTSTRAP') {
+    fail('BOOTSTRAP_UNAVAILABLE')
+  }
+
+  const [provider] = await db.select({ passwordHash: authProviders.passwordHash })
+    .from(authProviders)
+    .where(and(
+      eq(authProviders.userId, existing.id),
+      eq(authProviders.provider, 'PASSWORD'),
+    ))
+    .limit(1)
+  if (!provider?.passwordHash) fail('BOOTSTRAP_UNAVAILABLE')
+
+  if (!(await verifyPassword(input.password, provider.passwordHash, ctx.security.hash)).valid) {
+    fail('BOOTSTRAP_UNAVAILABLE')
+  }
+  if (existing.status === 'ACTIVE') {
+    assertActiveBootstrapAdmin(existing)
+  } else {
+    if (
+      existing.status !== 'PENDING_EMAIL'
+      || existing.emailVerifiedAt
+    ) fail('BOOTSTRAP_UNAVAILABLE')
+  }
+  return { kind: 'EXISTING', adminId: existing.id, passwordHash: provider.passwordHash }
+}
+
 export async function bootstrapAdmin(
   db: Db,
   rawInput: BootstrapAdminInput,
@@ -100,15 +160,7 @@ export async function bootstrapAdmin(
 ): Promise<BootstrapAdminResult> {
   const input = normalizeInput(rawInput)
   const now = contextNow(ctx)
-
-  // SEC-PASSWORD-01: aviso de risco anulável + hash fora da transação (nunca sob o lock).
-  const { normalizedPassword } = await assertPasswordMayBeSet({
-    password: input.password,
-    role: 'ADMIN',
-    acceptPasswordRisk: ctx.acceptPasswordRisk,
-    checker: ctx.security.riskChecker,
-  })
-  const precomputedHash = await hashPassword(normalizedPassword, ctx.security.hash)
+  const preflight = await prepareBootstrap(db, input, ctx)
 
   try {
     return await db.transaction(async (tx) => {
@@ -122,13 +174,12 @@ export async function bootstrapAdmin(
       if (admins.length > 1) fail('BOOTSTRAP_UNAVAILABLE')
 
       const existing = admins[0]
-      if (!existing) {
+      if (!existing && preflight.kind === 'CREATE') {
         const [emailOwner] = await tx.select({ id: users.id }).from(users)
           .where(sql`lower(${users.email}) = ${input.email}`)
           .limit(1)
         if (emailOwner) fail('BOOTSTRAP_UNAVAILABLE')
 
-        const passwordHash = precomputedHash
         const [admin] = await tx.insert(users).values({
           name: input.name,
           email: input.email,
@@ -145,7 +196,7 @@ export async function bootstrapAdmin(
         await tx.insert(authProviders).values({
           userId: admin.id,
           provider: 'PASSWORD',
-          passwordHash,
+          passwordHash: preflight.passwordHash,
           createdAt: now,
           updatedAt: now,
         })
@@ -172,12 +223,20 @@ export async function bootstrapAdmin(
         return { state: 'CREATED', outboxId }
       }
 
+      // Outro bootstrap venceu entre preflight e advisory lock: não troca de modo nem
+      // reaproveita um hash calculado para uma identidade diferente.
+      if (!existing || preflight.kind !== 'EXISTING' || existing.id !== preflight.adminId) {
+        fail('BOOTSTRAP_UNAVAILABLE')
+      }
+
       if (existing.email !== input.email || existing.registrationSource !== 'BOOTSTRAP') {
         fail('BOOTSTRAP_UNAVAILABLE')
       }
       if (existing.status === 'ACTIVE') {
         assertActiveBootstrapAdmin(existing)
-        await assertPasswordProvider(tx, existing.id)
+        if (await assertPasswordProvider(tx, existing.id) !== preflight.passwordHash) {
+          fail('BOOTSTRAP_UNAVAILABLE')
+        }
         return { state: 'ALREADY_ACTIVE', outboxId: null }
       }
 
@@ -198,7 +257,9 @@ export async function bootstrapAdmin(
       if (!lockedAdmin || lockedAdmin.email !== input.email) fail('BOOTSTRAP_UNAVAILABLE')
       if (lockedAdmin.status === 'ACTIVE') {
         assertActiveBootstrapAdmin(lockedAdmin)
-        await assertPasswordProvider(tx, lockedAdmin.id)
+        if (await assertPasswordProvider(tx, lockedAdmin.id) !== preflight.passwordHash) {
+          fail('BOOTSTRAP_UNAVAILABLE')
+        }
         return { state: 'ALREADY_ACTIVE', outboxId: null }
       }
       if (
@@ -208,7 +269,7 @@ export async function bootstrapAdmin(
       ) fail('BOOTSTRAP_UNAVAILABLE')
 
       const passwordHash = await assertPasswordProvider(tx, lockedAdmin.id)
-      if (!(await verifyPassword(input.password, passwordHash, ctx.security.hash)).valid) fail('BOOTSTRAP_UNAVAILABLE')
+      if (passwordHash !== preflight.passwordHash) fail('BOOTSTRAP_UNAVAILABLE')
       if (now.getTime() < currentChallenge.createdAt.getTime() + RESEND_COOLDOWN_MS) {
         fail('RESEND_TOO_SOON')
       }

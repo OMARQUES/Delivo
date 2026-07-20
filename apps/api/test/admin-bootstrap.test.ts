@@ -42,6 +42,7 @@ import { confirmEmailFlow } from '../src/services/registration.service'
 import { loginUser } from '../src/services/auth.service'
 import { deriveAuthCode } from '../src/security/auth-code'
 import { verifyPassword } from '../src/lib/password'
+import type { PasswordRiskChecker } from '../src/security/pwned-passwords'
 
 const NOW = new Date('2026-07-13T15:00:00.000Z')
 const AUTH_CODE_SECRET = 'bootstrap-auth-code-secret-with-enough-entropy'
@@ -54,6 +55,18 @@ const input: BootstrapAdminInput = {
 
 function context(now = NOW, requestId = crypto.randomUUID()) {
   return { authCodeSecret: AUTH_CODE_SECRET, requestId, now, security: TEST_PASSWORD_SECURITY, acceptPasswordRisk: true }
+}
+
+function contextWithRiskChecker(
+  assess: PasswordRiskChecker['assess'],
+  now = NOW,
+  requestId = crypto.randomUUID(),
+) {
+  return {
+    ...context(now, requestId),
+    acceptPasswordRisk: false,
+    security: { ...TEST_PASSWORD_SECURITY, riskChecker: { assess } },
+  }
 }
 
 async function challengeCode(challengeId: string) {
@@ -256,6 +269,68 @@ describe('bootstrapAdmin', () => {
     expect(await testDb.$count(authProviders)).toBe(1)
     expect(await testDb.$count(authChallenges)).toBe(1)
     expect(await testDb.$count(emailOutbox)).toBe(1)
+  })
+
+  it('does not reassess password risk when an active ADMIN rerun sets no password', async () => {
+    await bootstrapAdmin(testDb, input, context())
+    const [challenge] = await testDb.select().from(authChallenges)
+    await confirmEmailFlow(testDb, {
+      verificationId: challenge!.id,
+      code: await challengeCode(challenge!.id),
+    }, { ...context(), jwtSecret: JWT_SECRET })
+    const assess = vi.fn(async () => 'PWNED' as const)
+
+    await expect(bootstrapAdmin(testDb, input, contextWithRiskChecker(
+      assess,
+      new Date(NOW.getTime() + 60_000),
+    ))).resolves.toEqual({ state: 'ALREADY_ACTIVE', outboxId: null })
+    expect(assess).not.toHaveBeenCalled()
+  })
+
+  it('still authenticates an active ADMIN rerun with the stored password', async () => {
+    await bootstrapAdmin(testDb, input, context())
+    const [challenge] = await testDb.select().from(authChallenges)
+    await confirmEmailFlow(testDb, {
+      verificationId: challenge!.id,
+      code: await challengeCode(challenge!.id),
+    }, { ...context(), jwtSecret: JWT_SECRET })
+
+    await expect(bootstrapAdmin(testDb, { ...input, password: 'wrong-admin-password' }, context(
+      new Date(NOW.getTime() + 60_000),
+      crypto.randomUUID(),
+    ))).rejects.toMatchObject({ code: 'BOOTSTRAP_UNAVAILABLE' })
+  })
+
+  it('performs pending password verification before entering the bootstrap transaction', async () => {
+    await bootstrapAdmin(testDb, input, context())
+    const [challenge] = await testDb.select().from(authChallenges)
+    await testDb.update(authChallenges).set({
+      createdAt: new Date(NOW.getTime() - 61_000),
+    }).where(eq(authChallenges.id, challenge!.id))
+
+    let insideTransaction = false
+    const derivationPhases: boolean[] = []
+    const deriveBits = crypto.subtle.deriveBits.bind(crypto.subtle)
+    vi.spyOn(crypto.subtle, 'deriveBits').mockImplementation(async (...args) => {
+      derivationPhases.push(insideTransaction)
+      return deriveBits(...args)
+    })
+    const db = {
+      transaction: <T>(callback: Parameters<typeof testDb.transaction<T>>[0]) => testDb.transaction(async (tx) => {
+        insideTransaction = true
+        try {
+          return await callback(tx)
+        } finally {
+          insideTransaction = false
+        }
+      }),
+      select: testDb.select.bind(testDb),
+    } as typeof testDb
+
+    await expect(bootstrapAdmin(db, input, context(NOW, crypto.randomUUID())))
+      .resolves.toMatchObject({ state: 'RESENT' })
+    expect(derivationPhases.length).toBeGreaterThan(0)
+    expect(derivationPhases).not.toContain(true)
   })
 
   it('rejects a second ADMIN identity', async () => {

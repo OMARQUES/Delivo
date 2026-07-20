@@ -6,6 +6,20 @@ import { createActiveStoreTestFixture, createTestSession, migrateTestDb, truncat
 const verifyTurnstileMock = vi.hoisted(() => vi.fn(async () => undefined))
 const sendEmailMock = vi.hoisted(() => vi.fn(async () => ({ providerMessageId: 'email-test-id' })))
 const hashPasswordCall = vi.hoisted(() => vi.fn())
+const routeTestPepper = vi.hoisted(() => 'A'.repeat(43))
+
+vi.mock('../src/security/password-config', async () => {
+  const actual = await vi.importActual<typeof import('../src/security/password-config')>('../src/security/password-config')
+  return {
+    ...actual,
+    resolvePasswordHashConfig: (value: string | undefined) => {
+      const resolved = actual.resolvePasswordHashConfig(value)
+      return value === routeTestPepper
+        ? { ...resolved, currentIterations: 1_000, minimumAcceptedIterations: 1_000 }
+        : resolved
+    },
+  }
+})
 
 vi.mock('../src/db/client', async () => {
   const actual = await vi.importActual<typeof import('../src/db/client')>('../src/db/client')
@@ -59,9 +73,9 @@ import { resolvePasswordHashConfig } from '../src/security/password-config'
 import { deriveAuthCode } from '../src/security/auth-code'
 import { provisionStoreWithOwner } from '../src/services/store-provisioning.service'
 
-const ROUTE_TEST_PEPPER = 'A'.repeat(43) // base64url de 32 bytes (válido)
-// Config de PRODUÇÃO (600k) com o mesmo pepper do env: usuários semeados ficam logáveis
-// pela rota (que resolve a config de produção). Poucos usuários semeiam senha, então OK.
+const ROUTE_TEST_PEPPER = routeTestPepper // base64url de 32 bytes (válido)
+// Esta suíte injeta 1k iterações apenas para o pepper sentinela acima. O primitivo
+// mantém cobertura real de 600k em password.test.ts; produção nunca recebe este mock.
 const ROUTE_TEST_HASH_CONFIG = resolvePasswordHashConfig(ROUTE_TEST_PEPPER)
 const env = {
   APP_ENV: 'local' as const,
@@ -220,6 +234,20 @@ async function storeActivationFlow() {
 }
 
 describe('POST /auth/register', () => {
+  it('fails closed on missing pepper before Turnstile, rate-limit mutation, hashing, or identity writes', async () => {
+    const response = await postWithEnv('/auth/register', ana, { PASSWORD_PEPPER_V1: undefined })
+
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: 'Serviço de senha temporariamente indisponível.',
+      code: 'PASSWORD_SECURITY_UNAVAILABLE',
+    })
+    expect(verifyTurnstileMock).not.toHaveBeenCalled()
+    expect(hashPasswordCall).not.toHaveBeenCalled()
+    expect(await testDb.select().from(pendingRegistrations)).toHaveLength(0)
+    expect(await testDb.select().from(emailOutbox)).toHaveLength(0)
+  })
+
   it('returns only a detached 202 verification flow', async () => {
     const res = await post('/auth/register', ana)
     expect(res.status).toBe(202)
@@ -308,6 +336,26 @@ describe('POST /auth/register', () => {
     const res = await post('/auth/register', { ...ana, password: 'password', acceptPasswordRisk: true })
     expect(res.status).toBe(202)
     expect(await testDb.select().from(pendingRegistrations)).toHaveLength(1)
+  })
+})
+
+describe('password warning OpenAPI contract', () => {
+  it('documents generic 409 warnings and fail-closed 503 responses without risk details', async () => {
+    const response = await app.request('/openapi.json', {}, env)
+    expect(response.status).toBe(200)
+    const document = await response.json() as {
+      paths: Record<string, Record<string, { responses: Record<string, unknown> }>>
+    }
+
+    for (const path of ['/auth/register', '/auth/recovery/reset', '/auth/password-setup']) {
+      expect(document.paths[path]?.post?.responses).toHaveProperty('409')
+      expect(document.paths[path]?.post?.responses).toHaveProperty('503')
+    }
+    expect(document.paths['/auth/login']?.post?.responses).toHaveProperty('503')
+    const serialized = JSON.stringify(document.paths)
+    expect(serialized).not.toContain('KNOWN_LOCAL')
+    expect(serialized).not.toContain('PWNED')
+    expect(serialized).not.toContain('count')
   })
 })
 

@@ -4,10 +4,10 @@ import path from 'node:path'
 import { eq, and } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
-import { hashPassword } from '../lib/password'
 import { resolvePasswordHashConfig, type PasswordHashConfig } from '../security/password-config'
 import * as schema from './schema'
 import { DEMO_OPENING_HOURS, parseDemoAccounts, type DemoAccount } from './demo-seed-config'
+import { hashDemoAccountPasswords } from './demo-seed-passwords'
 
 // SEC-PASSWORD-01: seed local-only. Requer o pepper e usa o mesmo primitivo; pode
 // pular o aviso HIBP porque sua fixture ignorada é controlada pelo operador.
@@ -34,7 +34,11 @@ function accountMap(accounts: DemoAccount[]): Map<string, DemoAccount> {
   return map
 }
 
-async function ensureUser(tx: Parameters<Parameters<Db['transaction']>[0]>[0], account: DemoAccount) {
+async function ensureUser(
+  tx: Parameters<Parameters<Db['transaction']>[0]>[0],
+  account: DemoAccount,
+  passwordHash: string,
+) {
   const [existing] = await tx.select().from(schema.users).where(eq(schema.users.email, account.email)).limit(1)
   const now = new Date()
   if (existing && existing.role !== account.role) {
@@ -54,7 +58,6 @@ async function ensureUser(tx: Parameters<Parameters<Db['transaction']>[0]>[0], a
   }).returning())[0]
   if (!user) throw new Error(`DEMO_ACCOUNT_CREATE_FAILED_${account.key}`)
 
-  const passwordHash = await hashPassword(account.password, demoHashConfig)
   const [provider] = await tx.select().from(schema.authProviders).where(and(
     eq(schema.authProviders.userId, user.id),
     eq(schema.authProviders.provider, 'PASSWORD'),
@@ -79,19 +82,22 @@ async function main(): Promise<void> {
   }
   const databaseUrl = requiredEnv('DATABASE_URL')
   demoHashConfig = resolvePasswordHashConfig(requiredEnv('PASSWORD_PEPPER_V1'))
-  const accounts = accountMap(parseDemoAccounts(await readFile(DEMO_FILE, 'utf8')))
+  const parsedAccounts = parseDemoAccounts(await readFile(DEMO_FILE, 'utf8'))
+  const accounts = accountMap(parsedAccounts)
+  // PBKDF2/600k nunca roda sob a transação que cria todo o cenário demo.
+  const passwordHashes = await hashDemoAccountPasswords(parsedAccounts, demoHashConfig)
   const client = postgres(databaseUrl, { max: 1, fetch_types: false })
   const db = drizzle(client, { schema })
 
   try {
     const result = await db.transaction(async (tx) => {
-      const admin = await ensureUser(tx, accounts.get('admin')!)
-      const customerA = await ensureUser(tx, accounts.get('customer_a')!)
-      const customerB = await ensureUser(tx, accounts.get('customer_b')!)
-      const storeOwnerA = await ensureUser(tx, accounts.get('store_a')!)
-      const storeOwnerB = await ensureUser(tx, accounts.get('store_b')!)
-      const driverA = await ensureUser(tx, accounts.get('driver_a')!)
-      const driverB = await ensureUser(tx, accounts.get('driver_b')!)
+      const admin = await ensureUser(tx, accounts.get('admin')!, passwordHashes.get('admin')!)
+      const customerA = await ensureUser(tx, accounts.get('customer_a')!, passwordHashes.get('customer_a')!)
+      const customerB = await ensureUser(tx, accounts.get('customer_b')!, passwordHashes.get('customer_b')!)
+      const storeOwnerA = await ensureUser(tx, accounts.get('store_a')!, passwordHashes.get('store_a')!)
+      const storeOwnerB = await ensureUser(tx, accounts.get('store_b')!, passwordHashes.get('store_b')!)
+      const driverA = await ensureUser(tx, accounts.get('driver_a')!, passwordHashes.get('driver_a')!)
+      const driverB = await ensureUser(tx, accounts.get('driver_b')!, passwordHashes.get('driver_b')!)
 
       const stores = []
       for (const [owner, values] of [

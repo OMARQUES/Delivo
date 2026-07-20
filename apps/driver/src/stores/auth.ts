@@ -138,9 +138,9 @@ export const useAuthStore = defineStore('auth', {
       const r = await api<AuthResponse>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, turnstileToken }) })
       this.setSession(r)
     },
-    async registerDriver(input: { name: string; phone: string; email: string; password: string; acceptedTerms: boolean; turnstileToken: string }) {
+    async registerDriver(input: { name: string; phone: string; email: string; password: string; acceptedTerms: boolean; turnstileToken: string; acceptPasswordRisk?: boolean }) {
       const flow = await api<VerificationFlow>('/auth/register', {
-        method: 'POST', body: JSON.stringify({ ...input, role: 'DRIVER' }),
+        method: 'POST', body: JSON.stringify({ ...input, role: 'DRIVER', acceptPasswordRisk: input.acceptPasswordRisk ?? false }),
       })
       saveVerificationTiming(flow)
       return flow

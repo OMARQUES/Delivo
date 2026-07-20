@@ -99,30 +99,30 @@ export class PwnedPasswordsChecker implements PasswordRiskChecker {
 
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
-    let response: Response
     try {
-      response = await this.fetchImpl(`${HIBP_URL}${prefix}`, {
+      const response = await this.fetchImpl(`${HIBP_URL}${prefix}`, {
         method: 'GET',
         headers: { 'Add-Padding': 'true', 'User-Agent': HIBP_USER_AGENT },
         signal: controller.signal,
       })
+      if (response.status !== 200) { warn('HTTP'); return 'UNAVAILABLE' }
+
+      const body = await readCappedText(response)
+      if (body === null) { warn('OVERSIZE'); return 'UNAVAILABLE' }
+
+      try {
+        return suffixCount(body, suffix) > 0 ? 'PWNED' : 'NONE'
+      } catch (error) {
+        warn(error instanceof Error && error.message === 'OVERSIZE_LINES' ? 'OVERSIZE' : 'MALFORMED')
+        return 'UNAVAILABLE'
+      }
     } catch (error) {
-      warn(error instanceof Error && error.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK')
+      warn(controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+        ? 'TIMEOUT'
+        : 'NETWORK')
       return 'UNAVAILABLE'
     } finally {
       clearTimeout(timer)
-    }
-
-    if (response.status !== 200) { warn('HTTP'); return 'UNAVAILABLE' }
-
-    const body = await readCappedText(response).catch(() => null)
-    if (body === null) { warn('OVERSIZE'); return 'UNAVAILABLE' }
-
-    try {
-      return suffixCount(body, suffix) > 0 ? 'PWNED' : 'NONE'
-    } catch (error) {
-      warn(error instanceof Error && error.message === 'OVERSIZE_LINES' ? 'OVERSIZE' : 'MALFORMED')
-      return 'UNAVAILABLE'
     }
   }
 }

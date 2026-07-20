@@ -68,6 +68,25 @@ describe('InitialPasswordSetupView', () => {
     expect(JSON.stringify(sessionStorage)).not.toContain(ticket)
   })
 
+  it('keeps the setup ticket while the user explicitly accepts a risky password', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Confirme o risco.', code: 'PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED' }), { status: 409 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useAuthStore()
+    store.$patch({ passwordSetupTicket: ticket, passwordSetupExpiresAt: expiresAt })
+    const wrapper = mountView()
+    await wrapper.get('input[autocomplete="new-password"]').setValue('passwordpassword')
+    await wrapper.get('[data-testid="password-confirmation"]').setValue('passwordpassword')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(store.passwordSetupTicket).toBe(ticket)
+    await wrapper.get('[aria-live="polite"] button:nth-of-type(2)').trigger('click')
+    await flushPromises()
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]!.body))).toMatchObject({ acceptPasswordRisk: true })
+    expect(store.passwordSetupTicket).toBeNull()
+  })
+
   it('declares setup route before store slug catch-all', async () => {
     const { router } = await import('../router')
     expect(router.resolve('/ativar-conta/senha').name).toBe('initial-password-setup')

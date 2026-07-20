@@ -110,6 +110,25 @@ const ResetTicketShape = z.object({
   resetTicket: z.string(),
   expiresAt: z.iso.datetime(),
 })
+const PasswordRiskWarningShape = z.object({
+  error: z.literal(PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED_MESSAGE),
+  code: z.literal('PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED'),
+})
+const PasswordSecurityUnavailableShape = z.object({
+  error: z.literal(PASSWORD_SECURITY_UNAVAILABLE_MESSAGE),
+  code: z.literal('PASSWORD_SECURITY_UNAVAILABLE'),
+})
+const PasswordRiskResponses = {
+  409: {
+    description: 'Senha conhecida requer confirmação explícita',
+    content: { 'application/json': { schema: PasswordRiskWarningShape } },
+  },
+  503: {
+    description: 'Configuração de senha indisponível',
+    content: { 'application/json': { schema: PasswordSecurityUnavailableShape } },
+  },
+} as const
+const PasswordSecurityUnavailableResponse = PasswordRiskResponses[503]
 
 function rethrow(e: unknown): never {
   if (e instanceof AuthError) throw new HTTPException(e.status, { message: e.message })
@@ -279,12 +298,12 @@ authRoutes.openapi(
     method: 'post',
     path: '/auth/recovery/reset',
     request: { body: { content: { 'application/json': { schema: ResetPasswordSchema } } } },
-    responses: { 204: { description: 'Senha alterada' } },
+    responses: { 204: { description: 'Senha alterada' }, ...PasswordRiskResponses },
   }),
   async (c) => {
     const input = c.req.valid('json')
-    await protectTicketUse(c, input.resetTicket)
     const security = passwordSecurity(c)
+    await protectTicketUse(c, input.resetTicket)
     await resetPassword(
       c.get('db'),
       input.resetTicket,
@@ -302,13 +321,16 @@ authRoutes.openapi(
     method: 'post',
     path: '/auth/register',
     request: { body: { content: { 'application/json': { schema: RegisterSchema } } } },
-    responses: { 202: { description: 'Verificação iniciada', content: { 'application/json': { schema: FlowShape } } } },
+    responses: {
+      202: { description: 'Verificação iniciada', content: { 'application/json': { schema: FlowShape } } },
+      ...PasswordRiskResponses,
+    },
   }),
   async (c) => {
     const input = c.req.valid('json')
+    const security = passwordSecurity(c)
     await protectRegistration(c, input)
     const email = emailDelivery(c)
-    const security = passwordSecurity(c)
     const started = await startRegistration(c.get('db'), input, identityContext(c, email.authCodeSecret), security)
       .catch(rethrow)
     if (started.outboxId) {
@@ -348,12 +370,12 @@ authRoutes.openapi(
     method: 'post',
     path: '/auth/password-setup',
     request: { body: { content: { 'application/json': { schema: PasswordSetupSchema } } } },
-    responses: { 204: { description: 'Senha inicial configurada' } },
+    responses: { 204: { description: 'Senha inicial configurada' }, ...PasswordRiskResponses },
   }),
   async (c) => {
     const input = c.req.valid('json')
-    await protectTicketUse(c, input.passwordSetupTicket)
     const security = passwordSecurity(c)
+    await protectTicketUse(c, input.passwordSetupTicket)
     await setupInitialPassword(
       c.get('db'),
       input.passwordSetupTicket,
@@ -410,12 +432,15 @@ authRoutes.openapi(
     method: 'post',
     path: '/auth/login',
     request: { body: { content: { 'application/json': { schema: LoginSchema } } } },
-    responses: { 200: { description: 'OK', content: { 'application/json': { schema: TokenResponse } } } },
+    responses: {
+      200: { description: 'OK', content: { 'application/json': { schema: TokenResponse } } },
+      503: PasswordSecurityUnavailableResponse,
+    },
   }),
   async (c) => {
     const input = c.req.valid('json')
-    await protectLogin(c, input)
     const config = passwordHashConfig(c)
+    await protectLogin(c, input)
     try {
       const result = await loginUser(c.get('db'), input, c.env.JWT_SECRET, config)
       await clearLoginFailures(c, input.email)

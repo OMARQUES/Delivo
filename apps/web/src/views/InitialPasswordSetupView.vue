@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { normalizePassword, passwordCodePointLength } from '@delivery/shared'
 import { useRouter } from 'vue-router'
 import type { ApiError } from '../lib/api'
 import { useAuthStore } from '../stores/auth'
@@ -12,13 +13,25 @@ const loading = ref(false)
 const redirecting = ref(false)
 const success = ref(false)
 const error = ref('')
+const riskWarning = ref(false)
+const passwordInput = ref<HTMLInputElement | null>(null)
+const normalizedPassword = computed(() => normalizePassword(password.value))
+const passwordsMatch = computed(() => normalizedPassword.value === normalizePassword(confirmation.value))
 
 const canSubmit = computed(() => (
-  password.value.length >= 15
-  && password.value.length <= 128
-  && password.value === confirmation.value
+  passwordCodePointLength(normalizedPassword.value) >= 15
+  && passwordCodePointLength(normalizedPassword.value) <= 128
+  && passwordsMatch.value
   && !loading.value
 ))
+
+watch([password, confirmation], () => { riskWarning.value = false })
+
+async function chooseAnotherPassword() {
+  riskWarning.value = false
+  await nextTick()
+  passwordInput.value?.focus()
+}
 
 function activeTicket(): string | null {
   const expiry = auth.passwordSetupExpiresAt
@@ -37,7 +50,7 @@ async function returnToGuidance() {
   })
 }
 
-async function submit() {
+async function submit(acceptPasswordRisk = false) {
   if (!activeTicket()) {
     await returnToGuidance()
     return
@@ -46,11 +59,15 @@ async function submit() {
   loading.value = true
   error.value = ''
   try {
-    await auth.setupInitialPassword(password.value)
+    await auth.setupInitialPassword(normalizedPassword.value, acceptPasswordRisk)
     password.value = ''
     confirmation.value = ''
     success.value = true
   } catch (cause) {
+    if ((cause as Partial<ApiError>).code === 'PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED') {
+      riskWarning.value = true
+      return
+    }
     if ((cause as Partial<ApiError>).code === 'FLOW_INVALID_OR_EXPIRED') {
       await returnToGuidance()
       return
@@ -75,13 +92,13 @@ onMounted(() => {
         Ir para o login
       </RouterLink>
     </template>
-    <form v-else-if="!redirecting && auth.passwordSetupTicket" class="mt-4 space-y-3" @submit.prevent="submit">
-      <p class="text-sm text-gray-600">Use de 15 a 128 caracteres. Senhas comuns não são aceitas.</p>
+    <form v-else-if="!redirecting && auth.passwordSetupTicket" class="mt-4 space-y-3" @submit.prevent="submit(false)">
+      <p class="text-sm text-gray-600">Use de 15 a 128 caracteres. Senhas conhecidas geram um aviso de segurança.</p>
       <input
+        ref="passwordInput"
         v-model="password"
         type="password"
         minlength="15"
-        maxlength="128"
         required
         autocomplete="new-password"
         placeholder="Nova senha"
@@ -92,13 +109,17 @@ onMounted(() => {
         data-testid="password-confirmation"
         type="password"
         minlength="15"
-        maxlength="128"
         required
         autocomplete="new-password"
         placeholder="Repita a nova senha"
         class="w-full rounded border p-2"
       />
-      <p v-if="confirmation && password !== confirmation" class="text-sm text-red-600">As senhas não coincidem.</p>
+      <p v-if="confirmation && !passwordsMatch" class="text-sm text-red-600">As senhas não coincidem.</p>
+      <div v-if="riskWarning" aria-live="polite" class="space-y-2 rounded border border-amber-500 p-3 text-sm">
+        <p>Esta senha aparece em listas de senhas conhecidas. Recomendamos escolher outra.</p>
+        <button type="button" class="w-full rounded bg-black p-2 text-white" @click="chooseAnotherPassword">Escolher outra senha</button>
+        <button type="button" :disabled="loading" class="w-full rounded border p-2 disabled:opacity-50" @click="submit(true)">Usar mesmo assim</button>
+      </div>
       <p v-if="error" class="text-sm text-red-600">{{ error }}</p>
       <button type="submit" :disabled="!canSubmit" class="w-full rounded bg-black p-2 text-white disabled:opacity-50">
         {{ loading ? 'Ativando…' : 'Ativar conta' }}

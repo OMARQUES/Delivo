@@ -123,6 +123,7 @@ describe('auth store', () => {
     expect(body).toEqual({
       name: 'Ana', email: 'ana@email.com', password: 'safe-pass-123',
       acceptedTerms: true, role: 'CUSTOMER', turnstileToken: 'register-token',
+      acceptPasswordRisk: false,
     })
     expect(store.isAuthenticated).toBe(false)
     expect(localStorage.getItem('delivery.auth')).toBeNull()
@@ -198,10 +199,10 @@ describe('auth store', () => {
     const store = useAuthStore()
     store.$patch({ passwordSetupTicket, passwordSetupExpiresAt })
 
-    await store.setupInitialPassword('a strong store password')
+    await store.setupInitialPassword('a strong store password', true)
 
     const body = JSON.parse(String((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![1]!.body))
-    expect(body).toEqual({ passwordSetupTicket, newPassword: 'a strong store password' })
+    expect(body).toEqual({ passwordSetupTicket, newPassword: 'a strong store password', acceptPasswordRisk: true })
     expect(body).not.toHaveProperty('email')
     expect(body).not.toHaveProperty('userId')
     expect(body).not.toHaveProperty('storeId')

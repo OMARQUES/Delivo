@@ -75,7 +75,7 @@ describe('driver auth store', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body))).toEqual({
       name: 'Dan', phone: '44999998888', email: 'dan@email.com',
       password: 'safe-driver-password', acceptedTerms: true,
-      role: 'DRIVER', turnstileToken: 'register-token',
+      role: 'DRIVER', turnstileToken: 'register-token', acceptPasswordRisk: false,
     })
     expect(localStorage.getItem('delivery.driver.auth')).toBeNull()
     const timing = sessionStorage.getItem(`delivery.driver.auth.verification.${verificationId}`)!

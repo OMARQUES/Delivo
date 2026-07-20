@@ -55,11 +55,12 @@ describe('recovery store', () => {
     const store = useRecoveryStore()
     store.$patch({ resetTicket, resetExpiresAt: expiresAt })
 
-    await store.reset(resetTicket, 'new secure password')
+    await store.reset(resetTicket, 'new secure password', true)
 
     expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body))).toEqual({
       resetTicket,
       newPassword: 'new secure password',
+      acceptPasswordRisk: true,
     })
     expect(store.resetTicket).toBeNull()
     expect(store.resetExpiresAt).toBeNull()

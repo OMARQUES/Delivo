@@ -19,9 +19,42 @@ function textResponse(body: string, status = 200): Response {
 
 const PW = 'a-plain-password-for-hibp'
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe('PwnedPasswordsChecker adapter', () => {
+  it('keeps the deadline active while a successful response body is still streaming', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let markResponseStarted!: () => void
+    const responseStarted = new Promise<void>((resolve) => { markResponseStarted = resolve })
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(value) {
+          init?.signal?.addEventListener('abort', () => {
+            value.error(new DOMException('aborted', 'AbortError'))
+          }, { once: true })
+        },
+      })
+      markResponseStarted()
+      return new Response(body, { status: 200 })
+    })
+    const checker = new PwnedPasswordsChecker({ fetch: fetchMock as typeof fetch, timeoutMs: 50 })
+    const assessment = checker.assess(PW)
+    await responseStarted
+    await vi.advanceTimersByTimeAsync(50)
+    const outcome = await assessment
+
+    expect(outcome).toBe('UNAVAILABLE')
+    expect(warnSpy).toHaveBeenCalledWith('password risk check failed', {
+      provider: 'HIBP_PWNED_PASSWORDS',
+      failureClass: 'TIMEOUT',
+    })
+    // A leitura já foi abortada; não fechar novamente o stream em erro.
+  })
+
   it('sends only the 5-char SHA-1 prefix with padding and an honest User-Agent', async () => {
     const hash = await sha1Upper(PW)
     const prefix = hash.slice(0, 5)

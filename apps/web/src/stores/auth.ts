@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { api, setTokenProvider } from '../lib/api'
 import { disableAllWebPushRegistrations } from '../lib/push'
+import { normalizePassword, passwordCodePointLength } from '@delivery/shared'
 
 export type SessionUser = {
   id: string
@@ -196,10 +197,10 @@ export const useAuthStore = defineStore('auth', {
       const r = await api<AuthResponse>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, turnstileToken }) })
       await this.replaceSession(r)
     },
-    async registerCustomer(input: { name: string; phone?: string; email: string; password: string; acceptedTerms: boolean; turnstileToken: string }) {
+    async registerCustomer(input: { name: string; phone?: string; email: string; password: string; acceptedTerms: boolean; turnstileToken: string; acceptPasswordRisk?: boolean }) {
       const flow = await api<VerificationFlow>('/auth/register', {
         method: 'POST',
-        body: JSON.stringify({ ...input, phone: input.phone?.trim() || undefined, role: 'CUSTOMER' }),
+        body: JSON.stringify({ ...input, phone: input.phone?.trim() || undefined, role: 'CUSTOMER', acceptPasswordRisk: input.acceptPasswordRisk ?? false }),
       })
       saveVerificationTiming(flow)
       return flow
@@ -221,7 +222,7 @@ export const useAuthStore = defineStore('auth', {
       clearVerificationTiming(verificationId)
       return result
     },
-    async setupInitialPassword(newPassword: string): Promise<void> {
+    async setupInitialPassword(newPassword: string, acceptPasswordRisk = false): Promise<void> {
       const expiresAt = this.passwordSetupExpiresAt
         ? Date.parse(this.passwordSetupExpiresAt)
         : Number.NaN
@@ -233,14 +234,17 @@ export const useAuthStore = defineStore('auth', {
         this.clearPasswordSetup()
         throw new Error('Fluxo inválido ou expirado.')
       }
-      if (newPassword.length < 15 || newPassword.length > 128) {
+      const normalizedPassword = normalizePassword(newPassword)
+      const passwordLength = passwordCodePointLength(normalizedPassword)
+      if (passwordLength < 15 || passwordLength > 128) {
         throw new Error('Senha deve ter de 15 a 128 caracteres.')
       }
       await api<void>('/auth/password-setup', {
         method: 'POST',
         body: JSON.stringify({
           passwordSetupTicket: this.passwordSetupTicket,
-          newPassword,
+          newPassword: normalizedPassword,
+          acceptPasswordRisk,
         }),
       })
       this.clearPasswordSetup()

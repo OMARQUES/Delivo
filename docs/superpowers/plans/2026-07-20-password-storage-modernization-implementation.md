@@ -337,7 +337,7 @@ defined above. Later tasks must not bypass them.
   git diff --check
   ```
 
-- [ ] **Step 7: Commit.**
+- [x] **Step 7: Commit.**
 
   ```bash
   git add apps/api/src/security/password-config.ts apps/api/src/lib/password.ts \
@@ -545,7 +545,7 @@ checker. Routes resolve the pepper before any account-dependent response.
 **Interfaces:** UI sends `acceptPasswordRisk: false` normally and `true` only after
 the explicit warning action. No acceptance state survives navigation/reload.
 
-- [ ] **Step 1: Add frontend tests RED.** In each flow, mock the first request as
+- [x] **Step 1: Add frontend tests RED.** In each flow, mock the first request as
   `409/PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED`; assert an accessible warning appears
   with “Escolher outra senha” as primary and “Usar mesmo assim” as secondary; ordinary
   navigation/submit does not auto-accept; editing either password field clears the
@@ -555,7 +555,7 @@ the explicit warning action. No acceptance state survives navigation/reload.
   retry uses that new token. Recovery/setup tickets remain memory-only and unchanged
   across the warning.
 
-- [ ] **Step 2: Run RED.**
+- [x] **Step 2: Run RED.**
 
   ```bash
   pnpm --filter @delivery/web test -- RegisterView.test.ts RecoveryResetView.test.ts \
@@ -563,7 +563,7 @@ the explicit warning action. No acceptance state survives navigation/reload.
   pnpm --filter @delivery/driver test -- RegisterView.test.ts src/stores/auth.test.ts
   ```
 
-- [ ] **Step 3: Implement the minimal inline warning UI.** Do not create a generic
+- [x] **Step 3: Implement the minimal inline warning UI.** Do not create a generic
   modal framework. Use an `aria-live="polite"` status region, native buttons, keyboard
   focus, and clear copy. Update copy from “senhas comuns não são aceitas” to explain
   that a known-risk password is discouraged but may be used after confirmation.
@@ -572,13 +572,13 @@ the explicit warning action. No acceptance state survives navigation/reload.
   `passwordCodePointLength`. Registration views hold a typed component ref and call
   the already-exposed `TurnstileWidget.reset()`; do not modify the widget component.
 
-- [ ] **Step 4: Update security history and ledger.** Mark the old PBKDF2/100k
+- [x] **Step 4: Update security history and ledger.** Mark the old PBKDF2/100k
   carry-forward as superseded by this implementation. Update `SEC-PASSWORD-01` in
   `docs/tasks.md` in the same commit: status `PARTIAL` after automated implementation,
   source commits, benchmark aggregate, tests/gates, and exact remaining manual evidence.
   Do not mark `DONE` until the disposable reset and manual local smoke below pass.
 
-- [ ] **Step 5: Run focused frontend suites.**
+- [x] **Step 5: Run focused frontend suites.**
 
   ```bash
   pnpm --filter @delivery/web test -- RegisterView.test.ts RecoveryResetView.test.ts \
@@ -586,7 +586,7 @@ the explicit warning action. No acceptance state survives navigation/reload.
   pnpm --filter @delivery/driver test -- RegisterView.test.ts src/stores/auth.test.ts
   ```
 
-- [ ] **Step 6: Run the complete gate.** Run serially where suites share PostgreSQL.
+- [x] **Step 6: Run the complete gate.** Run serially where suites share PostgreSQL.
 
   ```bash
   pnpm typecheck

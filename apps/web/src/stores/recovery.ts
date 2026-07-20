@@ -58,7 +58,7 @@ export const useRecoveryStore = defineStore('password-recovery', {
       this.resetExpiresAt = flow.expiresAt
       return flow
     },
-    async reset(resetTicket: string, newPassword: string): Promise<void> {
+    async reset(resetTicket: string, newPassword: string, acceptPasswordRisk = false): Promise<void> {
       const expiresAt = this.resetExpiresAt ? Date.parse(this.resetExpiresAt) : Number.NaN
       if (
         !this.resetTicket
@@ -71,7 +71,7 @@ export const useRecoveryStore = defineStore('password-recovery', {
       }
       await api<void>('/auth/recovery/reset', {
         method: 'POST',
-        body: JSON.stringify({ resetTicket, newPassword }),
+        body: JSON.stringify({ resetTicket, newPassword, acceptPasswordRisk }),
       })
       this.clear()
     },
