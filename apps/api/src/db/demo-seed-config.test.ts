@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import { DEMO_OPENING_HOURS, parseDemoAccounts } from './demo-seed-config'
-import { assertDemoResetAllowed } from './demo-reset'
+import { assertDemoResetAllowed, clearLocalDemoR2 } from './demo-reset'
+
+const temporaryRoots: string[] = []
+
+afterEach(async () => {
+  await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
 
 describe('parseDemoAccounts', () => {
   it('parses the local credentials table and rejects duplicates', () => {
@@ -30,6 +39,29 @@ describe('demo reset safety', () => {
     expect(() => assertDemoResetAllowed({ APP_ENV: 'staging', DEMO_RESET_CONFIRM: 'RESET_LOCAL_DEMO' })).toThrow('DEMO_RESET_LOCAL_ONLY')
     expect(() => assertDemoResetAllowed({ APP_ENV: 'local', DEMO_RESET_CONFIRM: '' })).toThrow('DEMO_RESET_CONFIRM_REQUIRED')
     expect(() => assertDemoResetAllowed({ APP_ENV: 'local', DEMO_RESET_CONFIRM: 'RESET_LOCAL_DEMO' })).not.toThrow()
+  })
+
+  it('removes only the local R2 state and preserves sibling Wrangler state', async () => {
+    const apiRoot = await mkdtemp(join(tmpdir(), 'delivery-demo-reset-'))
+    temporaryRoots.push(apiRoot)
+    const r2File = join(apiRoot, '.wrangler', 'state', 'v3', 'r2', 'bucket.sqlite')
+    const cacheFile = join(apiRoot, '.wrangler', 'state', 'v3', 'cache', 'cache.sqlite')
+    await mkdir(join(r2File, '..'), { recursive: true })
+    await mkdir(join(cacheFile, '..'), { recursive: true })
+    await writeFile(r2File, 'r2')
+    await writeFile(cacheFile, 'cache')
+
+    await clearLocalDemoR2(apiRoot)
+
+    await expect(access(r2File)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(cacheFile, 'utf8')).resolves.toBe('cache')
+  })
+
+  it('succeeds when local R2 state is already absent', async () => {
+    const apiRoot = await mkdtemp(join(tmpdir(), 'delivery-demo-reset-'))
+    temporaryRoots.push(apiRoot)
+
+    await expect(clearLocalDemoR2(apiRoot)).resolves.toBeUndefined()
   })
 })
 

@@ -1445,6 +1445,47 @@ real provider behavior without reusing local/test secrets or weakening Access.
 
 ## Edge, operations, and release backlog
 
+### DEV-DEMO-RESET-01 — Reset único do estado demo local
+
+**Status:** `DONE`
+**Priority:** P2, ergonomia de desenvolvimento local
+**Implementation plan:**
+[`2026-07-20-demo-reset-local-state-implementation.md`](superpowers/plans/2026-07-20-demo-reset-local-state-implementation.md).
+
+**Objective:** fazer `db:reset:demo` limpar, sob a mesma confirmação explícita,
+as tabelas PostgreSQL descartáveis e os objetos R2 persistidos pelo Wrangler
+local, evitando que arquivos sem referência reapareçam como órfãos após cada
+reset do banco.
+
+**Approved decisions and scope:** manter a confirmação exata
+`DEMO_RESET_CONFIRM=RESET_LOCAL_DEMO` e a restrição `APP_ENV=local`; remover
+somente `apps/api/.wrangler/state/v3/r2`; preservar cache e qualquer outro estado
+Wrangler; não chamar Wrangler, Cloudflare ou outro provedor e nunca alcançar R2
+remoto. O comando deve ser executado com API e cron locais desligados. O seed
+continua sendo uma operação separada.
+
+**Dependencies:** reset demo PostgreSQL atual, persistência local padrão do
+Wrangler/Miniflare e `db:seed:demo`.
+
+**Acceptance criteria:**
+
+- [x] A validação local e a confirmação exata acontecem antes de qualquer efeito.
+- [x] O reset continua truncando todas as tabelas públicas descartáveis.
+- [x] O diretório local `.wrangler/state/v3/r2` é removido recursivamente e a
+      ausência prévia desse diretório é idempotente.
+- [x] Estado Wrangler irmão, incluindo `.wrangler/state/v3/cache`, é preservado.
+- [x] Nenhum comando ou endpoint remoto é utilizado.
+- [x] Falha de banco ou filesystem encerra com status não zero e mensagem
+      sanitizada; sucesso identifica banco e R2 local sem listar objetos.
+- [x] Testes focados, suíte API, typecheck, lint e `git diff --check` passam.
+
+**Verification evidence (2026-07-20):** ciclo TDD confirmou RED pela ausência do
+helper e GREEN com **6/6** testes focados. Suíte API **1.182/1.182**, API
+typecheck, workspace lint e `git diff --check` passaram. Testes em diretórios
+temporários comprovaram remoção exclusiva de R2, preservação do cache e
+idempotência quando R2 está ausente. Nenhum reset destrutivo, comando Wrangler,
+chamada externa ou acesso a R2 remoto foi executado.
+
 ### EDGE-WAF-01 — Production edge policies
 
 **Status:** `BLOCKED`

@@ -1,6 +1,6 @@
 import 'dotenv/config'
 import postgres from 'postgres'
-import { assertDemoResetAllowed } from './demo-reset'
+import { assertDemoResetAllowed, clearLocalDemoR2 } from './demo-reset'
 
 function requiredEnv(name: string): string {
   const value = process.env[name]?.trim()
@@ -11,6 +11,7 @@ function requiredEnv(name: string): string {
 async function main(): Promise<void> {
   assertDemoResetAllowed(process.env)
   const client = postgres(requiredEnv('DATABASE_URL'), { max: 1, fetch_types: false })
+  let tableCount: number
   try {
     const tables = await client<{ schema_name: string; table_name: string }[]>`
       select table_schema as schema_name, table_name
@@ -21,6 +22,7 @@ async function main(): Promise<void> {
       order by table_name
     `
     if (tables.length === 0) throw new Error('DEMO_RESET_NO_PUBLIC_TABLES')
+    tableCount = tables.length
     await client.begin(async (sql) => {
       const names = tables.map(({ schema_name, table_name }) => {
         const quote = (value: string) => `"${value.replaceAll('"', '""')}"`
@@ -28,10 +30,11 @@ async function main(): Promise<void> {
       })
       await sql.unsafe(`truncate table ${names.join(', ')} restart identity cascade`)
     })
-    console.log(`demo_reset=PASS tables=${tables.length}`)
   } finally {
     await client.end()
   }
+  await clearLocalDemoR2()
+  console.log(`demo_reset=PASS tables=${tableCount} local_r2=RESET`)
 }
 
 main().catch((error) => {
