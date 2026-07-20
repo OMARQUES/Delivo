@@ -1,13 +1,24 @@
 import { createRoute, z } from '@hono/zod-openapi'
+import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { AvailabilitySchema, DeliveryFailSchema, DriverArrivalSchema, StartShiftSchema } from '@delivery/shared/schemas'
+import { PickupQrScanSchema } from '@delivery/shared'
 import { createRouter } from '../app-factory'
+import type { AppContext } from '../env'
 import { authMiddleware, requireRole } from '../middleware/auth'
+import {
+  consumePickupQr,
+  driverCollectBatch,
+  driverCollectOrder,
+  getDriverBatchPickupProof,
+  getDriverOrderPickupProof,
+  PickupHandoffError,
+} from '../services/pickup-handoff.service'
+import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 import {
   DispatchError,
   acceptDelivery,
   acceptShiftDelivery,
-  collectDelivery,
   completeDelivery,
   confirmArrival,
   ensureDriverProfile,
@@ -23,7 +34,6 @@ import {
 import {
   BatchError,
   acceptBatch,
-  collectBatch,
   listAvailableBatches,
   listShiftBatches,
   refuseBatch,
@@ -75,7 +85,22 @@ function rethrow(e: unknown): never {
   if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof OfferError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ShiftProposalError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof PickupHandoffError) throw new HTTPException(e.status, { message: e.message })
   throw e
+}
+
+/** ORDER-HANDOFF-02: fail-closed 503 when the handoff secret is missing/malformed. */
+function resolveHandoffSecret(c: Context<AppContext>): Uint8Array {
+  try {
+    return resolveHandoffCodeSecret(c.env.HANDOFF_CODE_SECRET)
+  } catch {
+    throw new HTTPException(503, { message: 'Confirmação de coleta indisponível' })
+  }
+}
+
+async function protectPickupProof(c: Context<AppContext>): Promise<void> {
+  await consumeAll(c, [POLICIES.handoffPickupProofPrincipalMinute], c.get('auth')!.sub)
+  await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
 }
 
 const Out = z.object({}).passthrough()
@@ -262,7 +287,51 @@ driverRoutes.openapi(
     request: { params: IdParam },
     responses: { 200: { description: 'Pacote coletado', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) => c.json(await collectBatch(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow), 200),
+  // NONE mode only: the assigned Driver's own batch collect. CLICK/QR are rejected here.
+  async (c) => c.json(await driverCollectBatch(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow), 200),
+)
+
+driverRoutes.openapi(
+  createRoute({
+    method: 'get',
+    path: '/driver/orders/{id}/pickup-proof',
+    request: { params: IdParam },
+    responses: { 200: { description: 'Prova de coleta (PIN, nunca QR ao entregador)', content: { 'application/json': { schema: Out } } } },
+  }),
+  async (c) => {
+    const secret = resolveHandoffSecret(c)
+    await protectPickupProof(c)
+    return c.json(await getDriverOrderPickupProof(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, secret).catch(rethrow), 200)
+  },
+)
+
+driverRoutes.openapi(
+  createRoute({
+    method: 'get',
+    path: '/driver/batches/{id}/pickup-proof',
+    request: { params: IdParam },
+    responses: { 200: { description: 'Prova de coleta do pacote', content: { 'application/json': { schema: Out } } } },
+  }),
+  async (c) => {
+    const secret = resolveHandoffSecret(c)
+    await protectPickupProof(c)
+    return c.json(await getDriverBatchPickupProof(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, secret).catch(rethrow), 200)
+  },
+)
+
+driverRoutes.openapi(
+  createRoute({
+    method: 'post',
+    path: '/driver/pickup-qr/consume',
+    request: { body: { content: { 'application/json': { schema: PickupQrScanSchema } } } },
+    responses: { 200: { description: 'Coleta confirmada via QR', content: { 'application/json': { schema: Out } } } },
+  }),
+  async (c) => {
+    const secret = resolveHandoffSecret(c)
+    await consumeAll(c, [POLICIES.handoffPickupQrScanPrincipalMinute], c.get('auth')!.sub)
+    await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+    return c.json(await consumePickupQr(c.get('db'), c.get('auth')!.sub, c.req.valid('json').token, secret, new Date()).catch(rethrow), 200)
+  },
 )
 
 driverRoutes.openapi(
@@ -331,7 +400,8 @@ driverRoutes.openapi(
     request: { params: IdParam },
     responses: { 200: { description: 'Coletada', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) => c.json(toDriverActionResult(await collectDelivery(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow)), 200),
+  // NONE mode only: the assigned Driver's own collect. CLICK/QR are rejected here.
+  async (c) => c.json(toDriverActionResult(await driverCollectOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow)), 200),
 )
 
 driverRoutes.openapi(

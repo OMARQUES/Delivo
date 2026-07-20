@@ -5,6 +5,11 @@ import { deliveryBatches, driverShifts, orders, storeDrivers, stores, users } fr
 import { ensureDriverProfile } from './dispatch.service'
 import { getActiveShift } from './shift.service'
 import { addEvent } from './order-events'
+import {
+  applyBatchCollectedTransition,
+  invalidatePickupAssignment,
+  snapshotBatchPickupAssignment,
+} from './pickup-handoff.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverOfferPush, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class BatchError extends Error {
@@ -272,6 +277,7 @@ export async function acceptBatch(db: Db, driverUserId: string, batchId: string)
       .where(eq(orders.batchId, batchId))
       .returning({ id: orders.id, status: orders.status })
     if (assigned.length === 0) throw new BatchError('Pacote sem pedidos ativos', 409)
+    await snapshotBatchPickupAssignment(tx, batchId, activeShift ? 'SHIFT' : 'GENERAL_POOL', now)
     for (const order of assigned) {
       const occurrenceId = await addEvent(tx, order.id, order.status, 'DRIVER', driverUserId, 'entregador aceitou o pacote')
       await enqueueOrderPushEvent(tx, {
@@ -307,6 +313,7 @@ export async function releaseBatch(db: Db, driverUserId: string, batchId: string
       .where(and(eq(deliveryBatches.id, batchId), eq(deliveryBatches.status, 'ACCEPTED')))
       .returning()
     if (!updated) throw new BatchError('Pacote mudou — recarregue', 409)
+    await invalidatePickupAssignment(tx, { batchId }, new Date())
     for (const order of released) {
       const occurrenceId = await addEvent(tx, order.id, order.status, 'DRIVER', driverUserId, 'entregador liberou o pacote')
       await enqueueOrderPushEvent(tx, {
@@ -341,6 +348,11 @@ export async function refuseBatch(db: Db, driverUserId: string, batchId: string)
   })
 }
 
+/**
+ * Low-level batch collect used by internal/test callers. The production driver route
+ * enforces the effective pickup mode (NONE only) via pickup-handoff before collecting.
+ * The canonical status/event/Push transition is shared to avoid per-mode duplication.
+ */
 export async function collectBatch(db: Db, driverUserId: string, batchId: string) {
   return db.transaction(async (tx) => {
     const [batch] = await tx.select().from(deliveryBatches)
@@ -351,37 +363,7 @@ export async function collectBatch(db: Db, driverUserId: string, batchId: string
       ))
       .for('update')
     if (!batch) throw new BatchError('Pacote não encontrado', 404)
-
-    const batchOrders = await tx.select({ id: orders.id, status: orders.status })
-      .from(orders)
-      .where(eq(orders.batchId, batchId))
-      .for('update')
-    if (batchOrders.length === 0) throw new BatchError('Pacote sem pedidos ativos', 409)
-    if (!batchOrders.every((order) => order.status === 'READY')) {
-      throw new BatchError('Aguarde todos os pedidos ficarem prontos', 409)
-    }
-
-    const collected = await tx.update(orders)
-      .set({ status: 'OUT_FOR_DELIVERY' })
-      .where(and(eq(orders.batchId, batchId), eq(orders.status, 'READY')))
-      .returning({ id: orders.id })
-    if (collected.length !== batchOrders.length) throw new BatchError('Pedidos mudaram — recarregue', 409)
-    for (const order of collected) {
-      const occurrenceId = await addEvent(tx, order.id, 'OUT_FOR_DELIVERY', 'DRIVER', driverUserId, 'coletado (pacote)')
-      await enqueueOrderPushEvent(tx, {
-        kind: 'ORDER_OUT_FOR_DELIVERY', occurrenceId, orderId: order.id,
-        audiences: ['CUSTOMER'], actorUserId: driverUserId,
-      })
-      await enqueueOrderPushEvent(tx, {
-        kind: 'ORDER_COLLECTED', occurrenceId, orderId: order.id,
-        audiences: ['STORE'], actorUserId: driverUserId,
-      })
-    }
-    const [updated] = await tx.update(deliveryBatches)
-      .set({ status: 'COLLECTED', updatedAt: new Date() })
-      .where(and(eq(deliveryBatches.id, batchId), eq(deliveryBatches.status, 'ACCEPTED')))
-      .returning()
-    if (!updated) throw new BatchError('Pacote mudou — recarregue', 409)
-    return { ...updated, collected: collected.length }
+    const { collected } = await applyBatchCollectedTransition(tx, batchId, { role: 'DRIVER', userId: driverUserId }, 'NONE')
+    return { ...batch, status: 'COLLECTED' as const, collected }
   })
 }

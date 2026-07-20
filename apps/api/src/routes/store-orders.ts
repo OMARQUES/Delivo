@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
 import { AmendmentProposalSchema, BatchBroadcastSchema, SpecificDriverRequestSchema, StatusUpdateSchema } from '@delivery/shared/schemas'
+import { StorePickupConfirmSchema } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { processPushOutboxInBackground } from '../push/background.service'
@@ -16,6 +17,17 @@ import { getStoreByOwner } from '../services/store.service'
 import { AmendmentError, proposeAmendment, withdrawAmendment } from '../services/amendment.service'
 import { BatchError, broadcastBatch, cancelBatch, createBatch, listStoreBatches } from '../services/batch.service'
 import { DispatchError, storeReleaseDriver } from '../services/dispatch.service'
+import {
+  getStoreBatchPickupProof,
+  getStoreOrderPickupProof,
+  PickupHandoffError,
+  storeConfirmBatchPickup,
+  storeConfirmOrderPickup,
+} from '../services/pickup-handoff.service'
+import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
+import { consumeAll } from '../security/auth-abuse'
+import { resolveClientIp } from '../security/client-ip'
+import { POLICIES } from '../security/rate-limit-policies'
 import { confirmOrderReturn, ReturnError } from '../services/return.service'
 import { resolveReturnEvidenceRetentionDays } from '../services/return-evidence-config'
 import { scheduleDuePush } from '../push/schedule'
@@ -34,6 +46,7 @@ function rethrow(e: unknown): never {
   if (e instanceof OrderError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof DispatchError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof PickupHandoffError) throw new HTTPException(e.status, { message: e.message })
   throw e
 }
 
@@ -43,7 +56,22 @@ async function ownStoreId(c: Context<AppContext>): Promise<string> {
   return store.id
 }
 
+/** ORDER-HANDOFF-02: fail-closed 503 when the handoff secret is missing/malformed. */
+function resolveHandoffSecret(c: Context<AppContext>): Uint8Array {
+  try {
+    return resolveHandoffCodeSecret(c.env.HANDOFF_CODE_SECRET)
+  } catch {
+    throw new HTTPException(503, { message: 'Confirmação de coleta indisponível' })
+  }
+}
+
+async function protectStorePickup(c: Context<AppContext>, subject: string): Promise<void> {
+  await consumeAll(c, [POLICIES.handoffPickupProofPrincipalMinute], subject)
+  await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+}
+
 const Out = z.object({ id: z.string() }).passthrough()
+const PickupOut = z.object({}).passthrough()
 const IdParam = z.object({ id: z.uuid() })
 const BatchBody = z.object({ orderIds: z.array(z.uuid()).min(2).max(30) })
 
@@ -82,6 +110,58 @@ storeOrderRoutes.openapi(
   async (c) => c.json(await storeReleaseDriver(
     c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
   ).catch(rethrow), 200),
+)
+
+storeOrderRoutes.openapi(
+  createRoute({
+    method: 'post', path: '/store/me/orders/{id}/pickup-proof', request: { params: IdParam },
+    responses: { 200: { description: 'Prova de coleta (PIN e, só em QR, o token)', content: { 'application/json': { schema: PickupOut } } } },
+  }),
+  async (c) => {
+    const secret = resolveHandoffSecret(c)
+    const storeId = await ownStoreId(c)
+    await protectStorePickup(c, c.get('auth')!.sub)
+    return c.json(await getStoreOrderPickupProof(c.get('db'), storeId, c.req.valid('param').id, secret, new Date()).catch(rethrow), 200)
+  },
+)
+
+storeOrderRoutes.openapi(
+  createRoute({
+    method: 'post', path: '/store/me/orders/{id}/pickup-confirm',
+    request: { params: IdParam, body: { content: { 'application/json': { schema: StorePickupConfirmSchema } } } },
+    responses: { 200: { description: 'Coleta confirmada pela loja', content: { 'application/json': { schema: PickupOut } } } },
+  }),
+  async (c) => {
+    const storeId = await ownStoreId(c)
+    await protectStorePickup(c, c.get('auth')!.sub)
+    return c.json(await storeConfirmOrderPickup(c.get('db'), storeId, c.req.valid('param').id, c.req.valid('json').method, c.get('auth')!.sub).catch(rethrow), 200)
+  },
+)
+
+storeOrderRoutes.openapi(
+  createRoute({
+    method: 'post', path: '/store/me/batches/{id}/pickup-proof', request: { params: IdParam },
+    responses: { 200: { description: 'Prova de coleta do pacote', content: { 'application/json': { schema: PickupOut } } } },
+  }),
+  async (c) => {
+    const secret = resolveHandoffSecret(c)
+    const storeId = await ownStoreId(c)
+    await protectStorePickup(c, c.get('auth')!.sub)
+    return c.json(await getStoreBatchPickupProof(c.get('db'), storeId, c.req.valid('param').id, secret, new Date()).catch(rethrow), 200)
+  },
+)
+
+storeOrderRoutes.openapi(
+  createRoute({
+    method: 'post', path: '/store/me/batches/{id}/pickup-confirm',
+    request: { params: IdParam, body: { content: { 'application/json': { schema: StorePickupConfirmSchema } } } },
+    responses: { 200: { description: 'Coleta do pacote confirmada pela loja', content: { 'application/json': { schema: PickupOut } } } },
+  }),
+  async (c) => {
+    const storeId = await ownStoreId(c)
+    await protectStorePickup(c, c.get('auth')!.sub)
+    return c.json(await storeConfirmBatchPickup(c.get('db'), storeId, c.req.valid('param').id, c.req.valid('json').method, c.get('auth')!.sub).catch(rethrow), 200)
+  },
 )
 
 storeOrderRoutes.openapi(

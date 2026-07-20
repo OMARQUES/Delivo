@@ -9,6 +9,11 @@ import { enqueueOrderPaymentDisposition } from './payment.service'
 import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery } from './driver-delivery.dto'
 import { listReturnEvidenceDescriptors, type ReturnEvidenceDescriptor } from './return.service'
 import { createReturnObligation } from './return-obligation.service'
+import {
+  applyOrderCollectedTransition,
+  invalidatePickupAssignment,
+  snapshotOrderPickupAssignment,
+} from './pickup-handoff.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class DispatchError extends Error {
@@ -137,6 +142,7 @@ export async function acceptDelivery(db: Db, driverUserId: string, orderId: stri
       inArray(orders.status, ACCEPTABLE),
     )).returning({ id: orders.id, status: orders.status })
     if (!accepted) throw new DispatchError('Pedido já foi pego ou não está disponível', 409)
+    await snapshotOrderPickupAssignment(tx, orderId, 'GENERAL_POOL', new Date())
     const occurrenceId = await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador aceitou a entrega')
     await enqueueOrderPushEvent(tx, {
       kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
@@ -161,6 +167,7 @@ export async function releaseDelivery(db: Db, driverUserId: string, orderId: str
       ))
       .returning({ id: orders.id, status: orders.status })
     if (rows.length === 0) throw new DispatchError('Não é possível liberar esta entrega', 409)
+    await invalidatePickupAssignment(tx, { orderId }, new Date())
     const occurrenceId = await addEvent(tx, orderId, rows[0]!.status, 'DRIVER', driverUserId, 'entregador liberou a entrega')
     await enqueueOrderPushEvent(tx, {
       kind: 'DRIVER_RELEASED_ASSIGNMENT', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
@@ -235,6 +242,7 @@ export async function acceptShiftDelivery(db: Db, driverUserId: string, orderId:
       inArray(orders.status, ACCEPTABLE),
     )).returning({ id: orders.id, status: orders.status })
     if (!accepted) throw new DispatchError('Pedido já foi pego ou não está disponível para este turno', 409)
+    await snapshotOrderPickupAssignment(tx, orderId, 'SHIFT', new Date())
     const occurrenceId = await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador próprio aceitou a entrega')
     await enqueueOrderPushEvent(tx, {
       kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
@@ -270,27 +278,25 @@ export async function refuseDirectDelivery(db: Db, driverUserId: string, orderId
   })
 }
 
+/**
+ * Low-level driver collect used by internal/test callers. The production driver route
+ * enforces the effective pickup mode (NONE only) via pickup-handoff before collecting.
+ * The canonical status/event/Push transition is shared to avoid per-mode duplication.
+ */
 export async function collectDelivery(db: Db, driverUserId: string, orderId: string) {
   return db.transaction(async (tx) => {
-    const rows = await tx
-      .update(orders)
-      .set({ status: 'OUT_FOR_DELIVERY' })
+    const [order] = await tx
+      .select({ id: orders.id, status: orders.status })
+      .from(orders)
       .where(and(
         eq(orders.id, orderId),
         eq(orders.driverId, driverUserId),
         isNull(orders.batchId),
         inArray(orders.status, COLLECTIBLE),
       ))
-      .returning()
-    if (rows.length === 0) throw new DispatchError('Pedido ainda não está pronto para coleta', 409)
-    const occurrenceId = await addEvent(tx, orderId, 'OUT_FOR_DELIVERY', 'DRIVER', driverUserId, 'coletado na loja')
-    await enqueueOrderPushEvent(tx, {
-      kind: 'ORDER_OUT_FOR_DELIVERY', occurrenceId, orderId, audiences: ['CUSTOMER'], actorUserId: driverUserId,
-    })
-    await enqueueOrderPushEvent(tx, {
-      kind: 'ORDER_COLLECTED', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
-    })
-    return rows[0]!
+      .for('update')
+    if (!order) throw new DispatchError('Pedido ainda não está pronto para coleta', 409)
+    return applyOrderCollectedTransition(tx, order, { role: 'DRIVER', userId: driverUserId }, 'coletado na loja', 'NONE')
   })
 }
 
@@ -340,6 +346,7 @@ export async function storeReleaseDriver(db: Db, storeId: string, orderId: strin
       inArray(orders.status, ACCEPTABLE),
     )).returning()
     if (!released) throw new DispatchError('Pedido mudou — recarregue', 409)
+    await invalidatePickupAssignment(tx, { orderId }, new Date())
     await recordHalfFee(tx, { orderId, storeId, driverUserId: releasedDriverId, amountCents: halfFee })
     const occurrenceId = await addEvent(
       tx, orderId, nextStatus, 'STORE', actorId,

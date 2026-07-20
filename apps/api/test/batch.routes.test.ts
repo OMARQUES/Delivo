@@ -9,7 +9,8 @@ vi.mock('../src/db/client', async () => {
 
 import { app } from '../src/app'
 import { createTestSession } from './helpers/test-db'
-import { orders, users } from '../src/db/schema'
+import { orders, platformSettings, stores, users } from '../src/db/schema'
+import { PLATFORM_SETTINGS_ID } from '../src/services/platform-settings.service'
 import { createAddress } from '../src/services/address.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
@@ -86,6 +87,12 @@ beforeEach(async () => {
   await testDb.update(users).set({ status: 'ACTIVE' }).where(inArray(users.id, [driver.user.id, driver2.user.id]))
   driverToken = await createTestSession({ sub: driver.user.id, role: 'DRIVER', name: 'Duda' }, env.JWT_SECRET)
   driver2Token = await createTestSession({ sub: driver2.user.id, role: 'DRIVER', name: 'Edu' }, env.JWT_SECRET)
+  // ORDER-HANDOFF-02: these batch flow tests use direct driver collect, so force NONE.
+  await testDb.update(stores).set({ pickupConfirmationMode: 'NONE' }).where(eq(stores.id, storeId))
+  await testDb.insert(platformSettings).values({
+    id: PLATFORM_SETTINGS_ID, storeAcceptanceTimeoutMinutes: 2, delayedCancellationMinutes: 10,
+    returnRouteBonusPercent: 50, generalPoolPickupProofRequired: false,
+  }).onConflictDoUpdate({ target: platformSettings.id, set: { generalPoolPickupProofRequired: false, updatedAt: new Date() } })
 })
 afterAll(closeTestDb)
 

@@ -22,8 +22,11 @@ import { updateStore } from '../src/services/store.service'
 const env = {
   JWT_SECRET: 'test-secret',
   ALLOWED_ORIGINS: 'http://localhost:5173',
+  APP_ENV: 'local' as const,
+  RATE_LIMIT_HMAC_SECRET: 'store-orders-rate-secret',
   HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
   BUCKET: {} as R2Bucket,
+  HANDOFF_CODE_SECRET: Buffer.from(new Uint8Array(32).fill(5)).toString('base64url'),
 }
 
 const storeInput: StoreFixtureInput = {
@@ -160,6 +163,35 @@ describe('GET /store/me/orders/:id driver info', () => {
     const body = (await detail.json()) as { driverName: string | null; driverPhone: string | null }
     expect(body.driverName).toBe('Duda')
     expect(body.driverPhone).toBe('44911111111')
+  })
+})
+
+describe('ORDER-HANDOFF-02 store pickup confirmation (CLICK default)', () => {
+  async function readyAssigned() {
+    const { order: o } = await createOrder(testDb, customerId, checkout())
+    await storeUpdateOrderStatus(testDb, storeId, o.id, 'ACCEPTED', customerId)
+    await requestDriver(testDb, storeId, o.id)
+    const { acceptDelivery } = await import('../src/services/dispatch.service')
+    await acceptDelivery(testDb, driverUserId, o.id)
+    await storeUpdateOrderStatus(testDb, storeId, o.id, 'PREPARING', customerId)
+    await storeUpdateOrderStatus(testDb, storeId, o.id, 'READY', customerId)
+    return o.id
+  }
+
+  it('store proof shows the PIN (no QR in CLICK) and one CLICK confirm advances the order', async () => {
+    const orderId = await readyAssigned()
+    const proof = await req(`/store/me/orders/${orderId}/pickup-proof`, { method: 'POST' })
+    expect(proof.status).toBe(200)
+    const proofBody = (await proof.json()) as { mode: string; pin: string; qrToken: string | null }
+    expect(proofBody).toMatchObject({ mode: 'CLICK', qrToken: null })
+    expect(proofBody.pin).toMatch(/^\d{6}$/)
+    const confirm = await req(`/store/me/orders/${orderId}/pickup-confirm`, { method: 'POST', body: JSON.stringify({ method: 'CLICK' }) })
+    expect(confirm.status).toBe(200)
+    const [row] = await testDb.select().from(orders).where(eq(orders.id, orderId))
+    expect(row!.status).toBe('OUT_FOR_DELIVERY')
+    // Store cannot bypass the generic status route to force pickup completion twice.
+    const again = await req(`/store/me/orders/${orderId}/pickup-confirm`, { method: 'POST', body: JSON.stringify({ method: 'CLICK' }) })
+    expect(again.status).toBe(409)
   })
 })
 

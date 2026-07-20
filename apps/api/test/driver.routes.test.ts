@@ -10,7 +10,8 @@ vi.mock('../src/db/client', async () => {
 import { eq, inArray } from 'drizzle-orm'
 import { app } from '../src/app'
 import { createTestSession } from './helpers/test-db'
-import { ledgerEntries, users } from '../src/db/schema'
+import { ledgerEntries, platformSettings, stores, users } from '../src/db/schema'
+import { PLATFORM_SETTINGS_ID } from '../src/services/platform-settings.service'
 import { createAddress } from '../src/services/address.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
@@ -21,8 +22,20 @@ import { updateStore } from '../src/services/store.service'
 const env = {
   JWT_SECRET: 'test-secret',
   ALLOWED_ORIGINS: 'http://localhost:5173',
+  RATE_LIMIT_HMAC_SECRET: 'driver-routes-secret',
+  APP_ENV: 'local' as const,
   HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
   BUCKET: {} as R2Bucket,
+  HANDOFF_CODE_SECRET: Buffer.from(new Uint8Array(32).fill(3)).toString('base64url') as string | undefined,
+}
+
+/** Sets the store's effective pickup mode for the current test. */
+async function setPickupMode(mode: 'NONE' | 'CLICK' | 'QR', generalPoolProof = mode !== 'NONE') {
+  await testDb.update(stores).set({ pickupConfirmationMode: mode }).where(eq(stores.id, storeId))
+  await testDb.insert(platformSettings).values({
+    id: PLATFORM_SETTINGS_ID, storeAcceptanceTimeoutMinutes: 2, delayedCancellationMinutes: 10,
+    returnRouteBonusPercent: 50, generalPoolPickupProofRequired: generalPoolProof,
+  }).onConflictDoUpdate({ target: platformSettings.id, set: { generalPoolPickupProofRequired: generalPoolProof, updatedAt: new Date() } })
 }
 
 const storeInput: StoreFixtureInput = {
@@ -71,6 +84,8 @@ beforeEach(async () => {
   await testDb.update(users).set({ status: 'ACTIVE' }).where(inArray(users.id, [driverId, driver2Id]))
   driverToken = await createTestSession({ sub: driverId, role: 'DRIVER', name: 'Duda' }, env.JWT_SECRET)
   driver2Token = await createTestSession({ sub: driver2Id, role: 'DRIVER', name: 'Edu' }, env.JWT_SECRET)
+  // Default to NONE so the lifecycle flow tests use the direct driver collect.
+  await setPickupMode('NONE')
 })
 afterAll(closeTestDb)
 
@@ -175,5 +190,48 @@ describe('driver flow via HTTP', () => {
     await req('/driver/me/availability', { method: 'PATCH', body: JSON.stringify({ isAvailable: true }) }, driverToken)
     const on = await req('/driver/available', {}, driverToken)
     expect(((await on.json()) as unknown[]).length).toBe(1)
+  })
+})
+
+describe('ORDER-HANDOFF-02 pickup proof via HTTP', () => {
+  async function readyAssigned(mode: 'NONE' | 'CLICK' | 'QR') {
+    await setPickupMode(mode)
+    const order = await makeRequestedOrder()
+    await req(`/driver/orders/${order.id}/accept`, { method: 'POST' }, driverToken)
+    for (const to of ['PREPARING', 'READY']) {
+      await storeUpdateOrderStatus(testDb, storeId, order.id, to as OrderStatus, customerId)
+    }
+    return order.id
+  }
+
+  it('CLICK: driver proof exposes PIN only and collect route is rejected', async () => {
+    const orderId = await readyAssigned('CLICK')
+    const proof = await req(`/driver/orders/${orderId}/pickup-proof`, {}, driverToken)
+    expect(proof.status).toBe(200)
+    const body = (await proof.json()) as { mode: string; pin: string; requiresQrScan: boolean }
+    expect(body).toMatchObject({ mode: 'CLICK', requiresQrScan: false })
+    expect(body.pin).toMatch(/^\d{6}$/)
+    expect(body).not.toHaveProperty('qrToken')
+    expect((await req(`/driver/orders/${orderId}/collect`, { method: 'POST' }, driverToken)).status).toBe(409)
+  })
+
+  it('QR: driver never receives the token; scanning the store token completes collection', async () => {
+    const orderId = await readyAssigned('QR')
+    const driverProof = (await (await req(`/driver/orders/${orderId}/pickup-proof`, {}, driverToken)).json()) as Record<string, unknown>
+    expect(driverProof.requiresQrScan).toBe(true)
+    expect(driverProof).not.toHaveProperty('qrToken')
+    // Store obtains the QR token, driver posts it to consume.
+    const ownerToken = await createTestSession({ sub: (await testDb.select().from(stores).where(eq(stores.id, storeId)))[0]!.ownerUserId, role: 'STORE', name: 'João' }, env.JWT_SECRET)
+    const storeProof = (await (await app.request(`/store/me/orders/${orderId}/pickup-proof`, { method: 'POST', headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' } }, env)).json()) as { qrToken: string }
+    expect(storeProof.qrToken).toBeTruthy()
+    const consume = await req('/driver/pickup-qr/consume', { method: 'POST', body: JSON.stringify({ token: storeProof.qrToken }) }, driverToken)
+    expect(consume.status).toBe(200)
+    expect(await consume.json()).toEqual({ resource: 'ORDER', collected: 1 })
+  })
+
+  it('503 when the handoff secret is missing', async () => {
+    const orderId = await readyAssigned('CLICK')
+    const res = await app.request(`/driver/orders/${orderId}/pickup-proof`, { headers: { Authorization: `Bearer ${driverToken}` } }, { ...env, HANDOFF_CODE_SECRET: undefined })
+    expect(res.status).toBe(503)
   })
 })

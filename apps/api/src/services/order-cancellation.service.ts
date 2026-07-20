@@ -8,6 +8,7 @@ import { expirePendingAmendment } from './amendment.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { resolveCancelledDriverDisposition } from './driver-cancellation-disposition.service'
+import { invalidatePickupAssignment, rotateBatchPickupGeneration } from './pickup-handoff.service'
 import { enqueueDriverOfferInvalidation, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export type CancellationActor =
@@ -114,9 +115,17 @@ async function cancelWithCanonicalLocks(
     cancelRequestNote: null, updatedAt: input.now,
   }).where(and(eq(orders.id, order.id), eq(orders.status, order.status))).returning()
   if (!cancelled) throw new OrderError('Pedido mudou de estado — recarregue', 409)
+  // ORDER-HANDOFF-02: a cancelled order's pickup proof is invalidated. If it left an
+  // accepted batch with members remaining, rotate the batch generation and kill its QR.
+  await invalidatePickupAssignment(tx, { orderId: order.id }, input.now)
   if (expectedBatchId) {
     const [remaining] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.batchId, expectedBatchId)).limit(1)
-    if (!remaining) await tx.update(deliveryBatches).set({ status: 'CANCELLED', updatedAt: input.now }).where(eq(deliveryBatches.id, expectedBatchId))
+    if (!remaining) {
+      await tx.update(deliveryBatches).set({ status: 'CANCELLED', updatedAt: input.now }).where(eq(deliveryBatches.id, expectedBatchId))
+      await invalidatePickupAssignment(tx, { batchId: expectedBatchId }, input.now)
+    } else {
+      await rotateBatchPickupGeneration(tx, expectedBatchId, input.now)
+    }
   }
   const occurrenceId = await addEvent(tx, order.id, 'CANCELLED', input.actor.role, input.actor.id, input.reasonCode)
   const audiences = input.expectedPolicy === 'PAYMENT'

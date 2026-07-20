@@ -24,6 +24,7 @@ const env = {
   APP_ENV: 'local',
   HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
   BUCKET: {} as R2Bucket,
+  HANDOFF_CODE_SECRET: Buffer.from(new Uint8Array(32).fill(6)).toString('base64url'),
 }
 
 function storeInput(n: string): StoreFixtureInput {
