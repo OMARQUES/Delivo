@@ -1,5 +1,8 @@
 JWT_SECRET=dev-secret-troque-me
 RATE_LIMIT_HMAC_SECRET=replace-with-at-least-32-random-bytes
+# SEC-PASSWORD-01: pepper de senha = base64url de EXATAMENTE 32 bytes aleatorios.
+# Gere localmente e nunca versione um valor real. Ex.: node -e "console.log(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'))"
+PASSWORD_PEPPER_V1=
 TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
 TURNSTILE_EXPECTED_HOSTNAMES=localhost,127.0.0.1,example.com
 

@@ -6,6 +6,8 @@ type PlatformBindings = Pick<CloudflareBindings, 'HYPERDRIVE' | 'BUCKET' | 'EVID
 export type Env = PlatformBindings & {
   APP_ENV: 'local' | 'staging' | 'production'
   JWT_SECRET: string
+  /** SEC-PASSWORD-01: pepper de senha (base64url de 32 bytes). Segredo, nunca em vars; ausente/malformado = 503 fail-closed. */
+  PASSWORD_PEPPER_V1: string
   RATE_LIMIT_HMAC_SECRET: string
   TURNSTILE_SECRET_KEY: string
   TURNSTILE_EXPECTED_HOSTNAMES: string

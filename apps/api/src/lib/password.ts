@@ -1,58 +1,121 @@
 /**
- * PBKDF2 via WebCrypto — bcrypt/argon2 estouram o limite de CPU do Workers.
- * Formato: pbkdf2$<iterations>$<saltB64url>$<hashB64url>
+ * SEC-PASSWORD-01: primitivo de senha peppered e versionado (somente Web Crypto).
+ *
+ * Formato: `pwd$v1$pbkdf2-sha256$<iterations>$p1$<saltB64url>$<macB64url>`.
+ * Deriva PBKDF2-HMAC-SHA-256 dos bytes UTF-8 NFC da senha + salt aleatório, então
+ * armazena `HMAC-SHA-256(pepper, pbkdf2Output)`. Um hash malformado/insuportado executa
+ * uma derivação dummy antes de retornar inválido, para não criar um caminho de timing
+ * barato. `needsRehash` só é verdadeiro para um hash válido cujo custo é menor que o atual.
  */
-const ITERATIONS = 100_000
-const KEY_BYTES = 32
-const SALT_BYTES = 16
 
-function toB64url(buf: ArrayBuffer | Uint8Array): string {
-  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+import {
+  PASSWORD_MAC_BYTES,
+  PASSWORD_PBKDF2_OUTPUT_BYTES,
+  PASSWORD_SALT_BYTES,
+  type PasswordHashConfig,
+} from '../security/password-config'
+
+export type PasswordVerification = Readonly<{
+  valid: boolean
+  needsRehash: boolean
+}>
+
+const ALGORITHM = 'pbkdf2-sha256'
+
+function toB64url(bytes: Uint8Array): string {
   let bin = ''
   for (const b of bytes) bin += String.fromCharCode(b)
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-function fromB64url(s: string): Uint8Array {
-  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'))
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0))
+/** Decodifica base64url canônico para bytes com comprimento exato, ou null se inválido. */
+function decodeExact(value: string, expectedLength: number): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null
+  let binary: string
+  try {
+    binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'))
+  } catch {
+    return null
+  }
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+  if (bytes.byteLength !== expectedLength) return null
+  let reBin = ''
+  for (const b of bytes) reBin += String.fromCharCode(b)
+  const canonical = btoa(reBin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return canonical === value ? bytes : null
 }
 
-async function derive(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits'],
-  )
+function nfcBytes(password: string): Uint8Array {
+  return new TextEncoder().encode(password.normalize('NFC'))
+}
+
+async function pbkdf2(passwordBytes: Uint8Array, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', passwordBytes as BufferSource, 'PBKDF2', false, ['deriveBits'])
   const bits = await crypto.subtle.deriveBits(
     { name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations },
     key,
-    KEY_BYTES * 8,
+    PASSWORD_PBKDF2_OUTPUT_BYTES * 8,
   )
   return new Uint8Array(bits)
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES))
-  const hash = await derive(password, salt, ITERATIONS)
-  return `pbkdf2$${ITERATIONS}$${toB64url(salt)}$${toB64url(hash)}`
+async function importPepperKey(pepper: Uint8Array): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', pepper as BufferSource, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
 }
 
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  try {
-    const [scheme, iterStr, saltB64, hashB64] = stored.split('$')
-    if (scheme !== 'pbkdf2' || !iterStr || !saltB64 || !hashB64) return false
-    const iterations = Number(iterStr)
-    if (!Number.isInteger(iterations) || iterations < 1) return false
-    const expected = fromB64url(hashB64)
-    const actual = await derive(password, fromB64url(saltB64), iterations)
-    if (actual.length !== expected.length) return false
-    let diff = 0
-    for (let i = 0; i < actual.length; i++) diff |= (actual[i] ?? 0) ^ (expected[i] ?? 0)
-    return diff === 0
-  } catch {
-    return false
+async function macOf(pepper: Uint8Array, pbkdf2Output: Uint8Array): Promise<Uint8Array> {
+  const key = await importPepperKey(pepper)
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, pbkdf2Output as BufferSource))
+}
+
+export async function hashPassword(password: string, config: PasswordHashConfig): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(PASSWORD_SALT_BYTES))
+  const derived = await pbkdf2(nfcBytes(password), salt, config.currentIterations)
+  const mac = await macOf(config.pepper, derived)
+  return `pwd$v1$${ALGORITHM}$${config.currentIterations}$${config.pepperVersion}$${toB64url(salt)}$${toB64url(mac)}`
+}
+
+type ParsedHash = { iterations: number; salt: Uint8Array; mac: Uint8Array }
+
+/** Parseia um hash suportado, ou null se malformado/insuportado (⇒ caminho dummy). */
+function parseStoredHash(stored: string, config: PasswordHashConfig): ParsedHash | null {
+  const parts = stored.split('$')
+  if (parts.length !== 7) return null
+  const [scheme, version, algorithm, iterStr, pepperVersion, saltB64, macB64] = parts
+  if (scheme !== 'pwd' || version !== 'v1' || algorithm !== ALGORITHM) return null
+  if (pepperVersion !== config.pepperVersion) return null
+  if (!/^[0-9]+$/.test(iterStr!)) return null
+  const iterations = Number(iterStr)
+  if (!Number.isInteger(iterations)
+    || iterations < config.minimumAcceptedIterations
+    || iterations > config.maximumAcceptedIterations) return null
+  const salt = decodeExact(saltB64!, PASSWORD_SALT_BYTES)
+  const mac = decodeExact(macB64!, PASSWORD_MAC_BYTES)
+  if (!salt || !mac) return null
+  return { iterations, salt, mac }
+}
+
+/**
+ * Executa uma derivação PBKDF2 real de trabalho constante e descarta o resultado.
+ * Usado para hashes malformados, para não expor um caminho de verificação barato.
+ */
+export async function performDummyPasswordVerification(password: string, config: PasswordHashConfig): Promise<void> {
+  const salt = new Uint8Array(PASSWORD_SALT_BYTES)
+  await pbkdf2(nfcBytes(password), salt, config.currentIterations)
+}
+
+export async function verifyPassword(
+  password: string,
+  stored: string,
+  config: PasswordHashConfig,
+): Promise<PasswordVerification> {
+  const parsed = parseStoredHash(stored, config)
+  if (!parsed) {
+    await performDummyPasswordVerification(password, config)
+    return { valid: false, needsRehash: false }
   }
+  const derived = await pbkdf2(nfcBytes(password), parsed.salt, parsed.iterations)
+  const key = await importPepperKey(config.pepper)
+  const valid = await crypto.subtle.verify('HMAC', key, parsed.mac as BufferSource, derived as BufferSource)
+  return { valid, needsRehash: valid && parsed.iterations < config.currentIterations }
 }
