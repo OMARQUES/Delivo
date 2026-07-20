@@ -361,6 +361,24 @@ describe('rotas de devolução', () => {
     expect(await testDb.select().from(returnEvidence)).toHaveLength(0)
   })
 
+  it('nunca apaga evidência viva commitada em falha pós-COMMIT (compensação incerta)', async () => {
+    const order = await failedOrder()
+    const orig = testDb.transaction.bind(testDb)
+    // attach COMMITA (linha inserida) e só então rejeita — queda pós-COMMIT.
+    const spy = vi.spyOn(testDb, 'transaction').mockImplementationOnce((async (fn: Parameters<typeof testDb.transaction>[0]) => {
+      await orig(fn)
+      throw new Error('post-commit boom')
+    }) as typeof testDb.transaction)
+    const res = await app.request(`/driver/orders/${order.id}/return-photo`, {
+      method: 'PUT', body: JPEG, headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${driverToken}` },
+    }, env)
+    spy.mockRestore()
+    expect(res.status).toBe(500)
+    // A compensação consulta a referência: a linha commitou ⇒ objeto vivo ⇒ não apaga.
+    expect(evidenceDelete).not.toHaveBeenCalled()
+    expect(await testDb.select().from(returnEvidence)).toHaveLength(1)
+  })
+
   it('rate-limits return photo before reading body or writing R2', async () => {
     const order = await failedOrder()
     await exhaust(POLICIES.returnUploadDriverHour, driverId)

@@ -223,6 +223,68 @@ describe('PUT /store/me/logo', () => {
     expect(put).not.toHaveBeenCalled()
   })
 
+  it('serializes two concurrent replacements and never deletes the surviving key', async () => {
+    const { store, token } = await makeStore()
+    const up = () => app.request('/store/me/logo', {
+      method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png' }, body: PNG_BYTES,
+    }, env)
+    const [r1, r2] = await Promise.all([up(), up()])
+    expect(r1.status).toBe(200)
+    expect(r2.status).toBe(200)
+    const keys = [((await r1.json()) as { logoKey: string }).logoKey, ((await r2.json()) as { logoKey: string }).logoKey]
+    expect(put).toHaveBeenCalledTimes(2)
+    const row = await logoSize(store.id)
+    expect(keys).toContain(row.logoKey) // o vencedor é uma das duas chaves
+    expect(row.logoSizeBytes).toBe(FAKE_WEBP_OUTPUT.byteLength)
+    // Exatamente uma chave (a substituída) foi apagada; a chave viva final nunca é apagada.
+    expect(del).toHaveBeenCalledTimes(1)
+    expect((del.mock.calls[0] as unknown as [string])[0]).not.toBe(row.logoKey)
+  })
+
+  it('returns 503 and writes no DB row when the R2 put fails', async () => {
+    const { store, token } = await makeStore()
+    const failingBucket = { put: vi.fn(async () => { throw new Error('r2 put boom') }), delete: vi.fn(async () => undefined) } as unknown as R2Bucket
+    const res = await app.request('/store/me/logo', {
+      method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png' }, body: PNG_BYTES,
+    }, { ...baseEnv, BUCKET: failingBucket })
+    expect(res.status).toBe(503)
+    expect((await logoSize(store.id)).logoKey).toBeNull()
+  })
+
+  it('deletes the new object and returns 500 on a pre-commit DB failure', async () => {
+    const { store, token } = await makeStore()
+    const spy = vi.spyOn(testDb, 'transaction').mockRejectedValueOnce(new Error('db boom'))
+    const res = await app.request('/store/me/logo', {
+      method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png' }, body: PNG_BYTES,
+    }, env)
+    spy.mockRestore()
+    expect(res.status).toBe(500)
+    expect(put).toHaveBeenCalledTimes(1)
+    // A transação abortou antes do commit ⇒ chave nova não referenciada ⇒ compensada.
+    expect(del).toHaveBeenCalledTimes(1)
+    expect((del.mock.calls[0] as unknown as [string])[0]).toBe((put.mock.calls[0] as unknown as [string])[0])
+    expect((await logoSize(store.id)).logoKey).toBeNull()
+  })
+
+  it('never deletes a committed live object when the attach resolves then fails post-commit', async () => {
+    const { store, token } = await makeStore()
+    const orig = testDb.transaction.bind(testDb)
+    // A transação COMMITA (logo persistido) e só então rejeita — simula queda pós-COMMIT.
+    const spy = vi.spyOn(testDb, 'transaction').mockImplementationOnce((async (fn: Parameters<typeof testDb.transaction>[0]) => {
+      await orig(fn)
+      throw new Error('post-commit boom')
+    }) as typeof testDb.transaction)
+    const res = await app.request('/store/me/logo', {
+      method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png' }, body: PNG_BYTES,
+    }, env)
+    spy.mockRestore()
+    expect(res.status).toBe(500)
+    const row = await logoSize(store.id)
+    // Objeto vivo commitado preservado; a compensação viu a referência e não apagou.
+    expect(row.logoKey).toBe((put.mock.calls[0] as unknown as [string])[0])
+    expect(del).not.toHaveBeenCalled()
+  })
+
   it('rate-limits logo upload before reading body or writing R2', async () => {
     const { store, token } = await makeStore()
     await exhaust(POLICIES.logoUploadPrincipalHour, store.ownerUserId)

@@ -1135,9 +1135,16 @@ coverage: non-WebP processor output rejection, adapter content-type guard, orpha
 delete-failure/claim-isolation/missing-lease-component, an honest "reference appears
 between listing and pre-delete recheck" test, private-quota concurrency across different
 orders of one Store, private-quota Store isolation, and `attachReturnEvidence`
-driver/Store/state revalidation under lock.
+driver/Store/state revalidation under lock. A second review round confirmed the three
+functional fixes and requested the remaining plan-mandated coverage, now added:
+orphan `truncated`-without-cursor, reference-query failure, final lease-release failure,
+owner-guarded completion (lease stolen before release), and crash→expiry→retry that
+resumes real deletion; public-upload two concurrent same-logo replacements (surviving
+key never deleted), R2-put failure (no DB row), pre-commit DB failure (new key
+compensated), and post-commit uncertainty (committed live object never deleted);
+and the private-evidence post-commit uncertainty across the full route flow.
 
-**Automated evidence (local):** full monorepo suite green — API **1,116/1,116**, Web
+**Automated evidence (local):** full monorepo suite green — API **1,126/1,126**, Web
 108/108, Driver 45/45, shared 165/165. `pnpm typecheck`, `pnpm lint`, `pnpm build`,
 `pnpm --filter @delivery/api cf-typegen` (no drift), `git diff --check`, and
 `wrangler deploy --env staging --dry-run` all pass; the dry-run confirms `env.IMAGES`

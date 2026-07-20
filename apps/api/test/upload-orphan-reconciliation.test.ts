@@ -219,4 +219,91 @@ describe('reconcileUploadOrphans — failure handling', () => {
     expect(logoCalls).toHaveLength(1) // uma única página, mesmo com truncated
     expect((logoCalls[0]![0] as { limit: number }).limit).toBe(1) // 0 → clamp 1
   })
+
+  it('treats truncated:true without a cursor as a failure and retains the prior cursor', async () => {
+    await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    await testDb.update(uploadOrphanScanState).set({ cursor: 'PRIOR' })
+      .where(eq(uploadOrphanScanState.scope, 'PUBLIC_LOGOS_V1'))
+    // Página truncada sem cursor é inutilizável (não há como paginar).
+    const pub = fakeBucket({ 'logos/v1/': { objects: [], truncated: true, cursor: undefined } })
+    const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: pub.bucket, evidenceBucket: emptyBucket(), now: NOW })
+    expect(summary.failed).toBe(1)
+    const row = await scopeRow('PUBLIC_LOGOS_V1')
+    expect(row!.cursor).toBe('PRIOR') // preserva o cursor anterior, não reinicia em null
+    expect(row!.lastFailure).toBe('R2_LIST_TRUNCATED_NO_CURSOR')
+  })
+
+  it('records DB_REFERENCE_FAILED and retains the cursor when the reference check throws', async () => {
+    await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    await testDb.update(uploadOrphanScanState).set({ cursor: 'PRIOR' })
+      .where(eq(uploadOrphanScanState.scope, 'PUBLIC_LOGOS_V1'))
+    const oldKey = `logos/v1/${crypto.randomUUID()}.webp`
+    const del = vi.fn(async () => undefined)
+    const list = vi.fn(async (o: { prefix: string }) => (o.prefix === 'logos/v1/'
+      ? { objects: [r2Object(oldKey, OLD)], truncated: false, cursor: undefined, delimitedPrefixes: [] }
+      : { objects: [], truncated: false, cursor: undefined, delimitedPrefixes: [] }))
+    const pub = { list, delete: del } as unknown as R2Bucket
+    // db cujo `.select` lança (afeta só a checagem de referência); `transaction`/`insert` reais.
+    const refFailDb = {
+      select: () => { throw new Error('reference query boom') },
+      transaction: testDb.transaction.bind(testDb),
+      insert: testDb.insert.bind(testDb),
+    } as unknown as typeof testDb
+    const summary = await reconcileUploadOrphans({ db: refFailDb, publicBucket: pub, evidenceBucket: emptyBucket(), now: NOW })
+    expect(summary.failed).toBe(1)
+    expect(del).not.toHaveBeenCalled() // nunca apaga sem confirmar não-referência
+    const row = await scopeRow('PUBLIC_LOGOS_V1')
+    expect(row!.cursor).toBe('PRIOR')
+    expect(row!.lastFailure).toBe('DB_REFERENCE_FAILED')
+  })
+
+  it('counts a failure and does not crash when the final lease release fails', async () => {
+    await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    const orig = testDb.transaction.bind(testDb)
+    let calls = 0
+    const spy = vi.spyOn(testDb, 'transaction').mockImplementation(((fn: Parameters<typeof testDb.transaction>[0]) => {
+      calls += 1
+      if (calls === 2) return Promise.reject(new Error('release boom')) // 2ª transação = release do 1º escopo
+      return orig(fn)
+    }) as typeof testDb.transaction)
+    const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    spy.mockRestore()
+    expect(summary.failed).toBeGreaterThanOrEqual(1) // release falhou, contado
+    expect(summary.scopesClaimed).toBe(3) // os demais escopos seguiram
+  })
+
+  it('does not clobber a lease whose owner changed before release (owner-guarded)', async () => {
+    await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    // Após o nosso claim, a listagem "rouba" o lease (outro dono, futuro) antes do release.
+    const list = vi.fn(async (o: { prefix: string }) => {
+      if (o.prefix === 'logos/v1/') {
+        await testDb.update(uploadOrphanScanState)
+          .set({ leaseOwner: 'thief', leasedUntil: new Date(NOW.getTime() + 60_000) })
+          .where(eq(uploadOrphanScanState.scope, 'PUBLIC_LOGOS_V1'))
+      }
+      return { objects: [], truncated: false, cursor: undefined, delimitedPrefixes: [] }
+    })
+    const pub = { list, delete: vi.fn(async () => undefined) } as unknown as R2Bucket
+    await reconcileUploadOrphans({ db: testDb, publicBucket: pub, evidenceBucket: emptyBucket(), now: NOW })
+    // O release owner-guarded não sobrescreve o lease do novo dono.
+    expect((await scopeRow('PUBLIC_LOGOS_V1'))!.leaseOwner).toBe('thief')
+  })
+
+  it('recovers and resumes real work after a crashed lease expires', async () => {
+    const store = await seedStore()
+    const orphan = `logos/v1/${crypto.randomUUID()}.webp` // antigo e sem referência
+    await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
+    // Crash: execução anterior deixou lease não liberado, cursor parcial, agora expirado.
+    await testDb.update(uploadOrphanScanState)
+      .set({ leaseOwner: 'crashed-run', leasedUntil: new Date(NOW.getTime() - 60_000), cursor: 'PARTIAL' })
+      .where(eq(uploadOrphanScanState.scope, 'PUBLIC_LOGOS_V1'))
+    void store
+    const pub = fakeBucket({ 'logos/v1/': { objects: [r2Object(orphan, OLD)] } })
+    const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: pub.bucket, evidenceBucket: emptyBucket(), now: NOW })
+    expect(pub.del).toHaveBeenCalledWith(orphan) // retry retomou e processou a página
+    expect(summary.deleted).toBe(1)
+    const row = await scopeRow('PUBLIC_LOGOS_V1')
+    expect(row!.leaseOwner).toBeNull() // liberado após sucesso
+    expect(row!.cursor).toBeNull() // passada completa
+  })
 })
