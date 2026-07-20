@@ -1803,27 +1803,132 @@ location. Polling or a dedicated real-time channel reads current position.
 **Acceptance criteria:** stale/unauthorized locations fail closed; tracking starts
 only for active assigned work; Customer sees location only after the approved
 milestone; Driver can open turn-by-turn navigation; battery/cost and retention
-budgets are explicit.
+budgets are explicit. Verified Driver proximity must also unlock the Customer's
+handoff self-confirmation button introduced by `ORDER-HANDOFF-02`; the final rule
+is wrong-code attempt **OR** verified proximity, never both. Proximity must not
+silently complete the order or weaken actor/order authorization.
 **Verification evidence:** pending design and provider selection.
 
 ### ORDER-HANDOFF-02 — Secure pickup and delivery confirmation
 
-**Status:** `PROPOSED`
+**Status:** `READY`
 **Priority:** P0 before real-value deliveries.
 **Objective:** prove that the correct Driver collected the correct order and that
-the Customer received it.
-**Scope:** short-lived pickup locator/QR or PIN, Customer delivery PIN, optional
-photo/signature only by risk class, retry/lockout, offline exception, and audited
-support override.
-**Dependencies:** current delivery/return state machine; `SEC-MEDIA-01` and
-`SEC-UPLOAD-01` before photo proof.
-**Governing decision:** ordinary food delivery should use the least invasive proof
-that resolves disputes; identity documents are out of scope unless a regulated
-product is later introduced.
-**Acceptance criteria:** codes are scoped, expiring, hashed, rate-limited, and
-single-use; completion cannot bypass proof without a reasoned privileged flow;
-no raw code appears in logs or Push.
-**Verification evidence:** pending design and implementation.
+the Customer received it, including Customer pickup, without turning the normal
+handoff into a slow or invasive flow.
+**Implementation plan:**
+[`2026-07-20-secure-order-handoff-implementation.md`](superpowers/plans/2026-07-20-secure-order-handoff-implementation.md)
+
+**Approved scope and behavior:**
+
+- Delivery requires two independent proofs: Store-to-Driver pickup and
+  Driver-to-Customer receipt. `fulfillment=PICKUP` requires the Customer code at
+  the Store before `READY -> DELIVERED`.
+- Pickup mode is a Store preference: `CLICK`, `QR`, or `NONE`; default `CLICK`.
+  `CLICK` means the Driver says a six-digit platform-generated PIN, the Store
+  compares it with its screen, and one Store click confirms pickup. `QR` means
+  the Store displays a per-assignment QR and the assigned Driver scans it.
+  `NONE` preserves Driver-only collection.
+- ADMIN owns a global `generalPoolPickupProofRequired`, default `true`. While
+  enabled, a general-pool assignment cannot effectively use `NONE`; it falls
+  back to `CLICK`. Shift/own-store Drivers follow the Store preference.
+- The effective mode and assignment generation are snapshotted when an order or
+  batch is assigned. Store/global changes affect only future assignments.
+  Reassignment, cancellation, or batch-composition change invalidates the old
+  proof. One batch has one PIN/QR and collection moves every eligible member
+  atomically.
+- Pickup PIN is six numeric digits and valid only for the current assignment.
+  QR is an opaque signed token with no order ID, PIN, or PII, expires after 15
+  minutes, is renewed without cancelling the order, and is single-use. QR camera
+  failure allows an audited Store click with reason `QR_FALLBACK`.
+- Customer receipt mode is `FIXED` by default or `PER_ORDER`, controlled in the
+  Customer profile. The Customer never chooses a code; the platform generates
+  six digits. Fixed mode may be rotated; per-order mode has no rotate action.
+- Customer codes are not stored in plaintext. They are derived with a dedicated
+  `HANDOFF_CODE_SECRET` (at least 32 bytes), Customer/order scope, and a monotonic
+  version. Mode changes and fixed-code rotation atomically invalidate all prior
+  codes for active orders. Only the final current code is accepted.
+- The fixed code is always visible in the authenticated Customer profile. The
+  applicable code is visible on the order immediately after online payment
+  approval; CASH/CARD_MACHINE orders expose it once the order is created.
+- An assigned Driver verifies delivery in its app. For Customer pickup, the
+  owning Store enters the Customer code. Attempts are scoped by order, purpose,
+  actor, and code version: five wrong attempts cause a 60-second lock, followed
+  by a new five-attempt window. Errors remain generic and concurrency cannot
+  bypass the counter.
+- The first wrong receipt attempt unlocks explicit Customer self-confirmation
+  and sends a code-free Push. It applies both to delivery and Customer pickup.
+  `DSP-LIVE-02` will later add verified proximity as an independent OR trigger.
+- Store and Driver cannot bypass Customer receipt proof. ADMIN alone may perform
+  an override with structured reason, mandatory note, and full audit. Override
+  uses the normal transactional completion/finance path and rejects cancelled,
+  returned, or already-terminal orders.
+- ADMIN can view/change a Store's pickup preference individually or in a bounded
+  batch. Store owners can change their own preference. Every change is audited;
+  no update rewrites an active assignment snapshot.
+- Offline completion fails closed. The app may reload/retry after connectivity
+  returns; it must not cache a reusable acceptance proof or complete locally.
+- Photo/signature and identity documents are excluded. Evidence by risk class is
+  deferred to `OPS-EXCEPTIONS-01` and must use the centralized upload boundary.
+- Payment collection, change, card-machine custody, and returning change/equipment
+  to the Store are outside this task and tracked by `PAY-COD-01`.
+
+**Dependencies:** current order, batch, payment, Push, event, finance and return
+state machines; `SEC-MEDIA-01` and `SEC-UPLOAD-01` are complete. No owned domain,
+new queue, cache, realtime service, or external identity provider is required.
+
+**Acceptance criteria:**
+
+- [ ] A Store/global setting change never alters an already assigned order or
+      batch; release and reassignment obtain a new snapshot and invalidate the
+      previous PIN/QR.
+- [ ] General-pool enforcement, Store preference, shift behavior, batch atomicity,
+      QR expiry/renewal/single use, and `QR_FALLBACK` match the approved matrix.
+- [ ] HMAC-derived fixed/per-order codes survive reload without plaintext DB
+      storage; rotation/mode changes invalidate old values atomically, including
+      every active order.
+- [ ] Online orders reveal their applicable code only after approval; CASH and
+      CARD_MACHINE orders reveal it at successful creation. No other Customer,
+      Store, Driver, or tenant can retrieve it.
+- [ ] Driver delivery and Store Customer-pickup completion require the current
+      code, enforce five attempts plus a 60-second lock transactionally, consume
+      completion once, and cannot double-settle finance.
+- [ ] One wrong attempt unlocks Customer confirmation once and emits a sanitized
+      Push; Customer confirmation and code verification racing have one winner.
+- [ ] Only ADMIN can override, with a validated reason/note and audit record;
+      Store/Driver direct bypass and terminal/return override fail closed.
+- [ ] No PIN, QR token, `HANDOFF_CODE_SECRET`, attempt value, or Customer secret
+      appears in logs, Push, order events, error responses, or persisted raw data.
+- [ ] Cross-tenant, stale assignment, batch mutation, code rotation, concurrent
+      attempts, replay, expired QR, unsupported camera, missing secret, and
+      offline/error paths have focused automated coverage.
+- [ ] Migration-from-zero, focused API/shared/Web/Driver suites, full typecheck,
+      lint, test, build, dry-run, and sanitized manual smoke all pass.
+
+**Verification evidence:** approved product/security decisions recorded on
+2026-07-20; implementation and objective verification pending explicit
+authorization.
+
+### PAY-COD-01 — Payment-on-delivery operational assistance
+
+**Status:** `PROPOSED`
+**Priority:** P2 after secure handoff and core incident flows.
+**Objective:** reduce mistakes in CASH and CARD_MACHINE deliveries without making
+the platform the custodian or guarantor of an offline payment.
+**Scope:** ask whether CASH needs change and persist the already-supported amount;
+show prominent, role-appropriate reminders of payment method and change; remind
+Driver/Store about collecting payment and returning change or card machine; add
+contextual acknowledgement only if later design proves useful.
+**Dependencies:** `ORDER-HANDOFF-02`, Driver/Store order views, payment-method
+snapshot, future contextual overlay task.
+**Governing decision:** collection, change, equipment custody, and loss remain an
+operational responsibility of Store/Driver. Handoff proof confirms custody or
+receipt, not settlement of an offline payment.
+**Acceptance criteria:** reminders use authoritative order snapshots; no UI copy
+claims the platform confirmed or guaranteed CASH/CARD_MACHINE payment; no online
+payment/refund ledger is created; sensitive data and tenant boundaries remain
+unchanged.
+**Verification evidence:** future design and implementation approval pending.
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
