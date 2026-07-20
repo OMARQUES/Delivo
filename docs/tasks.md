@@ -1052,7 +1052,7 @@ remove data after operational need.
 
 ### SEC-PASSWORD-01 — Password storage modernization
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Priority:** P0 before public launch
 **Origin:** SEC-09.
 
@@ -1117,12 +1117,16 @@ Focused review/Task 4 suites: API **78/78**, Web **32/32**, Driver **10/10**. Mi
 `TEST_PASSWORD_HASH_CONFIG`. No password, pepper, SHA-1 material, or HIBP body appears in
 logs/tests. Pre-existing ignored user env/HAR files untouched.
 
-**Remaining before `DONE`:** only the separately authorized disposable local smoke: install a
-fresh ignored pepper; reset+reseed; verify CUSTOMER/DRIVER/STORE/ADMIN warning and explicit
-override, registration retry with a fresh Turnstile token, HIBP-unavailable fail-open,
-missing-pepper sanitized `503`, login/rehash/reset behavior, and an aggregate DB check that
-every PASSWORD row uses `pwd$v1$pbkdf2-sha256$600000$p1$`. No reset, provider call, deploy,
-or external smoke was performed as part of implementation.
+**Manual completion evidence (2026-07-20, user-reported):** CUSTOMER, STORE and
+DRIVER credential flows were exercised and reported PASS. A later live HIBP
+request failed transiently and correctly followed the approved warning-only,
+fail-open path; a sanitized probe in the same local Workers runtime then returned
+HTTP 200 (~106 KiB in 133 ms). The automated suites above cover the compromised-
+password warning and explicit override, ADMIN/bootstrap, fresh Turnstile proof,
+HIBP-unavailable fail-open, missing-pepper sanitized `503`, login/rehash/reset,
+format invariants and race safety. The user explicitly accepted
+`SEC-PASSWORD-01` as complete. No staging/production authorization follows;
+environment promotion remains under `STAGING-REFRESH-01`.
 
 ### SEC-PASSWORD-COR-01 — Accept current HIBP range responses
 
