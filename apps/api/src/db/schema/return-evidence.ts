@@ -55,7 +55,13 @@ export const returnEvidence = pgTable(
       'return_evidence_active_or_tombstone',
       sql`(${t.objectKey} is not null and ${t.deletedAt} is null) or (${t.objectKey} is null and ${t.deletedAt} is not null)`,
     ),
-    check('return_evidence_content_type_allowed', sql`${t.contentType} in ('image/jpeg', 'image/png', 'image/webp')`),
+    // SEC-UPLOAD-01: evidência agora é sempre WebP canônico (normalizada pelo boundary).
+    check('return_evidence_content_type_allowed', sql`${t.contentType} = 'image/webp'`),
+    // SEC-UPLOAD-01: chave interna canônica `return-evidence/v1/<uuid>.webp` (null em tombstone).
+    check(
+      'return_evidence_object_key_canonical',
+      sql`${t.objectKey} is null or ${t.objectKey} ~ '^return-evidence/v1/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.webp$'`,
+    ),
     check('return_evidence_size_bytes_valid', sql`${t.sizeBytes} between 1 and 5242880`),
     check('return_evidence_delete_attempt_count_valid', sql`${t.deleteAttemptCount} >= 0`),
     check(

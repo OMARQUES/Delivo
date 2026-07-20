@@ -26,3 +26,8 @@ MP_TEST_PAYER_EMAIL=
 # Vazio = PIX pendente normal; APRO = fixture oficial de aprovação automática, somente local sandbox.
 MP_TEST_PIX_SCENARIO=
 PUBLIC_API_URL=
+
+# SEC-UPLOAD-01: quotas de upload por Store, em bytes. Ausente = padrao (512 MiB publico / 5 GiB privado).
+# Valor presente porem invalido (vazio, sinal, decimal, fora de faixa) falha fechado.
+PUBLIC_MEDIA_QUOTA_BYTES=536870912
+PRIVATE_EVIDENCE_QUOTA_BYTES=5368709120

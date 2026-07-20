@@ -1102,9 +1102,23 @@ response-body logging.
 
 ### SEC-UPLOAD-01 — File authenticity, normalization, and orphan cleanup
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
 **Priority:** P0 before user evidence/uploads at scale
 **Origin:** SEC-13.
+
+**Execution (2026-07-19):** implementing inline (no subagents, per `AGENTS.md`) on
+isolated branch `feat/secure-user-image-upload` off `main` (`8c6cc08`, which already
+merged `SEC-MEDIA-01`). Baseline before edits: focused current upload suites
+(`store-me`, `store-catalog`, `returns`, `media`) 26/26 passing; `main` was previously
+gated at API 1,022/1,022. Task 1 landed: central upload config/quota (fail closed),
+`upload_orphan_scan_state` table, nullable `stores.logo_size_bytes` /
+`products.photo_size_bytes` with canonical `v1` key/size coherence checks, tightened
+`return_evidence` to canonical `image/webp` + `return-evidence/v1/<uuid>.webp`, Images
+binding (`IMAGES`, `remote: true`) and quota vars in base+staging, migration `0038`
+(seeds the three scan scopes; guards against legacy non-canonical keys), regenerated
+Worker types. Fresh disposable-DB migration verified (constraints/columns/scopes
+present). Upload routes still write legacy keys and their route tests are transitionally
+red until Tasks 3–4 rewrite them.
 
 **Objective:** replace the three raw-image write paths (Store logo, product photo,
 and Driver return evidence) with one fail-closed image-security boundary before any

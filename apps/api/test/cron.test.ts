@@ -97,6 +97,7 @@ function cronEnv(overrides: Partial<Env> = {}): Env {
     HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
     BUCKET: {} as R2Bucket,
     EVIDENCE_BUCKET: { delete: evidenceDelete } as unknown as R2Bucket,
+    IMAGES: {} as ImagesBinding,
     JWT_SECRET: 'jwt-secret',
     RATE_LIMIT_HMAC_SECRET: 'rate-secret',
     TURNSTILE_SECRET_KEY: 'turnstile-secret',

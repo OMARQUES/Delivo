@@ -22,6 +22,7 @@ function env(overrides: Partial<Env> = {}): Env {
     HYPERDRIVE: { connectionString: 'postgres://example.invalid/test' } as Hyperdrive,
     BUCKET: {} as R2Bucket,
     EVIDENCE_BUCKET: {} as R2Bucket,
+    IMAGES: {} as ImagesBinding,
     JWT_SECRET: 'jwt-secret',
     ALLOWED_ORIGINS: 'http://localhost:5173',
     RATE_LIMIT_HMAC_SECRET: 'rate-secret',

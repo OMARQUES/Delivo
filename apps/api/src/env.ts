@@ -1,7 +1,7 @@
 import type { Db } from './db/client'
 import type { LivePrincipal } from './services/security-session.service'
 
-type PlatformBindings = Pick<CloudflareBindings, 'HYPERDRIVE' | 'BUCKET' | 'EVIDENCE_BUCKET'>
+type PlatformBindings = Pick<CloudflareBindings, 'HYPERDRIVE' | 'BUCKET' | 'EVIDENCE_BUCKET' | 'IMAGES'>
 
 export type Env = PlatformBindings & {
   APP_ENV: 'local' | 'staging' | 'production'
@@ -31,6 +31,10 @@ export type Env = PlatformBindings & {
   PUBLIC_API_URL?: string
   /** SEC-MEDIA-01: retenção da evidência de devolução em dias (ausente = 90; inválido = fail closed). */
   RETURN_EVIDENCE_RETENTION_DAYS?: string
+  /** SEC-UPLOAD-01: quota pública por Store em bytes (ausente = 512 MiB; inválido = fail closed). */
+  PUBLIC_MEDIA_QUOTA_BYTES?: string
+  /** SEC-UPLOAD-01: quota privada de evidência por Store em bytes (ausente = 5 GiB; inválido = fail closed). */
+  PRIVATE_EVIDENCE_QUOTA_BYTES?: string
 }
 
 export type AppContext = {

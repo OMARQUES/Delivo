@@ -117,6 +117,7 @@ function emailEnv(): Env {
     HYPERDRIVE: { connectionString: 'postgres://example.invalid/test' } as Hyperdrive,
     BUCKET: {} as R2Bucket,
     EVIDENCE_BUCKET: {} as R2Bucket,
+    IMAGES: {} as ImagesBinding,
     JWT_SECRET,
     RATE_LIMIT_HMAC_SECRET: 'rate-limit-secret',
     TURNSTILE_SECRET_KEY: 'turnstile-secret',

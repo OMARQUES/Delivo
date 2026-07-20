@@ -1,5 +1,5 @@
 import {
-  boolean, doublePrecision, integer, jsonb, pgEnum, pgTable, real, text,
+  boolean, check, doublePrecision, integer, jsonb, pgEnum, pgTable, real, text,
   timestamp, uniqueIndex, uuid,
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
@@ -23,8 +23,10 @@ export const stores = pgTable(
     addressText: text('address_text').notNull(),
     lat: doublePrecision('lat').notNull(),
     lng: doublePrecision('lng').notNull(),
-    /** chave do objeto no R2 (logos/<uuid>) */
+    /** SEC-UPLOAD-01: chave canônica imutável `logos/v1/<uuid>.webp` no BUCKET público. */
     logoKey: text('logo_key'),
+    /** Tamanho canônico do WebP servido; par coerente com `logo_key` (ambos nulos ou não). */
+    logoSizeBytes: integer('logo_size_bytes'),
     pixKey: text('pix_key'),
     /** basis points: 1000 = 10%; default 0 evita cobrança sem acordo */
     commissionBps: integer('commission_bps').notNull().default(0),
@@ -52,5 +54,15 @@ export const stores = pgTable(
   (t) => [
     uniqueIndex('stores_slug_unique').on(sql`lower(${t.slug})`),
     uniqueIndex('stores_owner_unique').on(t.ownerUserId),
+    // SEC-UPLOAD-01: chave e tamanho do logo são um par coerente (ambos nulos ou ambos presentes).
+    check(
+      'stores_logo_key_size_coherent',
+      sql`(${t.logoKey} is null and ${t.logoSizeBytes} is null) or (${t.logoKey} is not null and ${t.logoSizeBytes} is not null)`,
+    ),
+    check('stores_logo_size_bytes_valid', sql`${t.logoSizeBytes} is null or ${t.logoSizeBytes} between 1 and 2097152`),
+    check(
+      'stores_logo_key_canonical',
+      sql`${t.logoKey} is null or ${t.logoKey} ~ '^logos/v1/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.webp$'`,
+    ),
   ],
 )

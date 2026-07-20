@@ -107,8 +107,8 @@ describe('return evidence schema contract', () => {
   function activeEvidence(orderId: string, overrides: Partial<typeof returnEvidence.$inferInsert> = {}) {
     return {
       orderId,
-      objectKey: `returns/${crypto.randomUUID()}.jpg`,
-      contentType: 'image/jpeg',
+      objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`,
+      contentType: 'image/webp',
       sizeBytes: 1024,
       expiresAt: new Date(Date.now() + 90 * 86_400_000),
       ...overrides,
@@ -148,7 +148,7 @@ describe('return evidence schema contract', () => {
 
   it('keeps object_key unique while non-null and allows many null tombstones', async () => {
     const { order } = await orderFixture()
-    const objectKey = `returns/${crypto.randomUUID()}.jpg`
+    const objectKey = `return-evidence/v1/${crypto.randomUUID()}.webp`
     await testDb.insert(returnEvidence).values(activeEvidence(order.id, { objectKey }))
     await expectDbRejection(
       testDb.insert(returnEvidence).values(activeEvidence(order.id, { objectKey })),
@@ -159,15 +159,27 @@ describe('return evidence schema contract', () => {
     expect(await testDb.select().from(returnEvidence)).toHaveLength(3)
   })
 
-  it('allowlists content types and bounds size to 1..5 MiB', async () => {
+  it('only accepts canonical image/webp evidence and rejects legacy MIME types', async () => {
     const { order } = await orderFixture()
-    for (const contentType of ['image/jpeg', 'image/png', 'image/webp']) {
-      await testDb.insert(returnEvidence).values(activeEvidence(order.id, { contentType }))
+    await testDb.insert(returnEvidence).values(activeEvidence(order.id, { contentType: 'image/webp' }))
+    for (const contentType of ['image/jpeg', 'image/png', 'image/svg+xml']) {
+      await expectDbRejection(
+        testDb.insert(returnEvidence).values(activeEvidence(order.id, { contentType })),
+        /return_evidence_content_type_allowed/,
+      )
     }
+  })
+
+  it('requires a canonical return-evidence/v1 webp object key', async () => {
+    const { order } = await orderFixture()
     await expectDbRejection(
-      testDb.insert(returnEvidence).values(activeEvidence(order.id, { contentType: 'image/svg+xml' })),
-      /return_evidence_content_type_allowed/,
+      testDb.insert(returnEvidence).values(activeEvidence(order.id, { objectKey: `returns/${crypto.randomUUID()}.jpg` })),
+      /return_evidence_object_key_canonical/,
     )
+  })
+
+  it('bounds size to 1..5 MiB', async () => {
+    const { order } = await orderFixture()
     await testDb.insert(returnEvidence).values(activeEvidence(order.id, { sizeBytes: 1 }))
     await testDb.insert(returnEvidence).values(activeEvidence(order.id, { sizeBytes: RETURN_EVIDENCE_MAX_SIZE_BYTES }))
     await expectDbRejection(
