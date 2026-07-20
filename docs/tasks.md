@@ -1052,7 +1052,7 @@ remove data after operational need.
 
 ### SEC-PASSWORD-01 — Password storage modernization
 
-**Status:** `READY`
+**Status:** `PARTIAL`
 **Priority:** P0 before public launch
 **Origin:** SEC-09.
 
@@ -1093,9 +1093,35 @@ future work-factor rehash is race-safe and cannot overwrite a concurrent reset;
 registration warning requires a fresh Turnstile token; focused/full gates and the
 separately authorized disposable local smoke pass.
 
-**Verification evidence:** implementation pending explicit authorization. The plan
-records the required automated gates, benchmark, destructive local smoke, and
-sanitized evidence. `READY` does not authorize implementation or external actions.
+**Execution (2026-07-20):** implemented inline (no subagents) on branch
+`feat/password-modernization` off `main`. Backend Tasks 1–3 complete and committed:
+`26c194c` (versioned peppered PBKDF2-600k primitive, fail-closed `resolvePasswordHashConfig`,
+`PASSWORD_PEPPER_V1` secret, non-CI benchmark), `52139ba` (best-effort `PwnedPasswordsChecker`
+with k-anonymity/padding/3s/no-retry/fail-open, `assertPasswordMayBeSet` overridable-warning
+policy, code-point structure policy + `acceptPasswordRisk` schemas, `409`/`503` HTTP taxonomy),
+`5993968` (threaded `PasswordSecurityContext` through registration/recovery/Store-setup/ADMIN
+bootstrap/seed/demo-seed; race-safe compare-and-set login rehash that cannot authenticate
+through or overwrite a concurrent reset; hashing/HIBP always outside DB transactions).
+
+Automated evidence (local): benchmark `password_benchmark=PASS iterations=600000` with hash
+p95 ≈ 350 ms and verify p95 ≈ 331 ms (< 1,000 ms). Full API suite **1,172/1,172**, shared
+**169/169** passing; `pnpm typecheck` and `pnpm lint` pass. Migration verification is N/A
+(no schema change; existing `password_hash text` stores the new format). Dedicated
+`password.test.ts` retains real 600k coverage; all other suites use an injected low-cost
+`TEST_PASSWORD_HASH_CONFIG`. No password, pepper, SHA-1 material, or HIBP body appears in
+logs/tests. Pre-existing ignored user env/HAR files untouched.
+
+**Remaining before `DONE`:** Task 4 — accessible inline warning UX in Web + Driver
+(`RegisterView`, `RecoveryResetView`, `InitialPasswordSetupView`, auth/recovery stores):
+render the `409` warning with "Escolher outra senha" / "Usar mesmo assim", clear the
+acknowledgement when the password is edited, resubmit with `acceptPasswordRisk: true`, and
+reset the Turnstile widget + obtain a fresh token before a registration retry; plus
+`pnpm --filter web/driver test`, `pnpm build`, `wrangler --dry-run`, and the separately
+authorized disposable local smoke (fresh pepper, reset+reseed, risky-password warn/override,
+HIBP-unavailable, missing-pepper 503, aggregate DB check that every PASSWORD row is
+`pwd$v1$pbkdf2-sha256$600000$p1$`). Frontend currently still sends no `acceptPasswordRisk`,
+so a known-risk password returns `409` without a UI path to acknowledge — that is the
+functional gap Task 4 closes.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 
