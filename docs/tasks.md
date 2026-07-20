@@ -4,7 +4,7 @@
 > implementation plans provide detail but do not override the state or decisions
 > recorded here. See `AGENTS.md` for the mandatory update protocol.
 
-**Last reviewed:** 2026-07-19
+**Last reviewed:** 2026-07-20
 **Current branch at review:** `main`
 **Production status:** blocked; private staging and Mercado Pago sandbox are not
 production authorization.
@@ -926,7 +926,7 @@ this evidence.
 
 ### SEC-MEDIA-01 — Private return evidence lifecycle
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Priority:** P0 before real return evidence
 **Origin:** SEC-06.
 
@@ -964,9 +964,13 @@ deletion/tombstone, and sanitized aggregate audit inspection. No identifier,
 object key, image, token, or PII was recorded. This closes the local smoke only;
 the remote staging completion boundary below remains pending.
 
-Remote staging bucket provisioning, deployment, role-matrix smoke, expiry/delete
-smoke, and sanitized operational evidence remain unauthorized/not executed;
-therefore this task is `PARTIAL`, not `DONE`.
+**Completion evidence (2026-07-20, user-reported and locally inspected):** after a
+disposable database reset, the complete private-evidence flow was repeated without an
+observed error. Database references, private/public bucket separation, canonical object
+metadata and bytes, role denial, retention/cleanup state, and sanitized audit state were
+inspected successfully. The user accepted this high-fidelity local completion boundary;
+deployment and a repeated private-staging smoke move to `STAGING-REFRESH-01` and do not
+authorize production.
 
 **Implementation plan:**
 [`docs/superpowers/plans/2026-07-19-private-return-evidence-lifecycle-implementation.md`](superpowers/plans/2026-07-19-private-return-evidence-lifecycle-implementation.md)
@@ -1007,32 +1011,31 @@ presigned URLs, manual evidence mutation, and legacy backfill are outside this t
 
 **Acceptance criteria:**
 
-- [ ] Return evidence is stored only in `EVIDENCE_BUCKET` and is never reachable
+- [x] Return evidence is stored only in `EVIDENCE_BUCKET` and is never reachable
       through public `/media/*`; public logos/products retain current behavior.
-- [ ] A normalized evidence record replaces `orders.return_photo_keys`; API responses
+- [x] A normalized evidence record replaces `orders.return_photo_keys`; API responses
       expose only safe descriptors (`id`, `contentType`, `createdAt`) and never R2 keys.
-- [ ] The exact approved role/state matrix is enforced through an authenticated,
+- [x] The exact approved role/state matrix is enforced through an authenticated,
       `private, no-store` streaming response; all negative cases are generic `404`.
-- [ ] Upload ownership and the two-slot lifetime limit remain atomic under concurrent
+- [x] Upload ownership and the two-slot lifetime limit remain atomic under concurrent
       attempts, and return confirmation atomically advances evidence expiry.
-- [ ] Every authenticated read attempt and every deletion result is audited without
+- [x] Every authenticated read attempt and every deletion result is audited without
       object key, bytes, IP address, payload, token, or unrelated PII.
-- [ ] Expired evidence becomes inaccessible immediately even before physical cleanup;
+- [x] Expired evidence becomes inaccessible immediately even before physical cleanup;
       R2 deletion is leased, idempotent, retryable, and safe across crashes.
-- [ ] Audit and tombstone retention/purge behavior has deterministic tests; cron logs
+- [x] Audit and tombstone retention/purge behavior has deterministic tests; cron logs
       only sanitized aggregate counts and failure classes.
-- [ ] Web, Store/Admin, and Driver render authenticated object URLs and revoke them
+- [x] Web, Store/Admin, and Driver render authenticated object URLs and revoke them
       when stale/unmounted, without embedding bearer tokens or raw evidence paths.
-- [ ] Cross-customer/store/driver authorization, expired/deleted access, missing R2
+- [x] Cross-customer/store/driver authorization, expired/deleted access, missing R2
       objects, concurrent upload, cleanup retry, and crash recovery are negative-tested.
-- [ ] Focused suites, full repository gates, API staging dry-run, migration-from-empty,
-      and `git diff --check` pass. `DONE` additionally requires authorized staging
-      bucket/privacy and role-matrix smoke evidence; until then status remains `PARTIAL`.
+- [x] Focused suites, full repository gates, API staging dry-run, migration-from-empty,
+      and `git diff --check` pass. The approved high-fidelity local smoke passed;
+      deployment validation is retained under `STAGING-REFRESH-01`.
 
-**Verification still required:** authorized staging privacy/role-matrix smoke,
-public `/media/returns/*` denial against the deployed Worker, controlled expiry
-and deletion retry/purge smoke, and sanitized aggregate evidence. No remote
-bucket, deployment, secret, or provider action was performed in this branch.
+**Verification evidence:** automated and manual evidence above satisfy this code task.
+No production authorization follows. Private-staging resource/deploy validation remains
+part of `STAGING-REFRESH-01`.
 
 ### SEC-PRIVACY-01 — Store/admin response minimization
 
@@ -1102,7 +1105,7 @@ response-body logging.
 
 ### SEC-UPLOAD-01 — File authenticity, normalization, and orphan cleanup
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Priority:** P0 before user evidence/uploads at scale
 **Origin:** SEC-13.
 
@@ -1161,14 +1164,16 @@ young/referenced objects and never touches legacy prefixes; logs carry only
 provider message, or raw config value. Pre-existing ignored user env/HAR files were
 left untouched and uncommitted.
 
-**Remaining for `DONE` (separately authorized — not executed):** provision/enable the
-Cloudflare Images entitlement, reset the approved disposable local/staging DB and test
-buckets, deploy staging with `IMAGES` bound, and run the high-fidelity real-binding
-smoke from the plan's "Separately authorized high-fidelity smoke and DONE gate"
-(EXIF/orientation/animation stripping, spoof/polyglot rejection, cross-tenant and
-quota-boundary isolation, aged-object deletion), recording only sanitized aggregate
-evidence. A `9422`/free-plan/missing-entitlement result keeps this `PARTIAL`; do not
-bypass normalization or fall back to raw storage.
+**Completion evidence (2026-07-20, user-reported and locally inspected):** the approved
+disposable database was reset and the high-fidelity smoke was repeated through the real
+remote Cloudflare Images binding without an observed error. Valid JPEG/PNG/WebP inputs
+became canonical WebP; stored public/private objects matched database references and
+sizes; metadata/animation chunks were absent; private evidence remained unavailable
+through public media; quota and cross-tenant checks passed; the orphan state was healthy.
+Three legacy local public-R2 objects were identified and then removed separately, and
+the redundant remote Wrangler binding was restored to the tracked configuration. The
+user accepted this local real-binding completion boundary; staging deployment/re-smoke
+moves to `STAGING-REFRESH-01` and does not authorize production.
 
 **Objective:** replace the three raw-image write paths (Store logo, product photo,
 and Driver return evidence) with one fail-closed image-security boundary before any
@@ -1229,10 +1234,11 @@ Images/R2 failures fail closed with sanitized errors; malicious/spoofed/polyglot
 decompression/resource-limit, cross-tenant, quota race, post-put DB failure, cleanup
 lease/cursor, and legacy-prefix exclusion have focused tests.
 
-**Evidence required:** focused schema/config/normalizer/route/quota/orphan/cron tests;
-full `typecheck`, `lint`, `test`, `build`, `git diff --check`, type generation, migration
-verification on an empty disposable DB, Wrangler staging dry run, and a sanitized
-high-fidelity Cloudflare Images + R2 smoke after separately authorized reset/deploy.
+**Verification evidence:** focused schema/config/normalizer/route/quota/orphan/cron
+tests; full `typecheck`, `lint`, `test`, `build`, `git diff --check`, type generation,
+migration verification on an empty disposable DB, Wrangler staging dry run, and the
+sanitized high-fidelity real-binding Cloudflare Images + local R2 smoke all passed.
+Private-staging deployment validation remains under `STAGING-REFRESH-01`.
 
 ### SEC-TENANCY-01 — Tenant isolation defense in depth
 
