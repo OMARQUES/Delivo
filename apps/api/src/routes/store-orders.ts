@@ -7,13 +7,12 @@ import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { processPushOutboxInBackground } from '../push/background.service'
 import { processPaymentOperationInBackground } from '../payments/operation-background.service'
-import { authMiddleware, requireRole } from '../middleware/auth'
+import { authMiddleware, requireRole, requireStoreId } from '../middleware/auth'
 import { getStoreOrder, listStoreOrders, OrderError } from '../services/order.service'
 import {
   requestDriver, requestDriverOwn, requestDriverSpecific, storeCancelOrderCommand,
   storeResolveCancelRequest, storeResolveCancelRequestCommand, storeUpdateOrderStatus, withdrawDriverRequest,
 } from '../services/order-status.service'
-import { getStoreByOwner } from '../services/store.service'
 import { AmendmentError, proposeAmendment, withdrawAmendment } from '../services/amendment.service'
 import { BatchError, broadcastBatch, cancelBatch, createBatch, listStoreBatches } from '../services/batch.service'
 import { DispatchError, storeReleaseDriver } from '../services/dispatch.service'
@@ -52,11 +51,6 @@ function rethrow(e: unknown): never {
   throw e
 }
 
-async function ownStoreId(c: Context<AppContext>): Promise<string> {
-  const store = await getStoreByOwner(c.get('db'), c.get('auth')!.sub)
-  if (!store) throw new HTTPException(404, { message: 'Loja não encontrada' })
-  return store.id
-}
 
 /** ORDER-HANDOFF-02: fail-closed 503 when the handoff secret is missing/malformed. */
 function resolveHandoffSecret(c: Context<AppContext>): Uint8Array {
@@ -99,7 +93,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Devolução confirmada', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => c.json(await confirmOrderReturn(
-    c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
+    c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
     resolveReturnEvidenceRetentionDays(c.env.RETURN_EVIDENCE_RETENTION_DAYS),
   ).catch(rethrow), 200),
 )
@@ -110,7 +104,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Entregador desvinculado', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => c.json(await storeReleaseDriver(
-    c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
+    c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
   ).catch(rethrow), 200),
 )
 
@@ -122,7 +116,7 @@ storeOrderRoutes.openapi(
   }),
   async (c) => {
     const secret = resolveHandoffSecret(c)
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
     await consumeAll(c, [POLICIES.handoffCodeSubmitIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
     const outcome = await verifyAndCompleteCustomerHandoff(c.get('db'), {
@@ -141,7 +135,7 @@ storeOrderRoutes.openapi(
   }),
   async (c) => {
     const secret = resolveHandoffSecret(c)
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     await protectStorePickup(c, c.get('auth')!.sub)
     return c.json(await getStoreOrderPickupProof(c.get('db'), storeId, c.req.valid('param').id, secret, new Date()).catch(rethrow), 200)
   },
@@ -154,7 +148,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Coleta confirmada pela loja', content: { 'application/json': { schema: PickupOut } } } },
   }),
   async (c) => {
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     await protectStorePickup(c, c.get('auth')!.sub)
     return c.json(await storeConfirmOrderPickup(c.get('db'), storeId, c.req.valid('param').id, c.req.valid('json').method, c.get('auth')!.sub).catch(rethrow), 200)
   },
@@ -167,7 +161,7 @@ storeOrderRoutes.openapi(
   }),
   async (c) => {
     const secret = resolveHandoffSecret(c)
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     await protectStorePickup(c, c.get('auth')!.sub)
     return c.json(await getStoreBatchPickupProof(c.get('db'), storeId, c.req.valid('param').id, secret, new Date()).catch(rethrow), 200)
   },
@@ -180,7 +174,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Coleta do pacote confirmada pela loja', content: { 'application/json': { schema: PickupOut } } } },
   }),
   async (c) => {
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     await protectStorePickup(c, c.get('auth')!.sub)
     return c.json(await storeConfirmBatchPickup(c.get('db'), storeId, c.req.valid('param').id, c.req.valid('json').method, c.get('auth')!.sub).catch(rethrow), 200)
   },
@@ -192,7 +186,7 @@ storeOrderRoutes.openapi(
     path: '/store/me/batches',
     responses: { 200: { description: 'Pacotes ativos', content: { 'application/json': { schema: z.array(Out) } } } },
   }),
-  async (c) => c.json(await listStoreBatches(c.get('db'), await ownStoreId(c)), 200),
+  async (c) => c.json(await listStoreBatches(c.get('db'), requireStoreId(c)), 200),
 )
 
 storeOrderRoutes.openapi(
@@ -203,7 +197,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Entregadores próprios solicitados', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => {
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     const order = await requestDriverOwn(c.get('db'), storeId, c.req.valid('param').id).catch(rethrow)
     return c.json(order, 200)
   },
@@ -216,7 +210,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Pedido direcionado', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => {
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     const { driverUserId } = c.req.valid('json')
     const order = await requestDriverSpecific(c.get('db'), storeId, c.req.valid('param').id, driverUserId).catch(rethrow)
     return c.json(order, 200)
@@ -230,7 +224,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Chamado retirado', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => {
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     const order = await withdrawDriverRequest(c.get('db'), storeId, c.req.valid('param').id, c.get('auth')!.sub).catch(rethrow)
     return c.json(order, 200)
   },
@@ -244,7 +238,7 @@ storeOrderRoutes.openapi(
     responses: { 201: { description: 'Pacote criado', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => c.json(
-    await createBatch(c.get('db'), await ownStoreId(c), c.req.valid('json').orderIds).catch(rethrow),
+    await createBatch(c.get('db'), requireStoreId(c), c.req.valid('json').orderIds).catch(rethrow),
     201,
   ),
 )
@@ -259,7 +253,7 @@ storeOrderRoutes.openapi(
   async (c) => {
     const parsed = BatchBroadcastSchema.safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) throw new HTTPException(400, { message: parsed.error.issues[0]?.message ?? 'Destino inválido' })
-    const storeId = await ownStoreId(c)
+    const storeId = requireStoreId(c)
     const batch = await broadcastBatch(c.get('db'), storeId, c.req.valid('param').id, {
       target: parsed.data.target, requestedDriverId: parsed.data.driverUserId,
     }).catch(rethrow)
@@ -275,7 +269,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Pacote cancelado', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => c.json(
-    await cancelBatch(c.get('db'), await ownStoreId(c), c.req.valid('param').id).catch(rethrow),
+    await cancelBatch(c.get('db'), requireStoreId(c), c.req.valid('param').id).catch(rethrow),
     200,
   ),
 )
@@ -287,7 +281,7 @@ storeOrderRoutes.openapi(
     request: { query: z.object({ scope: z.enum(['active', 'done', 'returns']).default('active') }) },
     responses: { 200: { description: 'Fila', content: { 'application/json': { schema: z.array(Out) } } } },
   }),
-  async (c) => c.json(await listStoreOrders(c.get('db'), await ownStoreId(c), c.req.valid('query').scope), 200),
+  async (c) => c.json(await listStoreOrders(c.get('db'), requireStoreId(c), c.req.valid('query').scope), 200),
 )
 
 storeOrderRoutes.openapi(
@@ -298,7 +292,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Detalhe', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => {
-    const order = await getStoreOrder(c.get('db'), await ownStoreId(c), c.req.valid('param').id)
+    const order = await getStoreOrder(c.get('db'), requireStoreId(c), c.req.valid('param').id)
     if (!order) throw new HTTPException(404, { message: 'Pedido não encontrado' })
     return c.json(order, 200)
   },
@@ -313,7 +307,7 @@ storeOrderRoutes.openapi(
   }),
   async (c) =>
     c.json(
-      await proposeAmendment(c.get('db'), await ownStoreId(c), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json')).catch(rethrow),
+      await proposeAmendment(c.get('db'), requireStoreId(c), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json')).catch(rethrow),
       201,
     ),
 )
@@ -327,7 +321,7 @@ storeOrderRoutes.openapi(
   }),
   async (c) =>
     c.json(
-      await withdrawAmendment(c.get('db'), await ownStoreId(c), c.req.valid('param').id).catch(rethrow),
+      await withdrawAmendment(c.get('db'), requireStoreId(c), c.req.valid('param').id).catch(rethrow),
       200,
     ),
 )
@@ -344,14 +338,14 @@ storeOrderRoutes.openapi(
     if (to === 'CANCELLED') {
       if (!reason) throw new HTTPException(400, { message: 'Cancelamento exige motivo' })
       const result = await storeCancelOrderCommand(
-        c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
+        c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
       ).catch(rethrow)
       scheduleCancellationBackground(c, result)
       return c.json(result.order, 200)
     }
     const order = await storeUpdateOrderStatus(
       c.get('db'),
-      await ownStoreId(c),
+      requireStoreId(c),
       c.req.valid('param').id,
       to,
       c.get('auth')!.sub,
@@ -370,7 +364,7 @@ storeOrderRoutes.openapi(
   }),
   async (c) => {
     const db = c.get('db')
-    const order = await requestDriver(db, await ownStoreId(c), c.req.valid('param').id).catch(rethrow)
+    const order = await requestDriver(db, requireStoreId(c), c.req.valid('param').id).catch(rethrow)
     return c.json(order, 200)
   },
 )
@@ -385,7 +379,7 @@ storeOrderRoutes.openapi(
   async (c) => {
     const result = await storeResolveCancelRequestCommand(
         c.get('db'),
-        await ownStoreId(c),
+        requireStoreId(c),
         c.req.valid('param').id,
         true,
         c.get('auth')!.sub,
@@ -404,7 +398,7 @@ storeOrderRoutes.openapi(
   }),
   async (c) =>
     c.json(
-      await storeResolveCancelRequest(c.get('db'), await ownStoreId(c), c.req.valid('param').id, false, c.get('auth')!.sub).catch(rethrow),
+      await storeResolveCancelRequest(c.get('db'), requireStoreId(c), c.req.valid('param').id, false, c.get('auth')!.sub).catch(rethrow),
       200,
     ),
 )

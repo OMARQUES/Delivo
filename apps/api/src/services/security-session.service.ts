@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm'
+import { and, eq, exists, gt, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { drivers, refreshTokens, stores, users } from '../db/schema'
 import type { DbTx } from '../db/types'
@@ -34,6 +34,9 @@ export class DriverAccountStatusError extends Error {
 }
 
 export async function resolveLivePrincipal(db: Db, p: AccessTokenPayload, now = new Date()) {
+  // One statement: user + owned store + a correlated EXISTS for the live refresh
+  // family. No cross-request cache — every authenticated request re-validates the
+  // account, token version, store security state, and refresh-family liveness live.
   const [row] = await db
     .select({
       id: users.id,
@@ -44,30 +47,32 @@ export async function resolveLivePrincipal(db: Db, p: AccessTokenPayload, now = 
       tokenVersion: users.tokenVersion,
       storeId: stores.id,
       storeSecurityStatus: stores.securityStatus,
+      familyLive: exists(
+        db
+          .select({ live: sql`1` })
+          .from(refreshTokens)
+          .where(and(
+            eq(refreshTokens.userId, users.id),
+            eq(refreshTokens.familyId, p.sid),
+            isNull(refreshTokens.revokedAt),
+            gt(refreshTokens.expiresAt, now),
+          )),
+      ),
     })
     .from(users)
     .leftJoin(stores, eq(stores.ownerUserId, users.id))
     .where(eq(users.id, p.sub))
     .limit(1)
 
+  // Error precedence is preserved exactly: missing user, then account, then
+  // role/version, then store suspension, then refresh-family liveness.
   if (!row) throw new PrincipalError('INVALID', 401)
   if (row.status !== 'ACTIVE' || !row.emailVerifiedAt) throw new PrincipalError('ACCOUNT_BLOCKED', 403)
   if (row.role !== p.role || row.tokenVersion !== p.ver) throw new PrincipalError('INVALID', 401)
   if (row.role === 'STORE' && row.storeSecurityStatus !== 'ACTIVE') {
     throw new PrincipalError('STORE_SUSPENDED', 403)
   }
-
-  const [family] = await db
-    .select({ id: refreshTokens.id })
-    .from(refreshTokens)
-    .where(and(
-      eq(refreshTokens.userId, row.id),
-      eq(refreshTokens.familyId, p.sid),
-      isNull(refreshTokens.revokedAt),
-      gt(refreshTokens.expiresAt, now),
-    ))
-    .limit(1)
-  if (!family) throw new PrincipalError('INVALID', 401)
+  if (!row.familyLive) throw new PrincipalError('INVALID', 401)
 
   return {
     sub: row.id,

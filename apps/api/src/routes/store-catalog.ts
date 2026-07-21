@@ -8,8 +8,8 @@ import {
   ProductUpdateSchema,
 } from '@delivery/shared/schemas'
 import { createRouter } from '../app-factory'
-import { authMiddleware, requireRole } from '../middleware/auth'
-import { getStoreByOwner, StoreError } from '../services/store.service'
+import { authMiddleware, requireRole, requireStoreId } from '../middleware/auth'
+import { StoreError } from '../services/store.service'
 import {
   assertOwnedProduct,
   CatalogError, createCategory, createProduct, deleteCategory, deleteProduct,
@@ -18,8 +18,6 @@ import {
 import { UPLOAD_POLICIES, createUploadObjectKey, resolveUploadQuotaConfig } from '../uploads/config'
 import { UploadError, createCloudflareImageProcessor, normalizeUserImage } from '../uploads/image-normalizer'
 import { attachProductPhotoUpload, deleteNewObjectIfDefinitelyUnreferenced } from '../uploads/upload-storage.service'
-import type { AppContext } from '../env'
-import type { Context } from 'hono'
 import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
@@ -35,11 +33,6 @@ function rethrow(e: unknown): never {
   throw e
 }
 
-async function ownStoreId(c: Context<AppContext>): Promise<string> {
-  const store = await getStoreByOwner(c.get('db'), c.get('auth')!.sub)
-  if (!store) throw new HTTPException(404, { message: 'Loja não encontrada' })
-  return store.id
-}
 
 const IdParam = z.object({ id: z.uuid() })
 const Out = z.object({ id: z.string() }).passthrough()
@@ -47,14 +40,14 @@ const Out = z.object({ id: z.string() }).passthrough()
 storeCatalogRoutes.openapi(
   createRoute({ method: 'get', path: '/store/me/catalog',
     responses: { 200: { description: 'Catálogo aninhado', content: { 'application/json': { schema: z.array(Out) } } } } }),
-  async (c) => c.json(await getStoreCatalog(c.get('db'), await ownStoreId(c)), 200),
+  async (c) => c.json(await getStoreCatalog(c.get('db'), requireStoreId(c)), 200),
 )
 
 storeCatalogRoutes.openapi(
   createRoute({ method: 'post', path: '/store/me/categories',
     request: { body: { content: { 'application/json': { schema: CategorySchema } } } },
     responses: { 201: { description: 'Criada', content: { 'application/json': { schema: Out } } } } }),
-  async (c) => c.json(await createCategory(c.get('db'), await ownStoreId(c), c.req.valid('json')).catch(rethrow), 201),
+  async (c) => c.json(await createCategory(c.get('db'), requireStoreId(c), c.req.valid('json')).catch(rethrow), 201),
 )
 
 storeCatalogRoutes.openapi(
@@ -64,7 +57,7 @@ storeCatalogRoutes.openapi(
   async (c) => {
     const body = c.req.valid('json')
     if (Object.keys(body).length === 0) throw new HTTPException(400, { message: 'Nada para atualizar' })
-    const row = await updateCategory(c.get('db'), await ownStoreId(c), c.req.valid('param').id, body as { name: string; sortIndex?: number }).catch(rethrow)
+    const row = await updateCategory(c.get('db'), requireStoreId(c), c.req.valid('param').id, body as { name: string; sortIndex?: number }).catch(rethrow)
     return c.json(row, 200)
   },
 )
@@ -74,7 +67,7 @@ storeCatalogRoutes.openapi(
     request: { params: IdParam },
     responses: { 204: { description: 'Removida' } } }),
   async (c) => {
-    await deleteCategory(c.get('db'), await ownStoreId(c), c.req.valid('param').id).catch(rethrow)
+    await deleteCategory(c.get('db'), requireStoreId(c), c.req.valid('param').id).catch(rethrow)
     return c.body(null, 204)
   },
 )
@@ -83,14 +76,14 @@ storeCatalogRoutes.openapi(
   createRoute({ method: 'post', path: '/store/me/products',
     request: { body: { content: { 'application/json': { schema: ProductSchema } } } },
     responses: { 201: { description: 'Criado', content: { 'application/json': { schema: Out } } } } }),
-  async (c) => c.json(await createProduct(c.get('db'), await ownStoreId(c), c.req.valid('json')).catch(rethrow), 201),
+  async (c) => c.json(await createProduct(c.get('db'), requireStoreId(c), c.req.valid('json')).catch(rethrow), 201),
 )
 
 storeCatalogRoutes.openapi(
   createRoute({ method: 'patch', path: '/store/me/products/{id}',
     request: { params: IdParam, body: { content: { 'application/json': { schema: ProductUpdateSchema } } } },
     responses: { 200: { description: 'Atualizado', content: { 'application/json': { schema: Out } } } } }),
-  async (c) => c.json(await updateProduct(c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.req.valid('json')).catch(rethrow), 200),
+  async (c) => c.json(await updateProduct(c.get('db'), requireStoreId(c), c.req.valid('param').id, c.req.valid('json')).catch(rethrow), 200),
 )
 
 storeCatalogRoutes.openapi(
@@ -98,7 +91,7 @@ storeCatalogRoutes.openapi(
     request: { params: IdParam },
     responses: { 204: { description: 'Removido' } } }),
   async (c) => {
-    await deleteProduct(c.get('db'), await ownStoreId(c), c.req.valid('param').id).catch(rethrow)
+    await deleteProduct(c.get('db'), requireStoreId(c), c.req.valid('param').id).catch(rethrow)
     return c.body(null, 204)
   },
 )
@@ -108,7 +101,7 @@ storeCatalogRoutes.openapi(
     request: { params: IdParam, body: { content: { 'application/json': { schema: OptionsTreeSchema } } } },
     responses: { 200: { description: 'Árvore substituída', content: { 'application/json': { schema: z.object({ ok: z.boolean() }) } } } } }),
   async (c) => {
-    await replaceProductOptions(c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.req.valid('json')).catch(rethrow)
+    await replaceProductOptions(c.get('db'), requireStoreId(c), c.req.valid('param').id, c.req.valid('json')).catch(rethrow)
     return c.json({ ok: true }, 200)
   },
 )
@@ -118,7 +111,7 @@ storeCatalogRoutes.openapi(
     request: { params: IdParam, body: { content: { 'application/json': { schema: OptionUpdateSchema } } } },
     responses: { 200: { description: 'Opção atualizada', content: { 'application/json': { schema: Out } } } } }),
   async (c) => c.json(
-    await updateOption(c.get('db'), await ownStoreId(c), c.req.valid('param').id, c.req.valid('json')).catch(rethrow),
+    await updateOption(c.get('db'), requireStoreId(c), c.req.valid('param').id, c.req.valid('json')).catch(rethrow),
     200,
   ),
 )
@@ -127,7 +120,7 @@ const DECLARED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_PHOTO_BYTES = UPLOAD_POLICIES.PRODUCT_PHOTO.rawMaxBytes
 
 storeCatalogRoutes.put('/store/me/products/:id/photo', async (c) => {
-  const storeId = await ownStoreId(c)
+  const storeId = requireStoreId(c)
   const id = c.req.param('id')
   const declaredType = (c.req.header('Content-Type') ?? '').split(';', 1)[0]!.trim().toLowerCase()
   if (!DECLARED_IMAGE_TYPES.includes(declaredType)) throw new HTTPException(400, { message: 'Envie uma imagem JPEG, PNG ou WebP válida' })

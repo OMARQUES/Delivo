@@ -1,3 +1,4 @@
+import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { HTTPException } from 'hono/http-exception'
 import { verify } from 'hono/jwt'
@@ -50,4 +51,15 @@ export function requireRole(...roles: AccessTokenPayload['role'][]) {
     if (!roles.includes(auth.role)) throw new HTTPException(403, { message: 'Sem permissão' })
     await next()
   })
+}
+
+/**
+ * The already-validated tenant id from the live principal. Requires the Store role
+ * middleware to have run first. Fails closed with 404 when absent — it never falls
+ * back to an owner lookup or an unscoped query.
+ */
+export function requireStoreId(c: Context<AppContext>): string {
+  const storeId = c.get('auth')?.storeId
+  if (!storeId) throw new HTTPException(404, { message: 'Loja não encontrada' })
+  return storeId
 }

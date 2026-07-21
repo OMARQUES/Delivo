@@ -1,9 +1,7 @@
-import type { Context } from 'hono'
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
 import { createRouter } from '../app-factory'
-import type { AppContext } from '../env'
-import { authMiddleware, requireRole } from '../middleware/auth'
+import { authMiddleware, requireRole, requireStoreId } from '../middleware/auth'
 import {
   closeFinancePeriod,
   FinanceError,
@@ -15,7 +13,6 @@ import {
   markStoreInvoicePaid,
   markStorePayoutPaid,
 } from '../services/finance-settlement.service'
-import { getStoreByOwner } from '../services/store.service'
 
 export const financeRoutes = createRouter()
 
@@ -34,11 +31,6 @@ function parseDate(value: string, label: string) {
   return date
 }
 
-async function ownStoreId(c: Context<AppContext>): Promise<string> {
-  const store = await getStoreByOwner(c.get('db'), c.get('auth')!.sub)
-  if (!store) throw new HTTPException(404, { message: 'Loja não encontrada' })
-  return store.id
-}
 
 const Out = z.object({}).passthrough()
 const IdParam = z.object({ id: z.uuid() })
@@ -106,7 +98,7 @@ financeRoutes.openapi(
     path: '/store/me/finance',
     responses: { 200: { description: 'Financeiro da loja', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) => c.json(await getStoreFinance(c.get('db'), await ownStoreId(c)), 200),
+  async (c) => c.json(await getStoreFinance(c.get('db'), requireStoreId(c)), 200),
 )
 
 financeRoutes.openapi(
