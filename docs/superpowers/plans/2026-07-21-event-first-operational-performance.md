@@ -739,6 +739,17 @@ Migration `0040_odd_whizzer.sql` was applied successfully both forward onto an
 already-migrated disposable database and from scratch on a clean disposable database;
 a second migrate was a no-op success. Full local gate passed: Shared 208/208, Web
 134/134, Driver 56/56, API 1,316/1,316, plus repository typecheck, lint, build, and
-`git diff --check`. External staging migration/deploy and the controlled Placement
-comparison remain separate authorized evidence; this local evidence does not mark the
-task `DONE`.
+`git diff --check`.
+
+## 7. Staging baseline evidence (2026-07-21)
+
+After the owner URL was refreshed interactively, migration `0040_odd_whizzer.sql`
+completed on staging. API, Web, and Driver were deployed in that order with Smart
+Placement absent. API health and both frontend roots returned HTTP 200; the new
+authenticated Driver operations endpoint returned HTTP 401 without credentials. API
+version `27604784-748f-4f81-bfa7-be35913720bf` and Driver version
+`0426c934-2bd7-4d88-a4c9-62e26908c21a` are recorded; no secrets or response bodies are
+included. The optimized-code/Placement-off baseline is now ready for the required
+30-sample operational measurement, Push-health cadence capture, Hyperdrive metrics,
+authorization negatives, and controlled Smart Placement comparison. The task remains
+`PARTIAL` until those measurements pass.

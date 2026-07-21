@@ -1985,12 +1985,15 @@ and `git diff --check` pass. Migration `0040_odd_whizzer.sql` passed forward, cl
 and no-op reapplication checks. User-owned env/HAR files were not staged or modified
 by the correction work.
 
-**Verification evidence still required:** web/driver `build:staging` and their Wrangler
-dry-runs; authorized staging migration/deploy (API with Placement off, then Web and
-Driver, keeping old routes until both frontends are live); Placement-off/Smart
-Placement sanitized HAR with at least 30 warmed operational samples per flow;
-Push-healthy zero-polling and Push-unhealthy 60-second fallback capture; Hyperdrive
-pool/slot observations; staging authorization negatives.
+**Verification evidence still required:** Placement-off/Smart Placement sanitized HAR
+with at least 30 warmed operational samples per flow; Push-healthy zero-polling and
+Push-unhealthy 60-second fallback capture; Hyperdrive pool/slot observations; staging
+authorization negatives. Web/Driver `build:staging` and Wrangler dry-runs passed;
+`0040_odd_whizzer.sql` migrated successfully; API, Web, and Driver are deployed with
+Placement off. API version `27604784-748f-4f81-bfa7-be35913720bf` and Driver version
+`0426c934-2bd7-4d88-a4c9-62e26908c21a` serve the baseline. Do not mark `DONE` — and do
+not supersede `PERF-POLL-01` or update `CODE-MAINT-01` — until the remaining staging
+evidence passes.
 Do not mark `DONE` — and do not supersede `PERF-POLL-01` or update `CODE-MAINT-01` —
 until this staging evidence passes.
 
