@@ -1811,9 +1811,8 @@ silently complete the order or weaken actor/order authorization.
 
 ### ORDER-HANDOFF-02 — Secure pickup and delivery confirmation
 
-**Status:** `PARTIAL`
-**Implementation branch:** `feat/secure-order-handoff`
-**Implementation worktree:** `.claude/worktrees/feat+secure-order-handoff`
+**Status:** `DONE`
+**Integrated locally:** `main` at `951241c` (no push).
 **Priority:** P0 before real-value deliveries.
 
 **Implementation progress (2026-07-20, plan Tasks 1–6 complete):** implemented
@@ -1859,10 +1858,10 @@ value persisted or logged; matches are authorized field names and owning-route
 handling only. Wrangler emitted the pre-existing local-only
 `EMAIL_ALLOWED_RECIPIENTS` inheritance warning; no new binding or deploy occurred.
 
-**Pending for `DONE`:** execute every scenario in
-[`secure-order-handoff.md`](security/runbooks/secure-order-handoff.md) with the
-ignored local secret and disposable reset explicitly authorized by the user.
-Only sanitized `PASS|FAIL` evidence may close the task.
+**Manual closure evidence (2026-07-20):** the user configured the ignored local
+secret, used disposable local data, and reported every prescribed scenario in
+[`secure-order-handoff.md`](security/runbooks/secure-order-handoff.md) passing.
+No identifier, PII, code, PIN, QR token, secret, or provider body was recorded.
 **Objective:** prove that the correct Driver collected the correct order and that
 the Customer received it, including Customer pickup, without turning the normal
 handoff into a slow or invasive flow.
@@ -1952,12 +1951,13 @@ new queue, cache, realtime service, or external identity provider is required.
 - [x] Cross-tenant, stale assignment, batch mutation, code rotation, concurrent
       attempts, replay, expired QR, unsupported camera, missing secret, and
       offline/error paths have focused automated coverage.
-- [ ] Migration-from-zero, focused API/shared/Web/Driver suites, full typecheck,
+- [x] Migration-from-zero, focused API/shared/Web/Driver suites, full typecheck,
       lint, test, build, dry-run, and sanitized manual smoke all pass.
 
-**Verification evidence:** approved product/security decisions recorded on
-2026-07-20; implementation and objective verification pending explicit
-authorization.
+**Verification evidence:** automated counts and gates above passed at source
+commit `951241c`; post-merge API `1295`, Shared `179`, Web `121`, and Driver `48`
+tests passed again. The user reported the complete sanitized manual smoke PASS on
+2026-07-20. Task closed without deploy or push.
 
 ### PAY-COD-01 — Payment-on-delivery operational assistance
 
