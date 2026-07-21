@@ -2,12 +2,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  installFocusRevalidation,
+  createAdaptiveRefresh,
   operationalPollingEnabled,
   operationalPollingIntervalMs,
+  type AdaptiveRefreshController,
+  type RefreshRunContext,
 } from '@delivery/shared'
 import { formatBRL, ORDER_STATUS_LABELS, type OrderStatus } from '@delivery/shared/constants'
 import { api } from '../lib/api'
+import { webPushFor } from '../lib/push'
 import CustomerPushControl from '../components/CustomerPushControl.vue'
 
 type Item = {
@@ -63,48 +66,52 @@ const showDelayedWarning = ref(false)
 const delayedTrigger = ref<HTMLButtonElement | null>(null)
 const delayedPrimary = ref<HTMLButtonElement | null>(null)
 const now = ref(Date.now())
-let timer: ReturnType<typeof setInterval> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
-let loadInFlight: Promise<void> | null = null
-let disposeFocusRevalidation: (() => void) | undefined
+let coordinator: AdaptiveRefreshController | undefined
+let disposeHealth: (() => void) | undefined
+const push = webPushFor('CUSTOMER')
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(
   import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
 )
+function refresh(): Promise<void> {
+  return coordinator?.refresh() ?? Promise.resolve()
+}
 
 const STEPS: OrderStatus[] = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'DELIVERED']
 
-function load(): Promise<void> {
-  if (loadInFlight) return loadInFlight
-  loadInFlight = (async () => {
-    try {
-      order.value = await api<Order>(`/orders/${route.params.orderId as string}`)
-      error.value = ''
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Erro'
-    } finally {
-      loadInFlight = null
-    }
-  })()
-  return loadInFlight
+async function load(ctx: RefreshRunContext): Promise<void> {
+  try {
+    const next = await api<Order>(`/orders/${route.params.orderId as string}`)
+    if (ctx.isStale()) return
+    order.value = next
+    error.value = ''
+  } catch (e) {
+    if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
+  }
 }
 
 function onCustomerPush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string; orderId?: string }>).detail
-  if (detail?.topic === 'customer-orders' && detail.orderId === route.params.orderId) void load()
+  if (detail?.topic === 'customer-orders' && detail.orderId === route.params.orderId) void refresh()
 }
 
 onMounted(() => {
-  load()
+  coordinator = createAdaptiveRefresh({
+    load,
+    intervalMs: pollingIntervalMs,
+    pollingEnabled,
+    pushHealth: () => push.health(),
+  })
+  void coordinator.start()
+  disposeHealth = push.subscribeHealth(() => coordinator?.syncHealth())
   window.addEventListener('delivery:push', onCustomerPush)
-  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
-  if (pollingEnabled) timer = setInterval(load, pollingIntervalMs)
   clockTimer = setInterval(() => (now.value = Date.now()), 1000)
 })
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
+  coordinator?.dispose()
+  disposeHealth?.()
   clearInterval(clockTimer)
-  disposeFocusRevalidation?.()
   window.removeEventListener('delivery:push', onCustomerPush)
 })
 
@@ -140,7 +147,7 @@ async function cancel(skipConfirmation = false) {
       method: 'POST',
       body: JSON.stringify(order.value.cancellationPolicy?.requiresInTransitConfirmation ? { confirmInTransitCancellation: true } : {}),
     })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   } finally {
@@ -169,7 +176,7 @@ async function requestCancel() {
   const note = prompt('Motivo (opcional):') ?? undefined
   try {
     await api(`/orders/${order.value.id}/cancel-request`, { method: 'POST', body: JSON.stringify({ note }) })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -181,7 +188,7 @@ async function resolveAmendment(action: 'approve' | 'reject') {
   if (!confirm(label)) return
   try {
     await api(`/orders/${order.value.id}/amendments/current/${action}`, { method: 'POST' })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -198,7 +205,7 @@ async function confirmHandoff() {
     // Recarregar o estado autoritativo evita exibir uma falha falsa se já terminou.
     error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar.'
   } finally {
-    await load()
+    await refresh()
     if (order.value?.status === 'DELIVERED') error.value = ''
     confirmingHandoff.value = false
   }

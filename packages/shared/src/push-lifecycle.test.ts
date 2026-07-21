@@ -162,3 +162,65 @@ describe('createPushLifecycle', () => {
     expect(h.deps.unregisterBackend).not.toHaveBeenCalled()
   })
 })
+
+describe('createPushLifecycle observable health', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  it('starts unknown and becomes healthy only after a successful registration', async () => {
+    const h = harness()
+    expect(h.lifecycle.getHealth()).toBe('unknown')
+    await h.lifecycle.prepare()
+    expect(h.lifecycle.getHealth()).toBe('unknown')
+    await h.lifecycle.refreshGranted()
+    expect(h.lifecycle.getHealth()).toBe('healthy')
+  })
+
+  it('becomes unhealthy after a terminal backend failure', async () => {
+    const h = harness()
+    vi.mocked(h.deps.registerBackend).mockRejectedValue(new Error('hidden upstream text'))
+    await h.lifecycle.prepare()
+    await h.lifecycle.refreshGranted()
+    expect(h.lifecycle.getHealth()).toBe('unhealthy')
+  })
+
+  it('becomes unhealthy when Push is not configured', async () => {
+    const h = harness()
+    vi.spyOn(h.deps, 'configured').mockReturnValue(false)
+    await h.lifecycle.refreshGranted()
+    expect(h.lifecycle.getHealth()).toBe('unhealthy')
+  })
+
+  it('degrades to unhealthy when the subscription is unregistered after registration', async () => {
+    const h = harness()
+    await h.lifecycle.prepare()
+    await h.lifecycle.refreshGranted()
+    expect(h.lifecycle.getHealth()).toBe('healthy')
+    h.emitUnregistered('fid_abcdefghijk')
+    await Promise.resolve()
+    expect(h.lifecycle.getHealth()).toBe('unhealthy')
+  })
+
+  it('returns to healthy after a later successful refresh', async () => {
+    const h = harness()
+    vi.mocked(h.deps.registerBackend).mockRejectedValueOnce(new Error('transient'))
+    await h.lifecycle.prepare()
+    await h.lifecycle.refreshGranted()
+    expect(h.lifecycle.getHealth()).toBe('unhealthy')
+    await h.lifecycle.refreshGranted()
+    expect(h.lifecycle.getHealth()).toBe('healthy')
+  })
+
+  it('notifies subscribers of the current value and every transition, then stops after unsubscribe', async () => {
+    const h = harness()
+    const seen: string[] = []
+    const unsubscribe = h.lifecycle.subscribeHealth((state) => seen.push(state))
+    expect(seen).toEqual(['unknown'])
+    await h.lifecycle.prepare()
+    await h.lifecycle.refreshGranted()
+    expect(seen).toEqual(['unknown', 'healthy'])
+    unsubscribe()
+    h.emitUnregistered('fid_abcdefghijk')
+    await Promise.resolve()
+    expect(seen).toEqual(['unknown', 'healthy'])
+  })
+})

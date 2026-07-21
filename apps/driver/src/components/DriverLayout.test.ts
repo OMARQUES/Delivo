@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   pushConfigured: vi.fn(),
   refreshPushRegistration: vi.fn(),
   stopPushForegroundListener: vi.fn(),
+  pushHealth: vi.fn(),
+  subscribePushHealth: vi.fn(),
   logout: vi.fn(),
 }))
 
@@ -19,6 +21,8 @@ vi.mock('../lib/push', () => ({
   pushConfigured: mocks.pushConfigured,
   refreshPushRegistration: mocks.refreshPushRegistration,
   stopPushForegroundListener: mocks.stopPushForegroundListener,
+  pushHealth: mocks.pushHealth,
+  subscribePushHealth: mocks.subscribePushHealth,
 }))
 vi.mock('../stores/auth', () => ({ useAuthStore: () => ({ logout: mocks.logout }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ replace: vi.fn() }) }))
@@ -40,6 +44,11 @@ beforeEach(() => {
   mocks.preparePush.mockResolvedValue('ready')
   mocks.refreshPushRegistration.mockResolvedValue('off')
   mocks.enablePush.mockResolvedValue('ok')
+  mocks.pushHealth.mockReturnValue('unknown')
+  mocks.subscribePushHealth.mockImplementation((listener: (state: string) => void) => {
+    listener('unknown')
+    return () => {}
+  })
   mocks.api.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path === '/driver/me') return { isAvailable: false, pixKey: '' }
     if (path === '/driver/shifts/active') return null

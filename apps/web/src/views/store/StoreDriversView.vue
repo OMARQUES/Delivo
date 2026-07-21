@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import {
-  installFocusRevalidation,
+  createAdaptiveRefresh,
   operationalPollingEnabled,
   operationalPollingIntervalMs,
+  type AdaptiveRefreshController,
+  type RefreshRunContext,
 } from '@delivery/shared'
 import { formatBRL, parseBRLToCents } from '@delivery/shared/constants'
 import { api } from '../../lib/api'
+import { webPushFor } from '../../lib/push'
 
 type ScheduleItem = ({ dow: number } | { date: string }) & { start: string; end: string }
 type Link = {
@@ -28,14 +31,16 @@ const links = ref<Link[]>([])
 const shifts = ref<Shift[]>([])
 const error = ref('')
 const saving = ref(false)
-let refreshTimer: ReturnType<typeof setInterval> | undefined
-let loadInFlight: Promise<void> | null = null
-let trailingLoad = false
-let disposeFocusRevalidation: (() => void) | undefined
+let coordinator: AdaptiveRefreshController | undefined
+let disposeHealth: (() => void) | undefined
+const push = webPushFor('STORE')
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(
   import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
 )
+function refresh(): Promise<void> {
+  return coordinator?.refresh() ?? Promise.resolve()
+}
 
 // convite (novo entregador) — agenda multi-dia: dias marcados usam o mesmo horário
 const form = reactive({ email: '', daily: '', extra: '', days: [1] as number[], start: '09:00', end: '18:00' })
@@ -61,28 +66,20 @@ function daysLabel(schedule: ScheduleItem[]) {
   return `${schedule.map((s) => 'date' in s ? s.date.split('-').reverse().slice(0, 2).join('/') : DOW[s.dow]).join(', ')} · ${first.start}–${first.end}`
 }
 
-function load(): Promise<void> {
-  if (loadInFlight) {
-    trailingLoad = true
-    return loadInFlight
-  }
-  loadInFlight = (async () => {
+async function load(ctx: RefreshRunContext): Promise<void> {
   try {
-    ;[links.value, shifts.value] = await Promise.all([
+    const [nextLinks, nextShifts] = await Promise.all([
       api<Link[]>('/store/me/drivers'), api<Shift[]>('/store/me/shifts'),
     ])
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
-  finally {
-    loadInFlight = null
-    if (trailingLoad) { trailingLoad = false; void load() }
-  }
-  })()
-  return loadInFlight
+    if (ctx.isStale()) return
+    links.value = nextLinks
+    shifts.value = nextShifts
+  } catch (e) { if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
 function onStorePush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string }>).detail
-  if (detail?.topic === 'store-drivers') void load()
+  if (detail?.topic === 'store-drivers') void refresh()
 }
 
 async function invite() {
@@ -97,7 +94,7 @@ async function invite() {
       schedule: scheduleFrom(form.days, form.start, form.end),
     }) })
     form.email = ''; form.daily = ''; form.extra = ''; form.days = [1]
-    await load()
+    await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
   finally { saving.value = false }
 }
@@ -120,7 +117,7 @@ async function saveEdit(link: Link) {
       dailyRateCents, perDeliveryCents, schedule: scheduleFrom(editForm.days, editForm.start, editForm.end),
     }) })
     editing.value = null
-    await load()
+    await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
@@ -140,7 +137,7 @@ async function saveAdjust(shift: Shift) {
       dailyRateCents, perDeliveryCents, applyRetroactive: adjustForm.applyRetroactive,
     }) })
     adjusting.value = null
-    await load()
+    await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
@@ -170,8 +167,8 @@ async function createAuthorization(link: Link) {
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
-async function remove(id: string) { if (confirm('Remover este vínculo?')) { await api(`/store/me/drivers/${id}`, { method: 'DELETE' }); await load() } }
-async function release(id: string) { if (confirm('Liberar o entregador e pagar a diária cheia?')) { await api(`/store/me/shifts/${id}/release`, { method: 'POST' }); await load() } }
+async function remove(id: string) { if (confirm('Remover este vínculo?')) { await api(`/store/me/drivers/${id}`, { method: 'DELETE' }); await refresh() } }
+async function release(id: string) { if (confirm('Liberar o entregador e pagar a diária cheia?')) { await api(`/store/me/shifts/${id}/release`, { method: 'POST' }); await refresh() } }
 async function decideDaily(id: string, approve: boolean) {
   const reason = approve ? undefined : prompt('Motivo obrigatório para recusar a diária:')?.trim()
   if (!approve && (!reason || reason.length < 3)) { error.value = 'Informe o motivo da recusa'; return }
@@ -179,22 +176,27 @@ async function decideDaily(id: string, approve: boolean) {
     await api(`/store/me/shifts/${id}/daily/${approve ? 'approve' : 'reject'}`, {
       method: 'POST', ...(approve ? {} : { body: JSON.stringify({ reason }) }),
     })
-    await load()
+    await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 async function allowReactivation(id: string) {
-  try { await api(`/store/me/shifts/${id}/reactivation`, { method: 'POST' }); await load() }
+  try { await api(`/store/me/shifts/${id}/reactivation`, { method: 'POST' }); await refresh() }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 onMounted(() => {
-  void load()
-  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
+  coordinator = createAdaptiveRefresh({
+    load,
+    intervalMs: pollingIntervalMs,
+    pollingEnabled,
+    pushHealth: () => push.health(),
+  })
+  void coordinator.start()
+  disposeHealth = push.subscribeHealth(() => coordinator?.syncHealth())
   window.addEventListener('delivery:push', onStorePush)
-  if (pollingEnabled) refreshTimer = setInterval(() => { void load() }, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
-  if (refreshTimer) clearInterval(refreshTimer)
-  disposeFocusRevalidation?.()
+  coordinator?.dispose()
+  disposeHealth?.()
   window.removeEventListener('delivery:push', onStorePush)
 })
 </script>

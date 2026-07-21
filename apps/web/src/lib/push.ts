@@ -2,6 +2,7 @@ import {
   createPushLifecycle,
   parsePushEventData,
   PUSH_EVENT_CATALOG,
+  type PushHealthState,
   type PushLifecycle,
   type PushLifecycleDependencies,
   type PushLifecycleResult,
@@ -9,7 +10,7 @@ import {
 } from '@delivery/shared'
 import { api } from './api'
 
-export type { PushLifecycleResult, PushReadiness }
+export type { PushHealthState, PushLifecycleResult, PushReadiness }
 export type WebPushAudience = 'CUSTOMER' | 'STORE'
 
 type Runtime = {
@@ -28,6 +29,8 @@ type WebPushController = {
   refresh: () => Promise<PushLifecycleResult>
   disable: () => Promise<void>
   stopForeground: () => void
+  health: () => PushHealthState
+  subscribeHealth: (listener: (state: PushHealthState) => void) => () => void
 }
 
 const AUDIENCE = {
@@ -44,6 +47,8 @@ const AUDIENCE = {
 let runtimePromise: Promise<Runtime> | null = null
 const lifecycleInstances = new Map<WebPushAudience, PushLifecycle>()
 const lifecyclePromises = new Map<WebPushAudience, Promise<PushLifecycle>>()
+/** Health observers registered before the (firebase-loading) lifecycle exists. */
+const pendingHealthAttachers = new Map<WebPushAudience, Set<(instance: PushLifecycle) => void>>()
 let activeAudience: WebPushAudience | null = null
 
 const values = () => ({
@@ -169,6 +174,11 @@ async function lifecycle(audience: WebPushAudience): Promise<PushLifecycle> {
     pending = createDependencies(audience).then((dependencies) => {
       const created = createPushLifecycle(dependencies)
       lifecycleInstances.set(audience, created)
+      const attachers = pendingHealthAttachers.get(audience)
+      if (attachers) {
+        pendingHealthAttachers.delete(audience)
+        for (const attach of attachers) attach(created)
+      }
       return created
     })
     lifecyclePromises.set(audience, pending)
@@ -220,6 +230,24 @@ export function webPushFor(audience: WebPushAudience): WebPushController {
     stopForeground: () => {
       lifecycleInstances.get(audience)?.stopForeground()
       if (activeAudience === audience) activeAudience = null
+    },
+    health: () => lifecycleInstances.get(audience)?.getHealth() ?? 'unknown',
+    subscribeHealth: (listener) => {
+      const existing = lifecycleInstances.get(audience)
+      if (existing) return existing.subscribeHealth(listener)
+      // Observe without forcing lazy (firebase-loading) lifecycle creation.
+      let inner: (() => void) | undefined
+      let active = true
+      const attach = (instance: PushLifecycle) => { if (active) inner = instance.subscribeHealth(listener) }
+      const attachers = pendingHealthAttachers.get(audience) ?? new Set()
+      attachers.add(attach)
+      pendingHealthAttachers.set(audience, attachers)
+      listener('unknown')
+      return () => {
+        active = false
+        pendingHealthAttachers.get(audience)?.delete(attach)
+        inner?.()
+      }
     },
   }
   controllers.set(audience, controller)

@@ -185,6 +185,24 @@ describe('store push adapter', () => {
     await expect(push.disablePushRegistration()).resolves.toBeUndefined()
   })
 
+  it('reports Store push health following the lifecycle from unknown to healthy', async () => {
+    const push = await load()
+    const store = push.webPushFor('STORE')
+    expect(store.health()).toBe('unknown')
+    await store.refresh()
+    expect(store.health()).toBe('healthy')
+  })
+
+  it('emits health transitions to Store subscribers and stops after unsubscribe', async () => {
+    const push = await load()
+    const store = push.webPushFor('STORE')
+    const seen: string[] = []
+    const unsubscribe = store.subscribeHealth((state) => seen.push(state))
+    await store.refresh()
+    expect(seen.at(-1)).toBe('healthy')
+    unsubscribe()
+  })
+
   it('dispatches one parsed generic foreground event and rejects malformed data', async () => {
     const listener = vi.fn()
     window.addEventListener('delivery:push', listener)

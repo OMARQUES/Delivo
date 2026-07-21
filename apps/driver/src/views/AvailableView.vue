@@ -2,12 +2,15 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  installFocusRevalidation,
+  createAdaptiveRefresh,
   operationalPollingEnabled,
   operationalPollingIntervalMs,
+  type AdaptiveRefreshController,
+  type RefreshRunContext,
 } from '@delivery/shared'
 import { formatBRL } from '@delivery/shared/constants'
 import { api } from '../lib/api'
+import { pushHealth, subscribePushHealth } from '../lib/push'
 
 type Available = {
   orderId: string
@@ -42,16 +45,17 @@ const error = ref('')
 const accepting = ref('')
 const available = ref(true)
 const inShift = ref(false)
-let timer: ReturnType<typeof setInterval> | undefined
-let loadInFlight: Promise<void> | null = null
-let trailingLoad = false
 let known = new Set<string>()
 let firstLoad = true
-let disposeFocusRevalidation: (() => void) | undefined
+let coordinator: AdaptiveRefreshController | undefined
+let disposeHealth: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(
   import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
 )
+function refresh(): Promise<void> {
+  return coordinator?.refresh() ?? Promise.resolve()
+}
 
 function beep() {
   try {
@@ -70,18 +74,17 @@ function beep() {
   }
 }
 
-function load(): Promise<void> {
-  if (loadInFlight) { trailingLoad = true; return loadInFlight }
-  loadInFlight = (async () => {
+async function load(ctx: RefreshRunContext): Promise<void> {
   try {
     const me = await api<{ isAvailable: boolean }>('/driver/me')
-    available.value = me.isAvailable
     const shift = await api<{ id: string } | null>('/driver/shifts/active')
-    inShift.value = Boolean(shift)
     const [rows, packageRows] = await Promise.all([
       api<Available[]>(shift ? '/driver/shift-deliveries' : '/driver/available'),
       api<AvailableBatch[]>(shift ? '/driver/shift-batches' : '/driver/batches'),
     ])
+    if (ctx.isStale()) return
+    available.value = me.isAvailable
+    inShift.value = Boolean(shift)
     const ids = new Set([...rows.map((r) => `order:${r.orderId}`), ...packageRows.map((b) => `batch:${b.batchId}`)])
     if (available.value && !firstLoad && [...ids].some((id) => !known.has(id))) beep()
     known = ids
@@ -89,29 +92,29 @@ function load(): Promise<void> {
     list.value = rows
     batches.value = packageRows
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Erro'
-  } finally {
-    loadInFlight = null
-    if (trailingLoad) { trailingLoad = false; void load() }
+    if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
   }
-  })()
-  return loadInFlight
 }
 
 function onPush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string }>).detail
-  if (detail?.topic === 'driver-offers') void load()
+  if (detail?.topic === 'driver-offers') void refresh()
 }
 
 onMounted(() => {
-  void load()
-  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
+  coordinator = createAdaptiveRefresh({
+    load,
+    intervalMs: pollingIntervalMs,
+    pollingEnabled,
+    pushHealth,
+  })
+  void coordinator.start()
+  disposeHealth = subscribePushHealth(() => coordinator?.syncHealth())
   window.addEventListener('delivery:push', onPush)
-  if (pollingEnabled) timer = setInterval(load, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-  disposeFocusRevalidation?.()
+  coordinator?.dispose()
+  disposeHealth?.()
   window.removeEventListener('delivery:push', onPush)
 })
 
@@ -123,7 +126,7 @@ async function accept(o: Available) {
     await router.push('/entregas')
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
-    await load()
+    await refresh()
   } finally {
     accepting.value = ''
   }
@@ -137,19 +140,19 @@ async function acceptBatch(batch: AvailableBatch) {
     await router.push('/entregas')
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
-    await load()
+    await refresh()
   } finally {
     accepting.value = ''
   }
 }
 
 async function refuseOrder(orderId: string) {
-  try { await api(`/driver/orders/${orderId}/refuse-direct`, { method: 'POST' }); await load() }
+  try { await api(`/driver/orders/${orderId}/refuse-direct`, { method: 'POST' }); await refresh() }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
 async function refuseTargetBatch(batchId: string) {
-  try { await api(`/driver/batches/${batchId}/refuse`, { method: 'POST' }); await load() }
+  try { await api(`/driver/batches/${batchId}/refuse`, { method: 'POST' }); await refresh() }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 </script>

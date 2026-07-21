@@ -2,6 +2,7 @@ import {
   PUSH_EVENT_CATALOG,
   createPushLifecycle,
   parsePushEventData,
+  type PushHealthState,
   type PushLifecycle,
   type PushLifecycleDependencies,
   type PushLifecycleResult,
@@ -9,7 +10,7 @@ import {
 } from '@delivery/shared'
 import { api } from './api'
 
-export type { PushLifecycleResult, PushReadiness }
+export type { PushHealthState, PushLifecycleResult, PushReadiness }
 
 const INSTALLATION_KEY = 'delivery.push.installation.driver'
 
@@ -26,6 +27,8 @@ type Runtime = {
 let runtimePromise: Promise<Runtime> | null = null
 let lifecycleInstance: PushLifecycle | null = null
 let lifecyclePromise: Promise<PushLifecycle> | null = null
+/** Health observers registered before the (firebase-loading) lifecycle exists. */
+const pendingHealthAttachers = new Set<(instance: PushLifecycle) => void>()
 
 const values = () => ({
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() ?? '',
@@ -159,6 +162,8 @@ async function preparedLifecycle(): Promise<PushLifecycle> {
   if (!lifecyclePromise) {
     lifecyclePromise = createDependencies().then((dependencies) => {
       lifecycleInstance = createPushLifecycle(dependencies)
+      for (const attach of pendingHealthAttachers) attach(lifecycleInstance)
+      pendingHealthAttachers.clear()
       return lifecycleInstance
     })
   }
@@ -196,4 +201,23 @@ export async function disablePushRegistration(): Promise<void> {
 
 export function stopPushForegroundListener(): void {
   lifecycleInstance?.stopForeground()
+}
+
+export function pushHealth(): PushHealthState {
+  return lifecycleInstance?.getHealth() ?? 'unknown'
+}
+
+export function subscribePushHealth(listener: (state: PushHealthState) => void): () => void {
+  if (lifecycleInstance) return lifecycleInstance.subscribeHealth(listener)
+  // Observe without forcing lazy (firebase-loading) lifecycle creation.
+  let active = true
+  let inner: (() => void) | undefined
+  const attach = (instance: PushLifecycle) => { if (active) inner = instance.subscribeHealth(listener) }
+  pendingHealthAttachers.add(attach)
+  listener('unknown')
+  return () => {
+    active = false
+    pendingHealthAttachers.delete(attach)
+    inner?.()
+  }
 }

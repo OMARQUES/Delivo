@@ -3,12 +3,23 @@ import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { presentPushResult, pushPresentationMessage, type PushPresentationState } from '@delivery/shared'
 import { api } from '../lib/api'
-import { enablePush, preparePush, pushConfigured, refreshPushRegistration, stopPushForegroundListener } from '../lib/push'
+import {
+  enablePush,
+  preparePush,
+  pushConfigured,
+  pushHealth,
+  refreshPushRegistration,
+  stopPushForegroundListener,
+  subscribePushHealth,
+} from '../lib/push'
 import { useAuthStore } from '../stores/auth'
 import {
+  createAdaptiveRefresh,
   findStartOccurrence,
   operationalPollingEnabled,
   operationalPollingIntervalMs,
+  type AdaptiveRefreshController,
+  type RefreshRunContext,
 } from '@delivery/shared'
 import { formatBRL } from '@delivery/shared/constants'
 
@@ -36,18 +47,23 @@ const authorizations = ref<Authorization[]>([])
 const recentShifts = ref<RecentShift[]>([])
 const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | undefined
-let syncClock: ReturnType<typeof setInterval> | undefined
+let coordinator: AdaptiveRefreshController | undefined
+let disposeHealth: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(
   import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
 )
+function refresh(): Promise<void> {
+  return coordinator?.refresh() ?? Promise.resolve()
+}
 
-async function loadShift() {
+async function loadShift(ctx?: RefreshRunContext) {
   const [active, allLinks, pendingAuthorizations, recent] = await Promise.all([
     api<Shift | null>('/driver/shifts/active'), api<Link[]>('/driver/links'),
     api<Authorization[]>('/driver/shift-authorizations'),
     api<RecentShift[]>('/driver/shifts/recent'),
   ])
+  if (ctx?.isStale()) return
   shift.value = active
   links.value = allLinks.filter((link) => link.status === 'CONFIRMED')
   authorizations.value = pendingAuthorizations
@@ -121,7 +137,7 @@ const nextLabel = computed(() => {
 const soon = computed(() => nextShift.value != null && nextShift.value.minutesUntil <= 60)
 
 // telas filhas (ex.: Minhas lojas) chamam após confirmar convite para a barra atualizar sem F5
-provide('reloadDriverBar', loadShift)
+provide('reloadDriverBar', refresh)
 
 function applyPushResult(result: Awaited<ReturnType<typeof enablePush>>) {
   const presentation = presentPushResult(result, pushConfigured())
@@ -144,20 +160,27 @@ async function refreshPush() {
 
 onMounted(async () => {
   void refreshPush()
+  coordinator = createAdaptiveRefresh({
+    load: loadShift,
+    intervalMs: pollingIntervalMs,
+    pollingEnabled,
+    pushHealth,
+  })
+  disposeHealth = subscribePushHealth(() => coordinator?.syncHealth())
   try {
     const me = await api<{ isAvailable: boolean; pixKey?: string | null }>('/driver/me')
     isAvailable.value = me.isAvailable
     pixKey.value = me.pixKey ?? ''
-    await loadShift()
   } catch {
     // token invalido: guard resolve na proxima navegacao.
   }
+  void coordinator.start()
   clock = setInterval(() => { now.value = Date.now() }, 1_000)
-  if (pollingEnabled) syncClock = setInterval(() => { void loadShift() }, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
   if (clock) clearInterval(clock)
-  if (syncClock) clearInterval(syncClock)
+  coordinator?.dispose()
+  disposeHealth?.()
   stopPushForegroundListener()
 })
 
@@ -188,7 +211,7 @@ async function start(storeId: string) {
       navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15_000 }),
     )
     await api('/driver/shifts', { method: 'POST', body: JSON.stringify({ storeDriverId: storeId, lat: gps.coords.latitude, lng: gps.coords.longitude }) })
-    await loadShift()
+    await refresh()
   } catch (e) { shiftMsg.value = e instanceof Error ? e.message : 'Não foi possível obter sua localização' }
   finally { shiftBusy.value = false }
 }
@@ -223,19 +246,19 @@ function startReason(link: Link) {
 }
 
 async function decideAuthorization(id: string, decision: 'accept' | 'reject') {
-  try { await api(`/driver/shift-authorizations/${id}/${decision}`, { method: 'POST' }); await loadShift() }
+  try { await api(`/driver/shift-authorizations/${id}/${decision}`, { method: 'POST' }); await refresh() }
   catch (e) { shiftMsg.value = e instanceof Error ? e.message : 'Erro' }
 }
 
 async function decideShiftTerms(proposalId: string, decision: 'accept' | 'reject') {
   if (!shift.value) return
-  try { await api(`/driver/shifts/${shift.value.id}/terms/${proposalId}/${decision}`, { method: 'POST' }); await loadShift() }
+  try { await api(`/driver/shifts/${shift.value.id}/terms/${proposalId}/${decision}`, { method: 'POST' }); await refresh() }
   catch (e) { shiftMsg.value = e instanceof Error ? e.message : 'Erro' }
 }
 
 async function reactivate(id: string) {
   shiftBusy.value = true; shiftMsg.value = ''
-  try { await api(`/driver/shifts/${id}/reactivate`, { method: 'POST' }); await loadShift() }
+  try { await api(`/driver/shifts/${id}/reactivate`, { method: 'POST' }); await refresh() }
   catch (e) { shiftMsg.value = e instanceof Error ? e.message : 'Erro' }
   finally { shiftBusy.value = false }
 }
@@ -244,7 +267,7 @@ async function end() {
   if (!shift.value) return
   shiftBusy.value = true
   shiftMsg.value = ''
-  try { await api(`/driver/shifts/${shift.value.id}/end`, { method: 'POST' }); await loadShift() }
+  try { await api(`/driver/shifts/${shift.value.id}/end`, { method: 'POST' }); await refresh() }
   catch (e) { shiftMsg.value = e instanceof Error ? e.message : 'Erro' }
   finally { shiftBusy.value = false }
 }

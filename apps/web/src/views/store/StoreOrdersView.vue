@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  installFocusRevalidation,
+  createAdaptiveRefresh,
   operationalPollingEnabled,
   operationalPollingIntervalMs,
+  type AdaptiveRefreshController,
+  type RefreshRunContext,
 } from '@delivery/shared'
+import { webPushFor } from '../../lib/push'
 import {
   BATCH_STATUS_LABELS,
   formatBRL,
@@ -92,17 +95,19 @@ const evidenceUrls = ref<Record<string, string>>({})
 const pickupProofs = ref<Record<string, PickupProof>>({})
 const customerCodes = ref<Record<string, string>>({})
 const handoffBusy = ref<string | null>(null)
-let timer: ReturnType<typeof setInterval> | undefined
-let loadInFlight: Promise<void> | null = null
-let trailingLoad = false
 let knownPending = new Set<string>()
 let firstLoad = true
-let disposeFocusRevalidation: (() => void) | undefined
+let coordinator: AdaptiveRefreshController | undefined
+let disposeHealth: (() => void) | undefined
 let evidenceGeneration = 0
+const push = webPushFor('STORE')
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(
   import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
 )
+function refresh(): Promise<void> {
+  return coordinator?.refresh() ?? Promise.resolve()
+}
 async function syncEvidence(rows: OrderRow[]) {
   const generation = ++evidenceGeneration
   const descriptors = rows.flatMap((row) => row.returnEvidence ?? [])
@@ -151,12 +156,7 @@ function beep() {
   }
 }
 
-function load(): Promise<void> {
-  if (loadInFlight) {
-    trailingLoad = true
-    return loadInFlight
-  }
-  loadInFlight = (async () => {
+async function load(ctx: RefreshRunContext): Promise<void> {
   try {
     const [a, d, returns, b, s] = await Promise.all([
       api<OrderRow[]>('/store/me/orders?scope=active'),
@@ -165,6 +165,8 @@ function load(): Promise<void> {
       api<Batch[]>('/store/me/batches'),
       api<ActiveShift[]>('/store/me/shifts'),
     ])
+    // A newer refresh or authoritative mutation superseded this response.
+    if (ctx.isStale()) return
     const pendingIds = new Set(a.filter((o) => o.status === 'PENDING').map((o) => o.id))
     if (!firstLoad && [...pendingIds].some((id) => !knownPending.has(id))) beep()
     knownPending = pendingIds
@@ -172,10 +174,10 @@ function load(): Promise<void> {
     active.value = a
     done.value = d
     returnRows.value = returns
-    await syncEvidence(returns)
     batches.value = b
     shifts.value = s
     selected.value = new Set([...selected.value].filter((id) => a.some((o) => eligibleForBatch(o) && o.id === id)))
+    await syncEvidence(returns)
     if (detail.value) {
       try {
         detail.value = await api<Detail>(`/store/me/orders/${detail.value.id}`)
@@ -184,32 +186,29 @@ function load(): Promise<void> {
       }
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Erro'
-  } finally {
-    loadInFlight = null
-    if (trailingLoad) {
-      trailingLoad = false
-      void load()
-    }
+    if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
   }
-  })()
-  return loadInFlight
 }
 
 function onStorePush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string }>).detail
-  if (detail?.topic === 'store-orders') void load()
+  if (detail?.topic === 'store-orders') void refresh()
 }
 
 onMounted(() => {
-  void load()
-  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
+  coordinator = createAdaptiveRefresh({
+    load,
+    intervalMs: pollingIntervalMs,
+    pollingEnabled,
+    pushHealth: () => push.health(),
+  })
+  void coordinator.start()
+  disposeHealth = push.subscribeHealth(() => coordinator?.syncHealth())
   window.addEventListener('delivery:push', onStorePush)
-  if (pollingEnabled) timer = setInterval(load, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-  disposeFocusRevalidation?.()
+  coordinator?.dispose()
+  disposeHealth?.()
   window.removeEventListener('delivery:push', onStorePush)
   revokeEvidenceUrls()
 })
@@ -237,7 +236,7 @@ async function confirmPickup(kind: 'orders' | 'batches', id: string, method: 'CL
   try {
     await api(`/store/me/${kind}/${id}/pickup-confirm`, { method: 'POST', body: JSON.stringify({ method }) })
     delete pickupProofs.value[id]
-    await load()
+    await refresh()
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar a coleta.' }
   finally { handoffBusy.value = null }
 }
@@ -249,7 +248,7 @@ async function verifyCustomerPickup(orderId: string) {
   try {
     await api(`/store/me/orders/${orderId}/handoff/verify`, { method: 'POST', body: JSON.stringify({ code }) })
     delete customerCodes.value[orderId]
-    await load()
+    await refresh()
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Código inválido ou confirmação indisponível.' }
   finally { handoffBusy.value = null }
 }
@@ -271,7 +270,7 @@ async function setStatus(o: OrderRow, to: OrderStatus) {
       if (!reason) return
     }
     await api(`/store/me/orders/${o.id}/status`, { method: 'PATCH', body: JSON.stringify({ to, reason }) })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -279,14 +278,14 @@ async function setStatus(o: OrderRow, to: OrderStatus) {
 
 async function resolveCancel(o: OrderRow, approve: boolean) {
   await api(`/store/me/orders/${o.id}/cancel-request/${approve ? 'approve' : 'deny'}`, { method: 'POST' })
-  await load()
+  await refresh()
 }
 
 async function requestDriver(o: OrderRow) {
   error.value = ''
   try {
     await api(`/store/me/orders/${o.id}/request-driver`, { method: 'POST' })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -294,13 +293,13 @@ async function requestDriver(o: OrderRow) {
 
 async function requestOwn(o: OrderRow) {
   error.value = ''
-  try { await api(`/store/me/orders/${o.id}/request-own`, { method: 'POST' }); await load() }
+  try { await api(`/store/me/orders/${o.id}/request-own`, { method: 'POST' }); await refresh() }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
 async function withdrawRequest(o: OrderRow) {
   error.value = ''
-  try { await api(`/store/me/orders/${o.id}/request-withdraw`, { method: 'POST' }); await load() }
+  try { await api(`/store/me/orders/${o.id}/request-withdraw`, { method: 'POST' }); await refresh() }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
@@ -310,14 +309,14 @@ async function releaseDriver(o: OrderRow) {
     : 'Desvincular este entregador e limpar o chamado?'
   if (!confirm(warning)) return
   error.value = ''
-  try { await api(`/store/me/orders/${o.id}/release-driver`, { method: 'POST' }); await load() }
+  try { await api(`/store/me/orders/${o.id}/release-driver`, { method: 'POST' }); await refresh() }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
 async function confirmReturn(o: OrderRow) {
   if (!confirm('Confirmar que os produtos retornaram à loja e liberar o pagamento do entregador?')) return
   error.value = ''
-  try { await api(`/store/me/orders/${o.id}/confirm-return`, { method: 'POST' }); await load() }
+  try { await api(`/store/me/orders/${o.id}/confirm-return`, { method: 'POST' }); await refresh() }
   catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
@@ -333,7 +332,7 @@ async function requestSpecific(o: OrderRow, driverUserId: string) {
     await api(`/store/me/orders/${o.id}/request-specific`, {
       method: 'POST', body: JSON.stringify({ driverUserId }),
     })
-    await load()
+    await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
@@ -366,7 +365,7 @@ async function createBatch() {
   try {
     await api('/store/me/batches', { method: 'POST', body: JSON.stringify({ orderIds: [...selected.value] }) })
     selected.value = new Set()
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -378,7 +377,7 @@ async function broadcastBatch(id: string, target: 'GENERAL' | 'OWN' | 'SPECIFIC'
     await api(`/store/me/batches/${id}/broadcast`, {
       method: 'POST', body: JSON.stringify({ target, ...(driverUserId ? { driverUserId } : {}) }),
     })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -388,7 +387,7 @@ async function cancelBatch(id: string) {
   error.value = ''
   try {
     await api(`/store/me/batches/${id}`, { method: 'DELETE' })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -434,7 +433,7 @@ async function submitAmend() {
     })
     amending.value = false
     await openDetail(detail.value)
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -446,7 +445,7 @@ async function withdrawAmend() {
   try {
     await api(`/store/me/orders/${detail.value.id}/amendments/current`, { method: 'DELETE' })
     await openDetail(detail.value)
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }

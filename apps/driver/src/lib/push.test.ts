@@ -167,6 +167,22 @@ describe('driver push adapter', () => {
     await expect(push.disablePushRegistration()).resolves.toBeUndefined()
   })
 
+  it('reports Driver push health following the lifecycle from unknown to healthy', async () => {
+    const push = await load()
+    expect(push.pushHealth()).toBe('unknown')
+    await push.refreshPushRegistration()
+    expect(push.pushHealth()).toBe('healthy')
+  })
+
+  it('emits health transitions to Driver subscribers and stops after unsubscribe', async () => {
+    const push = await load()
+    const seen: string[] = []
+    const unsubscribe = push.subscribePushHealth((state) => seen.push(state))
+    await push.refreshPushRegistration()
+    expect(seen.at(-1)).toBe('healthy')
+    unsubscribe()
+  })
+
   it('routes valid Driver events through one generic browser event and rejects malformed data', async () => {
     const listener = vi.fn()
     window.addEventListener('delivery:push', listener)

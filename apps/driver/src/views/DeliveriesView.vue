@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  installFocusRevalidation,
+  createAdaptiveRefresh,
   operationalPollingEnabled,
   operationalPollingIntervalMs,
+  type AdaptiveRefreshController,
+  type RefreshRunContext,
 } from '@delivery/shared'
 import {
   DELIVERY_FAIL_REASONS,
@@ -16,6 +18,7 @@ import {
   type PaymentMethod,
 } from '@delivery/shared/constants'
 import { api, apiBlob } from '../lib/api'
+import { pushHealth, subscribePushHealth } from '../lib/push'
 import PickupQrScanner from '../components/PickupQrScanner.vue'
 
 type ReturnEvidenceDescriptor = {
@@ -66,14 +69,15 @@ const pickupProofs = ref<Record<string, PickupProof>>({})
 const deliveryCodes = ref<Record<string, string>>({})
 const scanningFor = ref<string | null>(null)
 const handoffBusy = ref<string | null>(null)
-let timer: ReturnType<typeof setInterval> | undefined
-let loadInFlight: Promise<void> | null = null
-let trailingLoad = false
-let disposeFocusRevalidation: (() => void) | undefined
+let coordinator: AdaptiveRefreshController | undefined
+let disposeHealth: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(
   import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
 )
+function refresh(): Promise<void> {
+  return coordinator?.refresh() ?? Promise.resolve()
+}
 const evidenceUrls = ref<Record<string, string>>({})
 let evidenceGeneration = 0
 
@@ -108,43 +112,42 @@ function revokeEvidenceUrls() {
   evidenceUrls.value = {}
 }
 
-function load(): Promise<void> {
-  if (loadInFlight) { trailingLoad = true; return loadInFlight }
-  loadInFlight = (async () => {
+async function load(ctx: RefreshRunContext): Promise<void> {
   try {
     const [a, d, returns] = await Promise.all([
       api<Delivery[]>('/driver/deliveries?scope=active'),
       api<Delivery[]>('/driver/deliveries?scope=done'),
       api<Delivery[]>('/driver/deliveries?scope=returns'),
     ])
+    if (ctx.isStale()) return
     active.value = a
     doneList.value = d
     returnList.value = returns
     await syncEvidence(returns)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Erro'
-  } finally {
-    loadInFlight = null
-    if (trailingLoad) { trailingLoad = false; void load() }
+    if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
   }
-  })()
-  return loadInFlight
 }
 
 function onPush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string }>).detail
-  if (detail?.topic === 'driver-deliveries') void load()
+  if (detail?.topic === 'driver-deliveries') void refresh()
 }
 
 onMounted(() => {
-  void load()
-  disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
+  coordinator = createAdaptiveRefresh({
+    load,
+    intervalMs: pollingIntervalMs,
+    pollingEnabled,
+    pushHealth,
+  })
+  void coordinator.start()
+  disposeHealth = subscribePushHealth(() => coordinator?.syncHealth())
   window.addEventListener('delivery:push', onPush)
-  if (pollingEnabled) timer = setInterval(load, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-  disposeFocusRevalidation?.()
+  coordinator?.dispose()
+  disposeHealth?.()
   window.removeEventListener('delivery:push', onPush)
   revokeEvidenceUrls()
 })
@@ -153,7 +156,7 @@ async function act(o: Delivery, action: 'collect' | 'release') {
   error.value = ''
   try {
     await api(`/driver/orders/${o.id}/${action}`, { method: 'POST' })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -171,7 +174,7 @@ async function consumeQr(token: string) {
   scanningFor.value = null
   if (!resource) return
   handoffBusy.value = resource; error.value = ''
-  try { await api('/driver/pickup-qr/consume', { method: 'POST', body: JSON.stringify({ token }) }); delete pickupProofs.value[resource]; await load() }
+  try { await api('/driver/pickup-qr/consume', { method: 'POST', body: JSON.stringify({ token }) }); delete pickupProofs.value[resource]; await refresh() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'QR inválido ou expirado. Tente novamente.' }
   finally { handoffBusy.value = null }
 }
@@ -180,7 +183,7 @@ async function deliver(o: Delivery) {
   const code = deliveryCodes.value[o.id] ?? ''
   if (!/^\d{6}$/.test(code) || handoffBusy.value) return
   handoffBusy.value = o.id; error.value = ''
-  try { await api(`/driver/orders/${o.id}/deliver`, { method: 'POST', body: JSON.stringify({ code }) }); delete deliveryCodes.value[o.id]; await load() }
+  try { await api(`/driver/orders/${o.id}/deliver`, { method: 'POST', body: JSON.stringify({ code }) }); delete deliveryCodes.value[o.id]; await refresh() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Código inválido ou confirmação indisponível.' }
   finally { handoffBusy.value = null }
 }
@@ -198,7 +201,7 @@ async function arrive(o: Delivery) {
   }
   try {
     await api(`/driver/orders/${o.id}/arrived`, { method: 'POST', body: JSON.stringify(body) })
-    await load()
+    await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
@@ -206,7 +209,7 @@ async function actBatch(batchId: string, action: 'collect' | 'release') {
   error.value = ''
   try {
     await api(`/driver/batches/${batchId}/${action}`, { method: 'POST' })
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -221,7 +224,7 @@ async function submitFail() {
     })
     failFor.value = null
     failNote.value = ''
-    await load()
+    await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -231,7 +234,7 @@ async function markReturned(o: Delivery) {
   error.value = ''
   try {
     await api(`/driver/orders/${o.id}/returned`, { method: 'POST' })
-    await load()
+    await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
@@ -248,7 +251,7 @@ async function uploadReturnPhoto(o: Delivery, event: Event) {
       headers: { 'Content-Type': file.type },
       body: file,
     })
-    await load()
+    await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
   finally { uploadingReturnFor.value = null }
 }

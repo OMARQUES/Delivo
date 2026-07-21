@@ -11,6 +11,13 @@ export type PushReadiness = 'ready' | 'off' | 'unsupported'
 export type PushPermission = 'default' | 'denied' | 'granted'
 export type PushUnsubscribe = () => void
 
+/**
+ * Observable Push health for the current audience/session. `unknown` until the
+ * first terminal registration result exists; `healthy` only while an `ok`
+ * registration is live; `unhealthy` after any failure or subscription loss.
+ */
+export type PushHealthState = 'healthy' | 'unhealthy' | 'unknown'
+
 export type PushSubscriptionPort = {
   applicationServerKey: Uint8Array | null
   unsubscribe: () => Promise<boolean>
@@ -42,6 +49,10 @@ export type PushLifecycle = {
   activateFromGesture: (permissionPromise?: Promise<PushPermission>) => Promise<PushLifecycleResult>
   disable: () => Promise<void>
   stopForeground: () => void
+  /** Current observable Push health for this audience/session. */
+  getHealth: () => PushHealthState
+  /** Subscribe to health transitions; the listener is invoked immediately with the current value. */
+  subscribeHealth: (listener: (state: PushHealthState) => void) => PushUnsubscribe
 }
 
 const FID_TIMEOUT = Symbol('fid-timeout')
@@ -71,6 +82,20 @@ export function createPushLifecycle<TRegistration, TMessage>(
   let observers: PushUnsubscribe[] = []
   let eventQueue: Promise<void> = Promise.resolve()
   let cancelActiveWait: (() => void) | null = null
+  let health: PushHealthState = 'unknown'
+  const healthListeners = new Set<(state: PushHealthState) => void>()
+
+  const setHealth = (next: PushHealthState) => {
+    if (next === health) return
+    health = next
+    for (const listener of [...healthListeners]) {
+      try { listener(health) } catch { /* listener isolation */ }
+    }
+  }
+  const settleHealth = (result: PushLifecycleResult): PushLifecycleResult => {
+    setHealth(result === 'ok' ? 'healthy' : 'unhealthy')
+    return result
+  }
 
   const stopObservers = () => {
     for (const unsubscribe of observers.splice(0)) {
@@ -182,6 +207,7 @@ export function createPushLifecycle<TRegistration, TMessage>(
           deps.onUnregistered((fid) => {
             if (!current(ownGeneration) || fid !== currentFid) return
             currentFid = null
+            setHealth('unhealthy')
             enqueueEvent(revokeBackend)
           }),
           deps.onForeground((message) => {
@@ -252,6 +278,7 @@ export function createPushLifecycle<TRegistration, TMessage>(
     cancelActiveWait = null
     stopObservers()
     currentFid = null
+    setHealth('unhealthy')
     const pending = activeRegistration
     if (pending) await pending.catch(() => undefined)
     await Promise.allSettled([deps.unregisterBackend(), deps.firebaseUnregister()])
@@ -264,5 +291,21 @@ export function createPushLifecycle<TRegistration, TMessage>(
     stopObservers()
   }
 
-  return { prepare, refreshGranted, activateFromGesture, disable, stopForeground }
+  const getHealth = () => health
+  const subscribeHealth = (listener: (state: PushHealthState) => void): PushUnsubscribe => {
+    healthListeners.add(listener)
+    listener(health)
+    return () => { healthListeners.delete(listener) }
+  }
+
+  return {
+    prepare,
+    refreshGranted: () => refreshGranted().then(settleHealth),
+    activateFromGesture: (permissionPromise?: Promise<PushPermission>) =>
+      activateFromGesture(permissionPromise).then(settleHealth),
+    disable,
+    stopForeground,
+    getHealth,
+    subscribeHealth,
+  }
 }

@@ -1857,7 +1857,7 @@ work.
 
 ### PERF-REALTIME-02 — Event-first operational reads and bounded fallback
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
 **Priority:** P1 before expanding the public staging pilot.
 **Origin:** public staging Store/Driver HAR review and the 2026-07-21 follow-up
 audit after `PERF-POLL-01` was deployed.
