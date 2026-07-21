@@ -1062,9 +1062,9 @@ and a safe future work-factor upgrade path.
 **Implementation plan:**
 [`2026-07-20-password-storage-modernization-implementation.md`](superpowers/plans/2026-07-20-password-storage-modernization-implementation.md).
 
-**Approved decisions (2026-07-20; runtime correction 2026-07-21):** use native
-Workers `node:crypto` PBKDF2 with PBKDF2-HMAC-SHA-256/600,000, a 16-byte random
-salt, 32-byte output, and a
+**Approved decisions (2026-07-20; runtime correction 2026-07-21):** use Workers
+Web Crypto PBKDF2-HMAC-SHA-256 with the runtime-supported 100,000 iterations, a
+16-byte random salt, 32-byte output, and a
 versioned 32-byte secret `PASSWORD_PEPPER_V1`; the exact old `pbkdf2$100000$...`
 format is unsupported because the disposable DB will be reset and no backfill or
 legacy compatibility is required. CUSTOMER remains 8–128 Unicode code points;
@@ -1084,7 +1084,7 @@ ticket/session revocation, and identity flows. No schema migration, backfill,
 legacy reader, MFA, OAuth, password history, external cache/Queue, downloaded
 HIBP corpus, deployment, or production/staging mutation is in scope.
 
-**Acceptance criteria:** benchmarked fixed 600k cost stays below the approved
+**Acceptance criteria:** the fixed 100k Workers-compatible cost stays below the approved
 one-second local p95 gate; every credential path uses the versioned peppered
 format; invalid/missing pepper fails closed; CUSTOMER/privileged length policy is
 consistent by Unicode code point; local/HIBP risk warning and explicit override
@@ -1114,9 +1114,16 @@ p95 ≈ 350 ms and verify p95 ≈ 331 ms (< 1,000 ms). Fresh full gate: API
 `pnpm lint`, `pnpm build`, `cf-typegen`, staging API dry-run, and `git diff --check` pass.
 Focused review/Task 4 suites: API **78/78**, Web **32/32**, Driver **10/10**. Migration verification is N/A
 (no schema change; existing `password_hash text` stores the new format). Dedicated
-`password.test.ts` retains real 600k coverage; all other suites use an injected low-cost
+`password.test.ts` retained real 600k coverage for the original implementation; all other suites use an injected low-cost
 `TEST_PASSWORD_HASH_CONFIG`. No password, pepper, SHA-1 material, or HIBP body appears in
 logs/tests. Pre-existing ignored user env/HAR files untouched.
+
+The 600k cost and native `node:crypto` correction described above are retained as
+historical evidence but were superseded on 2026-07-21 by `SEC-PASSWORD-COR-03`:
+the deployed Workers runtime rejects PBKDF2 above 100k through both Web Crypto and
+the Node compatibility wrapper. The user approved 100k for this environment; the
+pepper, random salt, versioned format, HIBP warning, abuse limits, constant dummy
+work, and race-safe credential flows remain unchanged.
 
 **Manual completion evidence (2026-07-20, user-reported):** CUSTOMER, STORE and
 DRIVER credential flows were exercised and reported PASS. A later live HIBP
@@ -1213,43 +1220,53 @@ suite passed **1,181/1,181**; API typecheck, workspace lint/build and
 attempts (93/40/30 ms) without a warning. The temporary probe was removed; no
 account, database, environment, provider configuration or deployment was mutated.
 
-### SEC-PASSWORD-COR-03 — Preserve 600k PBKDF2 in the Workers runtime
+### SEC-PASSWORD-COR-03 — Honor the Workers PBKDF2 ceiling
 
 **Status:** `IN_PROGRESS`
 **Priority:** P0, corrective dependency of `SEC-PASSWORD-01` and
 `STAGING-REFRESH-01`
-**Objective:** make the approved 600,000-iteration password primitive executable
-in the deployed Cloudflare Workers runtime without weakening its work factor or
-changing the stored hash format.
+**Objective:** make password hashing and verification executable in the deployed
+Cloudflare Workers runtime at its enforced 100,000-iteration PBKDF2 ceiling,
+without changing the versioned stored format or weakening the surrounding layers.
 
 **Verified root cause (2026-07-21):** current `crypto.subtle.deriveBits` succeeds
 in Node tests but the deployed Workers WebCrypto implementation rejects PBKDF2
 iteration counts above 100,000. Every seeded account therefore reached the API
-and failed login with a sanitized `500`. Cloudflare documents `node:crypto` as a
-native, fully supported Workers API when `nodejs_compat` is enabled; this Worker
-already has that flag and a current compatibility date.
+and failed login with a sanitized `500`. A minimal native `node:crypto.pbkdf2`
+deployment then failed with the same runtime limit because the Workers wrapper
+delegates to the same capped primitive. The user explicitly approved 100,000
+iterations on 2026-07-21; the staging database is disposable and will be reseeded,
+so no legacy 600k reader or backfill is required.
 
-**Scope and invariants:** replace only PBKDF2 derivation with asynchronous
-`node:crypto.pbkdf2`; retain NFC input, SHA-256, 600k production cost, salt/output
-sizes, peppered HMAC, constant dummy work, parser bounds, stored format, race-safe
-rehash, and generic authentication errors. Do not reduce the work factor, accept
-legacy hashes, alter the database, or expose password/pepper/hash material.
+**Scope and invariants:** use Web Crypto PBKDF2 at exactly 100k for production
+creation, verification, and dummy work; set accepted minimum and maximum to 100k
+so an unsupported stored cost cannot reach the runtime. Retain NFC input, SHA-256,
+salt/output sizes, peppered HMAC, constant dummy work, versioned stored format,
+race-safe rehash, HIBP warning, abuse limits, and generic authentication errors.
+Do not add legacy compatibility, alter the schema, or expose password/pepper/hash
+material.
 
 **Acceptance criteria:**
 
-- [x] Regression proves hashing/verifying no longer depends on the WebCrypto
-      PBKDF2 path that throws at the Workers ceiling.
-- [x] Existing format, wrong-password, pepper, malformed/dummy, rehash, and real
-      600k tests pass unchanged in behavior.
+- [x] Production creation and verification use exactly 100k Workers Web Crypto
+      iterations.
+- [x] A stored 600k hash is rejected before its cost is invoked and executes one
+      100k dummy derivation instead.
+- [x] Existing format, wrong-password, pepper, malformed/dummy, and rehash
+      behavior remain covered.
 - [ ] Deployed staging authenticates ADMIN, CUSTOMER, STORE, and DRIVER demo
       accounts and `/auth/me` returns the expected role.
 - [ ] Focused auth tests, full repository gate, staging dry-run, and sanitized
       runtime smoke pass before `SEC-PASSWORD-01` returns to `DONE`.
 
-**Verification evidence so far:** TDD reproduced RED with the exact Workers
-`NotSupportedError` and GREEN after switching only derivation to native
-`node:crypto`; focused password/auth suites passed 83/83, API typecheck and API
-staging dry-run passed. Deployment smoke and final gate remain pending.
+**Verification evidence so far:** deployed Web Crypto and native `node:crypto`
+both reproduced the exact Workers iteration-limit failure above 100k. After the
+approved correction, focused password tests passed 30/30 and auth service/route
+tests passed 53/53. The fresh full gate passed: API 1297, Shared 179, Web 121,
+Driver 48, benchmark `iterations=100000` with hash p95 49 ms and verify p95 54 ms,
+workspace typecheck/lint/build, both staging builds, all three staging dry-runs,
+and `git diff --check`. Staging reseed with 100k hashes, deployment, and role smoke
+remain pending.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 

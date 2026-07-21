@@ -1,5 +1,5 @@
 /**
- * SEC-PASSWORD-01: primitivo de senha peppered e versionado.
+ * SEC-PASSWORD-01: primitivo de senha peppered e versionado (Web Crypto).
  *
  * Formato: `pwd$v1$pbkdf2-sha256$<iterations>$p1$<saltB64url>$<macB64url>`.
  * Deriva PBKDF2-HMAC-SHA-256 dos bytes UTF-8 NFC da senha + salt aleatório, então
@@ -7,8 +7,6 @@
  * uma derivação dummy antes de retornar inválido, para não criar um caminho de timing
  * barato. `needsRehash` só é verdadeiro para um hash válido cujo custo é menor que o atual.
  */
-
-import { pbkdf2 as nodePbkdf2 } from 'node:crypto'
 
 import {
   PASSWORD_MAC_BYTES,
@@ -52,15 +50,13 @@ function nfcBytes(password: string): Uint8Array {
 }
 
 async function pbkdf2(passwordBytes: Uint8Array, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
-  // Workers WebCrypto rejects PBKDF2 above 100k iterations. `node:crypto` is a
-  // native Workers API under `nodejs_compat` and preserves the approved 600k
-  // work factor without changing the stored format.
-  return new Promise((resolve, reject) => {
-    nodePbkdf2(passwordBytes, salt, iterations, PASSWORD_PBKDF2_OUTPUT_BYTES, 'sha256', (error, derived) => {
-      if (error) reject(error)
-      else resolve(Uint8Array.from(derived))
-    })
-  })
+  const key = await crypto.subtle.importKey('raw', passwordBytes as BufferSource, 'PBKDF2', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations },
+    key,
+    PASSWORD_PBKDF2_OUTPUT_BYTES * 8,
+  )
+  return new Uint8Array(bits)
 }
 
 async function importPepperKey(pepper: Uint8Array): Promise<CryptoKey> {

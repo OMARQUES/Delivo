@@ -31,13 +31,13 @@ const STORED_RE = /^pwd\$v1\$pbkdf2-sha256\$\d+\$p1\$[A-Za-z0-9_-]+\$[A-Za-z0-9_
 afterEach(() => vi.restoreAllMocks())
 
 describe('resolvePasswordHashConfig (fail closed)', () => {
-  it('accepts exactly 32 random bytes as canonical base64url and fixes production iterations', () => {
+  it('accepts exactly 32 random bytes and fixes the Workers-supported production iterations', () => {
     const config = resolvePasswordHashConfig(b64url(PEPPER_32))
     expect(config.pepperVersion).toBe('p1')
     expect(Array.from(config.pepper)).toEqual(Array.from(PEPPER_32))
-    expect(config.currentIterations).toBe(600_000)
-    expect(config.minimumAcceptedIterations).toBe(600_000)
-    expect(config.maximumAcceptedIterations).toBe(2_000_000)
+    expect(config.currentIterations).toBe(100_000)
+    expect(config.minimumAcceptedIterations).toBe(100_000)
+    expect(config.maximumAcceptedIterations).toBe(100_000)
   })
 
   it.each([
@@ -64,18 +64,6 @@ describe('resolvePasswordHashConfig (fail closed)', () => {
 })
 
 describe('hashPassword / verifyPassword primitive', () => {
-  it('does not depend on the Workers WebCrypto PBKDF2 iteration ceiling', async () => {
-    const deriveBits = vi.spyOn(crypto.subtle, 'deriveBits').mockRejectedValue(
-      new DOMException('iteration counts above 100000 are not supported', 'NotSupportedError'),
-    )
-    const config = fastConfig()
-
-    const stored = await hashPassword('senha-worker', config)
-
-    expect(await verifyPassword('senha-worker', stored, config)).toEqual({ valid: true, needsRehash: false })
-    expect(deriveBits).not.toHaveBeenCalled()
-  })
-
   it('produces the exact versioned peppered format with a 16-byte salt', async () => {
     const stored = await hashPassword('senha-secreta-123', fastConfig())
     expect(stored).toMatch(STORED_RE)
@@ -138,8 +126,10 @@ describe('hashPassword / verifyPassword primitive', () => {
     ['wrong mac length', `pwd$v1$pbkdf2-sha256$1000$p1$${b64url(new Uint8Array(16))}$${b64url(new Uint8Array(31))}`],
   ])('treats %s as invalid through the dummy verification path', async (_label, stored) => {
     const config = fastConfig()
+    const spy = vi.spyOn(crypto.subtle, 'deriveBits')
     const result = await verifyPassword('any-password', stored, config)
     expect(result).toEqual({ valid: false, needsRehash: false })
+    expect(spy).toHaveBeenCalledTimes(1)
   })
 
   it('flags needsRehash only when the stored count is below current, never downgrading', async () => {
@@ -154,15 +144,30 @@ describe('hashPassword / verifyPassword primitive', () => {
   })
 
   it('performDummyPasswordVerification performs a real derivation and returns nothing', async () => {
+    const spy = vi.spyOn(crypto.subtle, 'deriveBits')
     await expect(performDummyPasswordVerification('whatever', fastConfig())).resolves.toBeUndefined()
+    expect(spy).toHaveBeenCalledTimes(1)
   })
 })
 
 describe('real production parameters', () => {
-  it('hashes and verifies at 600,000 iterations', async () => {
+  it('hashes and verifies at the Workers maximum of 100,000 iterations', async () => {
     const config = resolvePasswordHashConfig(b64url(crypto.getRandomValues(new Uint8Array(32))))
     const stored = await hashPassword('produção-senha-forte-1234567890', config)
-    expect(stored).toContain('$pbkdf2-sha256$600000$p1$')
+    expect(stored).toContain('$pbkdf2-sha256$100000$p1$')
     expect(await verifyPassword('produção-senha-forte-1234567890', stored, config)).toEqual({ valid: true, needsRehash: false })
   }, 15_000)
+
+  it('rejects a stored cost above the Workers ceiling without invoking it', async () => {
+    const config = resolvePasswordHashConfig(b64url(crypto.getRandomValues(new Uint8Array(32))))
+    const unsupported = `pwd$v1$pbkdf2-sha256$600000$p1$${b64url(new Uint8Array(16))}$${b64url(new Uint8Array(32))}`
+    const deriveBits = vi.spyOn(crypto.subtle, 'deriveBits')
+
+    await expect(verifyPassword('qualquer-senha', unsupported, config)).resolves.toEqual({
+      valid: false,
+      needsRehash: false,
+    })
+    expect(deriveBits).toHaveBeenCalledTimes(1)
+    expect(deriveBits.mock.calls[0]?.[0]).toMatchObject({ iterations: 100_000 })
+  })
 })

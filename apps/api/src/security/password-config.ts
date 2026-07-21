@@ -15,10 +15,13 @@ export type PasswordHashConfig = Readonly<{
   maximumAcceptedIterations: number
 }>
 
-/** Parâmetros PBKDF2-HMAC-SHA-256 fixos de produção (OWASP). */
-export const PASSWORD_CURRENT_ITERATIONS = 600_000
-export const PASSWORD_MINIMUM_ITERATIONS = 600_000
-export const PASSWORD_MAXIMUM_ITERATIONS = 2_000_000
+/**
+ * Máximo PBKDF2-HMAC-SHA-256 aceito pelo runtime Cloudflare Workers. Pepper,
+ * limites de abuso e HIBP permanecem camadas adicionais independentes.
+ */
+export const PASSWORD_CURRENT_ITERATIONS = 100_000
+export const PASSWORD_MINIMUM_ITERATIONS = 100_000
+export const PASSWORD_MAXIMUM_ITERATIONS = 100_000
 export const PASSWORD_SALT_BYTES = 16
 export const PASSWORD_PBKDF2_OUTPUT_BYTES = 32
 export const PASSWORD_MAC_BYTES = 32

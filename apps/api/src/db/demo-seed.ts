@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   demoHashConfig = resolvePasswordHashConfig(requiredEnv('PASSWORD_PEPPER_V1'))
   const parsedAccounts = parseDemoAccounts(await readFile(DEMO_FILE, 'utf8'))
   const accounts = accountMap(parsedAccounts)
-  // PBKDF2/600k nunca roda sob a transação que cria todo o cenário demo.
+  // O hash de senha nunca roda sob a transação que cria todo o cenário demo.
   const passwordHashes = await hashDemoAccountPasswords(parsedAccounts, demoHashConfig)
   const client = postgres(databaseUrl, { max: 1, fetch_types: false })
   const db = drizzle(client, { schema })

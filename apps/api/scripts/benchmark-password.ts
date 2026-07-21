@@ -1,5 +1,5 @@
 /**
- * SEC-PASSWORD-01: benchmark não-CI do custo real do hash (PBKDF2/600k).
+ * SEC-PASSWORD-01: benchmark não-CI do custo real do hash de produção.
  *
  * Usa um pepper aleatório efêmero, aquece 2x, mede 10 hashes e 10 verifies sequenciais
  * com os parâmetros reais de produção e imprime apenas contagem + median/p95 em ms.

@@ -75,7 +75,7 @@ import { provisionStoreWithOwner } from '../src/services/store-provisioning.serv
 
 const ROUTE_TEST_PEPPER = routeTestPepper // base64url de 32 bytes (válido)
 // Esta suíte injeta 1k iterações apenas para o pepper sentinela acima. O primitivo
-// mantém cobertura real de 600k em password.test.ts; produção nunca recebe este mock.
+// mantém cobertura dos parâmetros reais em password.test.ts; produção nunca recebe este mock.
 const ROUTE_TEST_HASH_CONFIG = resolvePasswordHashConfig(ROUTE_TEST_PEPPER)
 const env = {
   APP_ENV: 'local' as const,
@@ -764,7 +764,7 @@ describe('POST /auth/login + GET /auth/me', () => {
       error: 'Muitas tentativas. Tente novamente mais tarde.',
       code: 'RATE_LIMITED',
     })
-  }, 30_000) // cada login errado faz uma derivação real de 600k (trabalho constante)
+  }, 30_000) // cada login errado faz uma derivação real de trabalho constante
 })
 
 describe('PATCH /auth/me/contact', () => {
