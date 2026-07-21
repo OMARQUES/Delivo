@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEMO_OPENING_HOURS, parseDemoAccounts } from './demo-seed-config'
 import { assertDemoResetAllowed } from './demo-reset'
+import { assertDemoSeedAllowed } from './demo-seed-guard'
 
 describe('parseDemoAccounts', () => {
   it('parses the local credentials table and rejects duplicates', () => {
@@ -30,6 +31,21 @@ describe('demo reset safety', () => {
     expect(() => assertDemoResetAllowed({ APP_ENV: 'staging', DEMO_RESET_CONFIRM: 'RESET_LOCAL_DEMO' })).toThrow('DEMO_RESET_LOCAL_ONLY')
     expect(() => assertDemoResetAllowed({ APP_ENV: 'local', DEMO_RESET_CONFIRM: '' })).toThrow('DEMO_RESET_CONFIRM_REQUIRED')
     expect(() => assertDemoResetAllowed({ APP_ENV: 'local', DEMO_RESET_CONFIRM: 'RESET_LOCAL_DEMO' })).not.toThrow()
+  })
+})
+
+describe('demo seed safety', () => {
+  it('allows disposable staging only with the exact confirmation', () => {
+    expect(() => assertDemoSeedAllowed({ APP_ENV: 'local' })).not.toThrow()
+    expect(() => assertDemoSeedAllowed({ APP_ENV: 'staging' })).toThrow('DEMO_SEED_STAGING_CONFIRM_REQUIRED')
+    expect(() => assertDemoSeedAllowed({
+      APP_ENV: 'staging',
+      DEMO_STAGING_CONFIRM: 'SEED_DISPOSABLE_STAGING',
+    })).not.toThrow()
+    expect(() => assertDemoSeedAllowed({
+      APP_ENV: 'production',
+      DEMO_STAGING_CONFIRM: 'SEED_DISPOSABLE_STAGING',
+    })).toThrow('DEMO_SEED_ENV_FORBIDDEN')
   })
 })
 

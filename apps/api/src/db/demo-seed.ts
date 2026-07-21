@@ -7,6 +7,7 @@ import postgres from 'postgres'
 import { resolvePasswordHashConfig, type PasswordHashConfig } from '../security/password-config'
 import * as schema from './schema'
 import { DEMO_OPENING_HOURS, parseDemoAccounts, type DemoAccount } from './demo-seed-config'
+import { assertDemoSeedAllowed } from './demo-seed-guard'
 import { hashDemoAccountPasswords } from './demo-seed-passwords'
 
 // SEC-PASSWORD-01: seed local-only. Requer o pepper e usa o mesmo primitivo; pode
@@ -77,9 +78,7 @@ async function ensureUser(
 }
 
 async function main(): Promise<void> {
-  if ((process.env.APP_ENV?.trim() || 'local') !== 'local') {
-    throw new Error('DEMO_SEED_LOCAL_ONLY')
-  }
+  assertDemoSeedAllowed(process.env)
   const databaseUrl = requiredEnv('DATABASE_URL')
   demoHashConfig = resolvePasswordHashConfig(requiredEnv('PASSWORD_PEPPER_V1'))
   const parsedAccounts = parseDemoAccounts(await readFile(DEMO_FILE, 'utf8'))
