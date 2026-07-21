@@ -52,3 +52,16 @@ describe('GET /stores/:slug', () => {
     expect((await app.request('/stores/nao-existe', {}, env)).status).toBe(404)
   })
 })
+
+describe('GET /stores/:slug/storefront', () => {
+  it('returns the store header and menu categories in one response; 404 unknown', async () => {
+    await createActiveStoreTestFixture(base)
+    const res = await app.request('/stores/pizzaria-do-joao/storefront', {}, env)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { store: { slug: string }; categories: unknown[] }
+    expect(body.store.slug).toBe('pizzaria-do-joao')
+    expect(Array.isArray(body.categories)).toBe(true)
+    expect(body.store).not.toHaveProperty('ownerUserId')
+    expect((await app.request('/stores/nao-existe/storefront', {}, env)).status).toBe(404)
+  })
+})

@@ -32,9 +32,10 @@ async function load(slug: string) {
   filter.value = ''
   selected.value = null
   try {
-    store.value = await api<PublicStore>(`/stores/${slug}`)
-    const m = await api<{ categories: MenuCategory[] }>(`/stores/${slug}/menu`)
-    menu.value = m.categories
+    // One combined storefront read (header + menu) instead of two sequential requests.
+    const data = await api<{ store: PublicStore; categories: MenuCategory[] }>(`/stores/${slug}/storefront`)
+    store.value = data.store
+    menu.value = data.categories
   } catch {
     notFound.value = true
   }

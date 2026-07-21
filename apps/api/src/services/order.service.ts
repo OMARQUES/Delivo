@@ -330,19 +330,24 @@ export async function getCustomerOrder(
     .where(and(eq(orders.id, orderId), eq(orders.customerId, customerId)))
     .limit(1)
   if (!order) return null
-  const detail = await withDetail(db, order)
-  const [store] = await db
-    .select({ name: stores.name, phone: stores.phone, slug: stores.slug })
-    .from(stores)
-    .where(eq(stores.id, order.storeId))
-    .limit(1)
-  let driverName: string | null = null
-  if (order.driverId) {
-    const [d] = await db.select({ name: users.name }).from(users).where(eq(users.id, order.driverId))
-    driverName = d?.name?.split(' ')[0] ?? null
-  }
-  const payment = await getOrderPayment(db, order.id)
-  const amendment = await getPendingAmendment(db, order.id)
+  // After the owning order is authorized, the store, optional driver, detail,
+  // payment, amendment, and handoff reads are independent — run them concurrently.
+  // The latest payment operation depends on the payment and follows it.
+  const [detail, storeRow, driverRow, payment, amendment, handoff] = await Promise.all([
+    withDetail(db, order),
+    db.select({ name: stores.name, phone: stores.phone, slug: stores.slug })
+      .from(stores).where(eq(stores.id, order.storeId)).limit(1),
+    order.driverId
+      ? db.select({ name: users.name }).from(users).where(eq(users.id, order.driverId))
+      : Promise.resolve([]),
+    getOrderPayment(db, order.id),
+    getPendingAmendment(db, order.id),
+    // ORDER-HANDOFF-02: the applicable Customer code (derived, never stored). Present
+    // only for the owning Customer, in visible statuses, and when the secret is set.
+    handoffSecret ? resolveCustomerOrderHandoff(db, customerId, order, handoffSecret) : Promise.resolve(null),
+  ])
+  const store = storeRow[0]
+  const driverName = order.driverId ? (driverRow[0]?.name?.split(' ')[0] ?? null) : null
   const [latestPaymentOperation] = payment
     ? await db.select({ status: paymentOperations.status, resultCode: paymentOperations.resultCode, type: paymentOperations.type })
       .from(paymentOperations)
@@ -360,11 +365,6 @@ export async function getCustomerOrder(
           : latestPaymentOperation?.status === 'PENDING' || latestPaymentOperation?.status === 'PROCESSING'
             ? 'PROCESSING' as const
             : null
-    : null
-  // ORDER-HANDOFF-02: the applicable Customer code (derived, never stored). Present only
-  // for the owning Customer, in visible statuses, and when the secret is configured.
-  const handoff = handoffSecret
-    ? await resolveCustomerOrderHandoff(db, customerId, order, handoffSecret)
     : null
   return {
     ...detail,
@@ -448,37 +448,38 @@ export async function getStoreOrder(db: Db, storeId: string, orderId: string) {
     .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId)))
     .limit(1)
   if (!order) return null
-  const [customer] = await db
-    .select({ name: users.name, phone: users.phone })
-    .from(users)
-    .where(eq(users.id, order.customerId))
-    .limit(1)
-  const detail = await withDetail(db, order)
-  let driverName: string | null = null
-  let driverPhone: string | null = null
-  if (order.driverId) {
-    const [d] = await db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, order.driverId))
-    driverName = d?.name ?? null
-    driverPhone = d?.phone ?? null
+  // Customer, detail, optional driver, and amendment reads are independent once the
+  // owning order is authorized — run them concurrently.
+  const [customerRow, detail, driverRow, amendment] = await Promise.all([
+    db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, order.customerId)).limit(1),
+    withDetail(db, order),
+    order.driverId
+      ? db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, order.driverId))
+      : Promise.resolve([]),
+    getPendingAmendment(db, order.id),
+  ])
+  const customer = customerRow[0]
+  const driver = order.driverId ? driverRow[0] : undefined
+  return {
+    ...detail,
+    customerName: customer?.name ?? '',
+    customerPhone: customer?.phone ?? null,
+    driverName: driver?.name ?? null,
+    driverPhone: driver?.phone ?? null,
+    amendment,
   }
-  const amendment = await getPendingAmendment(db, order.id)
-  return { ...detail, customerName: customer?.name ?? '', customerPhone: customer?.phone ?? null, driverName, driverPhone, amendment }
 }
 
 export async function withDetail(db: Db, order: typeof orders.$inferSelect) {
-  const items = await db
-    .select()
-    .from(orderItems)
-    .where(eq(orderItems.orderId, order.id))
-    .orderBy(orderItems.sortIndex)
+  // Items and events are independent — read them concurrently. Item options depend
+  // on the item IDs, so they follow only once those exist.
+  const [items, events] = await Promise.all([
+    db.select().from(orderItems).where(eq(orderItems.orderId, order.id)).orderBy(orderItems.sortIndex),
+    db.select().from(orderEvents).where(eq(orderEvents.orderId, order.id)).orderBy(orderEvents.createdAt),
+  ])
   const optionRows = items.length
     ? await db.select().from(orderItemOptions).where(inArray(orderItemOptions.orderItemId, items.map((i) => i.id)))
     : []
-  const events = await db
-    .select()
-    .from(orderEvents)
-    .where(eq(orderEvents.orderId, order.id))
-    .orderBy(orderEvents.createdAt)
   return {
     ...order,
     items: items.map((i) => ({ ...i, options: optionRows.filter((o) => o.orderItemId === i.id) })),
