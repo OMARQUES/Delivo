@@ -1836,6 +1836,9 @@ deploy, no provider mutation, and no reset of the user's database.
   order/batch snapshot-coherence constraints, minimal ADMIN DTO, removal of all
   exported no-proof collect/complete helpers, and canonical `shift -> order`
   completion lock order.
+- Final review correction — code verification now serializes with profile
+  rotation, QR issuance revalidates the locked live assignment/status before
+  creating a challenge, and batch members cannot obtain individual pickup proof.
 - Task 5 `d54ea80` — Customer profile/order code UI, Store preference and
   PIN/CLICK/QR/batch flows, Driver PIN/QR scanner/code completion, ADMIN global,
   bulk Store, and exact-order override UIs. QR rendering is local and camera
@@ -1843,7 +1846,7 @@ deploy, no provider mutation, and no reset of the user's database.
 - Task 6 — complete authorization manifest/boundary coverage, sanitized smoke
   runbook, full repository gate, and migration-from-zero verification.
 
-Automated evidence: shared `25 files / 179 tests`, API `108 files / 1293 tests`,
+Automated evidence: shared `25 files / 179 tests`, API `108 files / 1295 tests`,
 Web `28 files / 121 tests`, and Driver `13 files / 48 tests` pass. Workspace
 `typecheck`, `lint`, `build`, both staging builds, all three Wrangler staging dry
 runs, and `git diff --check` pass. A disposable local database received migrations

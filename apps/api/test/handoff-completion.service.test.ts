@@ -149,6 +149,30 @@ describe('verified completion', () => {
       purpose: 'DELIVERY', driverUserId: crypto.randomUUID(), orderId, submittedCode: await code(orderId), secret, now: new Date(),
     })).rejects.toBeInstanceOf(HandoffCompletionError)
   })
+
+  it('serializes verification with a concurrent code rotation and rejects the old code', async () => {
+    const orderId = await outForDeliveryOrder()
+    const oldCode = await code(orderId, 1)
+    let rotationReady!: () => void
+    let releaseRotation!: () => void
+    const ready = new Promise<void>((resolve) => { rotationReady = resolve })
+    const release = new Promise<void>((resolve) => { releaseRotation = resolve })
+    const rotation = testDb.transaction(async (tx) => {
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, customerId)).for('update')
+      await tx.update(users).set({ handoffCodeVersion: 2 }).where(eq(users.id, customerId))
+      rotationReady()
+      await release
+    })
+    await ready
+
+    const verification = verifyDelivery(orderId, oldCode)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    releaseRotation()
+    await rotation
+
+    expect((await verification).result).toBe('INVALID_OR_LOCKED')
+    expect((await statusOf(orderId)).status).toBe('OUT_FOR_DELIVERY')
+  })
 })
 
 describe('attempts and lock', () => {

@@ -202,6 +202,30 @@ describe('QR challenge lifecycle', () => {
     expect(driverProof.requiresQrScan).toBe(true)
     expect(driverProof.pin).toMatch(/^\d{6}$/)
   })
+
+  it('does not mint a stale QR after a concurrent status transition', async () => {
+    await setMode('QR')
+    const orderId = await makeReadyAssignedOrder()
+    let transitionReady!: () => void
+    let releaseTransition!: () => void
+    const ready = new Promise<void>((resolve) => { transitionReady = resolve })
+    const release = new Promise<void>((resolve) => { releaseTransition = resolve })
+    const transition = testDb.transaction(async (tx) => {
+      await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, orderId)).for('update')
+      await tx.update(orders).set({ status: 'OUT_FOR_DELIVERY' }).where(eq(orders.id, orderId))
+      transitionReady()
+      await release
+    })
+    await ready
+
+    const proof = getStoreOrderPickupProof(testDb, storeId, orderId, secret, new Date())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    releaseTransition()
+    await transition
+
+    await expect(proof).rejects.toBeInstanceOf(PickupHandoffError)
+    expect(await testDb.select().from(pickupHandoffChallenges).where(eq(pickupHandoffChallenges.orderId, orderId))).toHaveLength(0)
+  })
 })
 
 describe('batch pickup', () => {
@@ -234,11 +258,12 @@ describe('batch pickup', () => {
     const storeProof = await getStoreBatchPickupProof(testDb, storeId, batchId, secret, new Date())
     const driverProof = await getDriverBatchPickupProof(testDb, driverId, batchId, secret)
     expect(storeProof.pin).toBe(driverProof.pin)
+    await expect(getStoreOrderPickupProof(testDb, storeId, ids[0]!, secret, new Date())).rejects.toBeInstanceOf(PickupHandoffError)
+    await expect(getDriverOrderPickupProof(testDb, driverId, ids[0]!, secret)).rejects.toBeInstanceOf(PickupHandoffError)
     const result = await storeConfirmBatchPickup(testDb, storeId, batchId, 'CLICK', storeOwnerId)
     expect(result.collected).toBe(2)
     const rows = await testDb.select({ status: orders.status }).from(orders).where(eq(orders.batchId, batchId))
     expect(rows.every((r) => r.status === 'OUT_FOR_DELIVERY')).toBe(true)
-    void ids
   })
 
   it('NONE batch: driver collect works; QR batch: scan works', async () => {

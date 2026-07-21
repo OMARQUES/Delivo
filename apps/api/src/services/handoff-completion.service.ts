@@ -116,6 +116,7 @@ export async function verifyAndCompleteCustomerHandoff(
       .select({ mode: users.handoffCodeMode, version: users.handoffCodeVersion })
       .from(users)
       .where(eq(users.id, order.customerId))
+      .for('update')
       .limit(1)
     if (!customer) throw new HandoffCompletionError('Cliente não encontrado', 404)
 

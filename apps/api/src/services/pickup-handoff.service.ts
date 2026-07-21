@@ -170,6 +170,7 @@ type OrderPickupRow = {
   id: string
   storeId: string
   driverId: string | null
+  batchId: string | null
   status: OrderStatus
   mode: PickupConfirmationMode | null
   generation: string | null
@@ -181,6 +182,7 @@ async function loadOrderForProof(db: Db, orderId: string): Promise<OrderPickupRo
       id: orders.id,
       storeId: orders.storeId,
       driverId: orders.driverId,
+      batchId: orders.batchId,
       status: orders.status,
       mode: orders.pickupConfirmationModeSnapshot,
       generation: orders.pickupAssignmentGeneration,
@@ -226,8 +228,38 @@ async function issueQrToken(
 ): Promise<{ qrToken: string; qrExpiresAt: Date }> {
   return db.transaction(async (tx) => {
     // Lock the resource row first (issuer lock order: resource -> challenge).
-    if (resource.orderId) await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, resource.orderId)).for('update')
-    else await tx.select({ id: deliveryBatches.id }).from(deliveryBatches).where(eq(deliveryBatches.id, resource.batchId!)).for('update')
+    if (resource.orderId) {
+      const [current] = await tx
+        .select({
+          status: orders.status,
+          driverId: orders.driverId,
+          batchId: orders.batchId,
+          mode: orders.pickupConfirmationModeSnapshot,
+          generation: orders.pickupAssignmentGeneration,
+        })
+        .from(orders)
+        .where(eq(orders.id, resource.orderId))
+        .for('update')
+      if (
+        !current || !current.driverId || current.batchId || !COLLECTIBLE.includes(current.status)
+        || current.mode !== 'QR' || current.generation !== generation
+      ) throw new PickupHandoffError('Coleta indisponível para este pedido', 409)
+    } else {
+      const [current] = await tx
+        .select({
+          status: deliveryBatches.status,
+          driverId: deliveryBatches.driverId,
+          mode: deliveryBatches.pickupConfirmationModeSnapshot,
+          generation: deliveryBatches.pickupAssignmentGeneration,
+        })
+        .from(deliveryBatches)
+        .where(eq(deliveryBatches.id, resource.batchId!))
+        .for('update')
+      if (
+        !current || !current.driverId || current.status !== 'ACCEPTED'
+        || current.mode !== 'QR' || current.generation !== generation
+      ) throw new PickupHandoffError('Coleta indisponível para este pacote', 409)
+    }
     const matchResource = resource.orderId ? eq(pickupHandoffChallenges.orderId, resource.orderId) : eq(pickupHandoffChallenges.batchId, resource.batchId!)
     const [active] = await tx
       .select({ id: pickupHandoffChallenges.id, expiresAt: pickupHandoffChallenges.expiresAt })
@@ -253,7 +285,7 @@ async function issueQrToken(
 export async function getStoreOrderPickupProof(db: Db, storeId: string, orderId: string, secret: Uint8Array, now: Date): Promise<PickupProof> {
   const row = await loadOrderForProof(db, orderId)
   if (row.storeId !== storeId) throw new PickupHandoffError('Pedido não encontrado', 404)
-  if (!row.driverId || !COLLECTIBLE.includes(row.status)) throw new PickupHandoffError('Coleta indisponível para este pedido', 409)
+  if (!row.driverId || row.batchId || !COLLECTIBLE.includes(row.status)) throw new PickupHandoffError('Coleta indisponível para este pedido', 409)
   const { mode, generation } = ensureAssigned(row.mode, row.generation)
   const pin = await derivePickupPin(secret, { resourceType: 'ORDER', resourceId: orderId, assignmentGeneration: generation })
   if (mode !== 'QR') return { mode, pin, qrToken: null, qrExpiresAt: null }
@@ -274,7 +306,7 @@ export async function getStoreBatchPickupProof(db: Db, storeId: string, batchId:
 
 export async function getDriverOrderPickupProof(db: Db, driverUserId: string, orderId: string, secret: Uint8Array): Promise<DriverPickupProof> {
   const row = await loadOrderForProof(db, orderId)
-  if (row.driverId !== driverUserId || !COLLECTIBLE.includes(row.status)) throw new PickupHandoffError('Coleta indisponível para este pedido', 409)
+  if (row.driverId !== driverUserId || row.batchId || !COLLECTIBLE.includes(row.status)) throw new PickupHandoffError('Coleta indisponível para este pedido', 409)
   const { mode, generation } = ensureAssigned(row.mode, row.generation)
   const pin = await derivePickupPin(secret, { resourceType: 'ORDER', resourceId: orderId, assignmentGeneration: generation })
   return { mode, pin, requiresQrScan: mode === 'QR' }
