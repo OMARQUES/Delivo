@@ -1595,29 +1595,36 @@ credentials, and data remain disposable and production stays blocked.
 
 **Acceptance criteria:**
 
-- [ ] Review every migration after `0025`, rehearse from zero, back up/confirm
+- [x] Review every migration after `0025`, rehearse from zero, back up/confirm
       disposable staging data policy, and migrate with the owner role.
-- [ ] Reapply and verify runtime least privilege after schema changes.
-- [ ] Update Hyperdrive only if a credential/schema reset requires it.
+- [x] Reapply and verify runtime least privilege after schema changes.
+- [x] Update Hyperdrive only if a credential/schema reset requires it.
 - [ ] Remove the existing Access application/routes from all three exact staging
       hostnames and prove an unauthenticated browser/curl can reach each app.
-- [ ] Deploy exact current commits to the three approved hostnames with preview
+- [x] Deploy exact current commits to the three approved hostnames with preview
       URLs disabled.
 - [ ] Repeat public reachability, exact CORS, identity, current cash Orders, R2,
       cron, cancellation, handoff, upload, push, and sanitized-log smoke.
 - [ ] Record current worker versions, source commit, migration range, PASS/FAIL,
       and no PII/secrets in the staging runbook and this ledger.
 
-**Progress evidence (2026-07-20):** staging Web and Driver ignored env files were
+**Progress evidence (2026-07-21):** staging Web and Driver ignored env files were
 aligned with the working local public configuration while retaining exact staging
 URLs and enabling polling fallback. API public vars and generated binding types
 were updated; API typecheck, both staging builds, all three Wrangler dry-runs, and
 `git diff --check` passed. Twelve required API secret names were synchronized in
-one Cloudflare secret change (active version
-`73f54b8c-22e4-49ce-b0ac-36edaa68c744`) without printing values. The current
-Cloudflare OAuth session cannot manage Access (`403`), so removing the Access
-application remains a dashboard action. No current Neon owner URI is stored
-locally, so destructive database refresh, grants, deploy, and smoke remain pending.
+one Cloudflare secret change without printing values. The disposable Neon schemas
+were recreated and migrations `0000`–`0039` produced 40 migration rows; runtime
+least privilege passed, the unchanged Hyperdrive remains on the direct host as
+`delivo_app_staging`, and the fixed demo seed created 7 users, 2 stores, and 2
+products. The full gate passed: API 1296, Shared 179, Web 121, Driver 48, typecheck,
+lint, builds, staging builds, dry-runs, and diff check. Source commit `6d322d7` was
+deployed as API `cc5aaacb-8435-4b9e-bb5a-39c10a51be17`, Web
+`b376dd92-f1ea-4bdb-b4cc-04997decbcb3`, and Driver
+`c36a36e3-60e7-4ee7-b8cd-3769f353daed`. The current Cloudflare OAuth session
+cannot manage Access (`403`), so removing the Access application and the public
+smoke remain manual/pending; all three hostnames still return the expected Access
+`302` at this checkpoint.
 
 ### PROD-INFRA-01 — Separate production infrastructure
 
