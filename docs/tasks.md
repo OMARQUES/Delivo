@@ -1052,7 +1052,7 @@ remove data after operational need.
 
 ### SEC-PASSWORD-01 — Password storage modernization
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Priority:** P0 before public launch
 **Origin:** SEC-09.
 
@@ -1133,8 +1133,10 @@ without the false `NETWORK` warning. The automated suites above cover the compro
 password warning and explicit override, ADMIN/bootstrap, fresh Turnstile proof,
 HIBP-unavailable fail-open, missing-pepper sanitized `503`, login/rehash/reset,
 format invariants and race safety. The user explicitly accepted
-`SEC-PASSWORD-01` as complete. No staging/production authorization follows;
-environment promotion remains under `STAGING-REFRESH-01`.
+`SEC-PASSWORD-01` as complete. The later Workers iteration-limit regression was
+closed by `SEC-PASSWORD-COR-03` with a disposable staging reseed and four-role
+runtime smoke. No production authorization follows; the remaining environment
+promotion stays under `STAGING-REFRESH-01`.
 
 ### SEC-PASSWORD-COR-01 — Accept current HIBP range responses
 
@@ -1222,7 +1224,7 @@ account, database, environment, provider configuration or deployment was mutated
 
 ### SEC-PASSWORD-COR-03 — Honor the Workers PBKDF2 ceiling
 
-**Status:** `IN_PROGRESS`
+**Status:** `DONE`
 **Priority:** P0, corrective dependency of `SEC-PASSWORD-01` and
 `STAGING-REFRESH-01`
 **Objective:** make password hashing and verification executable in the deployed
@@ -1254,9 +1256,9 @@ material.
       100k dummy derivation instead.
 - [x] Existing format, wrong-password, pepper, malformed/dummy, and rehash
       behavior remain covered.
-- [ ] Deployed staging authenticates ADMIN, CUSTOMER, STORE, and DRIVER demo
+- [x] Deployed staging authenticates ADMIN, CUSTOMER, STORE, and DRIVER demo
       accounts and `/auth/me` returns the expected role.
-- [ ] Focused auth tests, full repository gate, staging dry-run, and sanitized
+- [x] Focused auth tests, full repository gate, staging dry-run, and sanitized
       runtime smoke pass before `SEC-PASSWORD-01` returns to `DONE`.
 
 **Verification evidence so far:** deployed Web Crypto and native `node:crypto`
@@ -1266,10 +1268,13 @@ tests passed 53/53. The fresh full gate passed: API 1297, Shared 179, Web 121,
 Driver 48, benchmark `iterations=100000` with hash p95 49 ms and verify p95 54 ms,
 workspace typecheck/lint/build, both staging builds, all three staging dry-runs,
 and `git diff --check`. The correction was deployed to public staging as API
-version `49082afa-ba64-4bad-a360-d254cd4f0afd`; `/health` returned 200. Reseeding
-the disposable demo identities with 100k hashes and the four-role login smoke
-remain pending because the temporary owner URL was securely removed after the
-prior database work.
+version `49082afa-ba64-4bad-a360-d254cd4f0afd`; `/health` returned 200. The
+approved demo seed then replaced all seven password-provider hashes: 7/7 use the
+versioned 100k format, with zero 600k or unexpected rows. Sanitized live login
+plus `/auth/me` passed for ADMIN, CUSTOMER, STORE, and DRIVER. The direct owner
+URL was truncated and removed immediately afterward. `SEC-PASSWORD-01` therefore
+returns to `DONE`; this evidence authorizes neither production nor compatibility
+with discarded staging data.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 
@@ -1686,8 +1691,9 @@ both Firebase service workers without an Access challenge. API health, public
 stores, unauthenticated application auth, exact credentialed CORS, unknown-origin
 denial, and closed staging-only routes behaved as expected. Demo login exposed
 the PBKDF2 runtime ceiling tracked by `SEC-PASSWORD-COR-03`; its 100k correction is
-deployed as API version `49082afa-ba64-4bad-a360-d254cd4f0afd`, while demo
-reseed/role smoke and the remaining proportional product smoke are pending.
+deployed as API version `49082afa-ba64-4bad-a360-d254cd4f0afd`; demo reseed and
+four-role login/RBAC smoke passed. The remaining proportional product smoke is
+pending.
 
 ### PROD-INFRA-01 — Separate production infrastructure
 
