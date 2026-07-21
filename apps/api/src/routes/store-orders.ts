@@ -15,6 +15,7 @@ import {
 } from '../services/order-status.service'
 import { AmendmentError, proposeAmendment, withdrawAmendment } from '../services/amendment.service'
 import { BatchError, broadcastBatch, cancelBatch, createBatch, listStoreBatches } from '../services/batch.service'
+import { getStoreOperations } from '../services/store-operations.service'
 import { DispatchError, storeReleaseDriver } from '../services/dispatch.service'
 import {
   getStoreBatchPickupProof,
@@ -187,6 +188,26 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Pacotes ativos', content: { 'application/json': { schema: z.array(Out) } } } },
   }),
   async (c) => c.json(await listStoreBatches(c.get('db'), requireStoreId(c)), 200),
+)
+
+storeOrderRoutes.openapi(
+  createRoute({
+    method: 'get',
+    path: '/store/me/operations',
+    responses: {
+      200: {
+        description: 'Snapshot operacional (ativos, devoluções, pacotes, turnos)',
+        content: {
+          'application/json': {
+            schema: z.object({
+              active: z.array(Out), returns: z.array(Out), batches: z.array(Out), shifts: z.array(Out),
+            }),
+          },
+        },
+      },
+    },
+  }),
+  async (c) => c.json(await getStoreOperations(c.get('db'), requireStoreId(c)), 200),
 )
 
 storeOrderRoutes.openapi(

@@ -68,12 +68,11 @@ function daysLabel(schedule: ScheduleItem[]) {
 
 async function load(ctx: RefreshRunContext): Promise<void> {
   try {
-    const [nextLinks, nextShifts] = await Promise.all([
-      api<Link[]>('/store/me/drivers'), api<Shift[]>('/store/me/shifts'),
-    ])
+    // One bounded driver-management snapshot (links + active shifts).
+    const snapshot = await api<{ links: Link[]; shifts: Shift[] }>('/store/me/driver-management')
     if (ctx.isStale()) return
-    links.value = nextLinks
-    shifts.value = nextShifts
+    links.value = snapshot.links
+    shifts.value = snapshot.shifts
   } catch (e) { if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro' }
 }
 

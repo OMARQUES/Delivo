@@ -158,6 +158,39 @@ describe('GET /store/me/orders', () => {
   })
 })
 
+describe('GET /store/me/operations', () => {
+  it('returns active orders, pending returns, batches and shifts in one hot snapshot without completed history', async () => {
+    await createOrder(testDb, customerId, checkout())
+    const res = await req('/store/me/operations')
+    expect(res.status).toBe(200)
+    const body = await res.json() as Record<string, unknown>
+    expect(Array.isArray(body.active)).toBe(true)
+    expect((body.active as unknown[]).length).toBe(1)
+    expect(Array.isArray(body.returns)).toBe(true)
+    expect(Array.isArray(body.batches)).toBe(true)
+    expect(Array.isArray(body.shifts)).toBe(true)
+    // Completed history stays cold: it is never part of the hot snapshot.
+    expect('done' in body).toBe(false)
+  })
+
+  it("excludes another store's rows and preserves tenant isolation", async () => {
+    await createOrder(testDb, customerId, checkout())
+    const other = await createActiveStoreTestFixture({
+      ...storeInput, slug: 'outra-loja', owner: { ...storeInput.owner, email: 'outra@email.com' },
+    })
+    const otherToken = await createTestSession({ sub: other.ownerUserId, role: 'STORE', name: 'Outra' }, env.JWT_SECRET)
+    const res = await req('/store/me/operations', {}, otherToken)
+    expect(res.status).toBe(200)
+    expect((await res.json() as { active: unknown[] }).active).toHaveLength(0)
+  })
+
+  it('rejects anonymous and non-store callers', async () => {
+    expect((await app.request('/store/me/operations', {}, env)).status).toBe(401)
+    const custToken = await createTestSession({ sub: customerId, role: 'CUSTOMER', name: 'Ana' }, env.JWT_SECRET)
+    expect((await req('/store/me/operations', {}, custToken)).status).toBe(403)
+  })
+})
+
 describe('GET /store/me/orders/:id driver info', () => {
   it('store order payloads include driver name/phone once assigned', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())

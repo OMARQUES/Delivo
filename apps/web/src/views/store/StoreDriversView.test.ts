@@ -33,28 +33,27 @@ afterEach(() => {
 })
 
 describe('StoreDriversView', () => {
-  it('refreshes only for the store-drivers generic topic', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(response([]))
+  it('refreshes from one driver-management snapshot only for the store-drivers topic', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => response({ links: [], shifts: [] }))
     vi.stubGlobal('fetch', fetchMock)
     vi.stubEnv('VITE_DISABLE_POLLING', 'true')
     wrapper = mount(StoreDriversView)
     await flushPromises()
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/store/me/driver-management')
     window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'store-drivers' } }))
     await flushPromises()
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'store-orders' } }))
     await flushPromises()
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('invites by email while preserving the driver contact phone display', async () => {
     const fetchMock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(response([link]))
-      .mockResolvedValueOnce(response([]))
+      .mockResolvedValueOnce(response({ links: [link], shifts: [] }))
       .mockResolvedValueOnce(response({ id: 'invitation-id' }, 201))
-      .mockResolvedValueOnce(response([link]))
-      .mockResolvedValueOnce(response([]))
+      .mockResolvedValueOnce(response({ links: [link], shifts: [] }))
     vi.stubGlobal('fetch', fetchMock)
     wrapper = mount(StoreDriversView)
     await flushPromises()

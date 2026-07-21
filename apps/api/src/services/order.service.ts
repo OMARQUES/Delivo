@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import type { CheckoutInput } from '@delivery/shared/schemas'
 import {
   calcDeliveryFee,
@@ -410,27 +410,35 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
 
   // SEC-MEDIA-01: só descritores seguros de evidência, em uma query (sem N+1).
   const evidence = await listReturnEvidenceDescriptors(db, rows.map((r) => r.order.id))
-  const result = []
-  for (const r of rows) {
-    const [prev] = await db
-      .select({ id: orders.id })
+
+  // isFirstOrder set-wise: one bulk query for the earliest non-cancelled order per
+  // customer (platform-wide, matching the prior per-row lookup). An order is the
+  // customer's first when no strictly-earlier non-cancelled order exists — i.e. the
+  // earliest non-cancelled timestamp is not before this order's createdAt.
+  const customerIds = [...new Set(rows.map((r) => r.order.customerId))]
+  const firstByCustomer = new Map<string, number>()
+  if (customerIds.length > 0) {
+    const firsts = await db
+      .select({ customerId: orders.customerId, firstAt: sql<Date>`min(${orders.createdAt})` })
       .from(orders)
-      .where(and(
-        eq(orders.customerId, r.order.customerId),
-        ne(orders.id, r.order.id),
-        ne(orders.status, 'CANCELLED'),
-        lt(orders.createdAt, r.order.createdAt),
-      ))
-      .limit(1)
-    result.push({
+      .where(and(inArray(orders.customerId, customerIds), ne(orders.status, 'CANCELLED')))
+      .groupBy(orders.customerId)
+    for (const f of firsts) {
+      if (f.firstAt) firstByCustomer.set(f.customerId, new Date(f.firstAt).getTime())
+    }
+  }
+
+  return rows.map((r) => {
+    const firstAt = firstByCustomer.get(r.order.customerId)
+    const isFirstOrder = firstAt === undefined || firstAt >= r.order.createdAt.getTime()
+    return {
       ...r.order,
       customerName: r.customerName,
       customerPhone: r.customerPhone,
-      isFirstOrder: !prev,
+      isFirstOrder,
       returnEvidence: evidence.get(r.order.id) ?? [],
-    })
-  }
-  return result
+    }
+  })
 }
 
 export async function getStoreOrder(db: Db, storeId: string, orderId: string) {

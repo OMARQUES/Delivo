@@ -155,3 +155,23 @@ describe('termos e reajuste via HTTP', () => {
     expect(await adjusted.json()).toMatchObject({ shift: { dailyRateCents: 9_000, perDeliveryCents: 900 } })
   })
 })
+
+describe('GET /store/me/driver-management', () => {
+  it('returns the store links and shifts in one snapshot with tenant isolation', async () => {
+    const res = await req('/store/me/driver-management', {}, storeToken)
+    expect(res.status).toBe(200)
+    const body = await res.json() as { links: { id: string }[]; shifts: unknown[] }
+    expect(Array.isArray(body.links)).toBe(true)
+    expect(body.links.some((link) => link.id === linkId)).toBe(true)
+    expect(Array.isArray(body.shifts)).toBe(true)
+
+    const other = await req('/store/me/driver-management', {}, otherStoreToken)
+    expect(other.status).toBe(200)
+    expect((await other.json() as { links: unknown[] }).links).toHaveLength(0)
+  })
+
+  it('rejects anonymous and non-store callers', async () => {
+    expect((await app.request('/store/me/driver-management', {}, env)).status).toBe(401)
+    expect((await req('/store/me/driver-management', {}, customerToken)).status).toBe(403)
+  })
+})

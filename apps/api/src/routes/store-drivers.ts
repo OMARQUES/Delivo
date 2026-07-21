@@ -8,6 +8,7 @@ import {
 } from '../services/store-driver.service'
 import { decideShiftDaily, listActiveStoreShifts, offerShiftReactivation, releaseShift, ShiftError } from '../services/shift.service'
 import { closeOffer, createOffer, listStoreOffers, OfferError } from '../services/offer.service'
+import { getStoreDriverManagement } from '../services/store-operations.service'
 import { cancelActiveShiftTerms, cancelShiftAuthorization, createShiftAuthorization, proposeActiveShiftTerms, ShiftProposalError } from '../services/shift-proposal.service'
 import { scheduleDuePush } from '../push/schedule'
 
@@ -50,6 +51,16 @@ storeDriverRoutes.openapi(createRoute({
   method: 'get', path: '/store/me/drivers',
   responses: { 200: { description: 'Entregadores próprios', content: { 'application/json': { schema: z.array(Out) } } } },
 }), async (c) => c.json(await listStoreDrivers(c.get('db'), requireStoreId(c)), 200))
+
+storeDriverRoutes.openapi(createRoute({
+  method: 'get', path: '/store/me/driver-management',
+  responses: {
+    200: {
+      description: 'Snapshot de gestão de entregadores (vínculos + turnos)',
+      content: { 'application/json': { schema: z.object({ links: z.array(Out), shifts: z.array(Out) }) } },
+    },
+  },
+}), async (c) => c.json(await getStoreDriverManagement(c.get('db'), requireStoreId(c)), 200))
 
 storeDriverRoutes.openapi(createRoute({
   method: 'post', path: '/store/me/drivers',

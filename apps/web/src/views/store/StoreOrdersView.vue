@@ -95,12 +95,16 @@ const evidenceUrls = ref<Record<string, string>>({})
 const pickupProofs = ref<Record<string, PickupProof>>({})
 const customerCodes = ref<Record<string, string>>({})
 const handoffBusy = ref<string | null>(null)
+const historyOpen = ref(false)
+const historyLoaded = ref(false)
+let historyStale = true
 let knownPending = new Set<string>()
 let firstLoad = true
 let coordinator: AdaptiveRefreshController | undefined
 let disposeHealth: (() => void) | undefined
 let evidenceGeneration = 0
 const push = webPushFor('STORE')
+type Operations = { active: OrderRow[]; returns: OrderRow[]; batches: Batch[]; shifts: ActiveShift[] }
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(
   import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
@@ -158,26 +162,21 @@ function beep() {
 
 async function load(ctx: RefreshRunContext): Promise<void> {
   try {
-    const [a, d, returns, b, s] = await Promise.all([
-      api<OrderRow[]>('/store/me/orders?scope=active'),
-      api<OrderRow[]>('/store/me/orders?scope=done'),
-      api<OrderRow[]>('/store/me/orders?scope=returns'),
-      api<Batch[]>('/store/me/batches'),
-      api<ActiveShift[]>('/store/me/shifts'),
-    ])
+    // One bounded hot snapshot: active orders, pending returns, batches, shifts.
+    // Completed history stays cold and is loaded lazily when its disclosure opens.
+    const ops = await api<Operations>('/store/me/operations')
     // A newer refresh or authoritative mutation superseded this response.
     if (ctx.isStale()) return
-    const pendingIds = new Set(a.filter((o) => o.status === 'PENDING').map((o) => o.id))
+    const pendingIds = new Set(ops.active.filter((o) => o.status === 'PENDING').map((o) => o.id))
     if (!firstLoad && [...pendingIds].some((id) => !knownPending.has(id))) beep()
     knownPending = pendingIds
     firstLoad = false
-    active.value = a
-    done.value = d
-    returnRows.value = returns
-    batches.value = b
-    shifts.value = s
-    selected.value = new Set([...selected.value].filter((id) => a.some((o) => eligibleForBatch(o) && o.id === id)))
-    await syncEvidence(returns)
+    active.value = ops.active
+    returnRows.value = ops.returns
+    batches.value = ops.batches
+    shifts.value = ops.shifts
+    selected.value = new Set([...selected.value].filter((id) => ops.active.some((o) => eligibleForBatch(o) && o.id === id)))
+    await syncEvidence(ops.returns)
     if (detail.value) {
       try {
         detail.value = await api<Detail>(`/store/me/orders/${detail.value.id}`)
@@ -185,9 +184,30 @@ async function load(ctx: RefreshRunContext): Promise<void> {
         // Detalhe pode ter saído da janela; ignora.
       }
     }
+    // Completed history is now stale; refresh it only while its disclosure is open.
+    historyStale = true
+    if (historyOpen.value) await loadHistory(ctx)
   } catch (e) {
     if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
   }
+}
+
+/** Cold completed/cancelled history: loaded on first disclosure and when stale + open. */
+async function loadHistory(ctx?: RefreshRunContext): Promise<void> {
+  try {
+    const rows = await api<OrderRow[]>('/store/me/orders?scope=done')
+    if (ctx?.isStale()) return
+    done.value = rows
+    historyLoaded.value = true
+    historyStale = false
+  } catch (e) {
+    if (!ctx?.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
+  }
+}
+
+function onHistoryToggle(event: Event) {
+  historyOpen.value = (event.target as HTMLDetailsElement).open
+  if (historyOpen.value && (!historyLoaded.value || historyStale)) void loadHistory()
 }
 
 function onStorePush(event: Event) {
@@ -629,7 +649,7 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
     </section>
     <p v-if="active.length === 0" class="mt-4 text-gray-500">Nenhum pedido ativo.</p>
 
-    <details class="mt-6">
+    <details class="mt-6" @toggle="onHistoryToggle">
       <summary class="cursor-pointer font-semibold">Concluídos/cancelados recentes ({{ doneHistory.length }})</summary>
       <ul class="mt-2 space-y-1 text-sm">
         <li v-for="o in doneHistory" :key="o.id" class="flex justify-between gap-2 rounded border p-2">

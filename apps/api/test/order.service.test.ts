@@ -6,7 +6,7 @@ import { updateStore } from '../src/services/store.service'
 import { createCategory, createProduct, replaceProductOptions } from '../src/services/catalog.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createAddress } from '../src/services/address.service'
-import { OrderError, quoteOrder, createOrder, getCustomerOrder, listCustomerOrders } from '../src/services/order.service'
+import { OrderError, quoteOrder, createOrder, getCustomerOrder, listCustomerOrders, listStoreOrders } from '../src/services/order.service'
 
 const storeInput: StoreFixtureInput = {
   name: 'Pizzaria',
@@ -188,5 +188,35 @@ describe('createOrder', () => {
     await expect(createOrder(testDb, customerId, checkout({ paymentMethod: 'PIX_ONLINE' }))).rejects.toMatchObject({ status: 503 })
     await updateStore(testDb, storeId, { isPaused: true })
     await expect(createOrder(testDb, customerId, checkout())).rejects.toThrow(OrderError)
+  })
+})
+
+describe('listStoreOrders isFirstOrder (set-based)', () => {
+  function rawOrder(overrides: { status?: string; createdAt: Date }) {
+    return {
+      storeId, customerId,
+      status: (overrides.status ?? 'PENDING') as 'PENDING' | 'DELIVERED' | 'CANCELLED',
+      fulfillment: 'PICKUP' as const, paymentMethod: 'CASH' as const,
+      subtotalCents: 3000, totalCents: 3000, idempotencyKey: crypto.randomUUID(),
+      createdAt: overrides.createdAt, updatedAt: overrides.createdAt,
+    }
+  }
+
+  it('keeps a later order first when the only earlier order was cancelled', async () => {
+    const base = new Date('2026-03-01T12:00:00.000Z')
+    await testDb.insert(orders).values(rawOrder({ status: 'CANCELLED', createdAt: base }))
+    await testDb.insert(orders).values(rawOrder({ status: 'PENDING', createdAt: new Date(base.getTime() + 60_000) }))
+    const active = await listStoreOrders(testDb, storeId, 'active')
+    expect(active).toHaveLength(1)
+    expect(active[0]!.isFirstOrder).toBe(true)
+  })
+
+  it('marks a later order not-first once an earlier non-cancelled order exists', async () => {
+    const base = new Date('2026-04-01T12:00:00.000Z')
+    await testDb.insert(orders).values(rawOrder({ status: 'DELIVERED', createdAt: base }))
+    await testDb.insert(orders).values(rawOrder({ status: 'PENDING', createdAt: new Date(base.getTime() + 60_000) }))
+    const active = await listStoreOrders(testDb, storeId, 'active')
+    const pending = active.find((order) => order.status === 'PENDING')
+    expect(pending?.isFirstOrder).toBe(false)
   })
 })

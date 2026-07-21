@@ -7,6 +7,11 @@ const isPaused = ref<boolean | null>(null)
 const saving = ref(false)
 const error = ref('')
 
+/**
+ * Loads the Store availability into shared session state. The persistent Store
+ * layout owns this call and mounts once per session, so child route changes reuse
+ * the shared value instead of re-calling `/store/me`.
+ */
 async function refresh(): Promise<void> {
   const store = await api<StoreAvailabilityResponse>('/store/me')
   isPaused.value = store.isPaused

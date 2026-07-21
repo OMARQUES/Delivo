@@ -141,22 +141,38 @@ export async function listStoreBatches(db: Db, storeId: string) {
       inArray(deliveryBatches.status, ['OPEN', 'PENDING', 'ACCEPTED']),
     ))
     .orderBy(desc(deliveryBatches.createdAt))
-  const result = []
-  for (const batch of batches) {
-    const batchOrders = await db.select({
-      id: orders.id,
-      status: orders.status,
-      deliveryFeeCents: orders.deliveryFeeCents,
-      addressText: orders.addressText,
-    }).from(orders).where(eq(orders.batchId, batch.id))
-    result.push({
+  if (batches.length === 0) return []
+
+  // One bulk query for the orders of every returned batch, grouped in memory. The
+  // query count no longer grows with the number of batches.
+  const batchIds = batches.map((batch) => batch.id)
+  const orderRows = await db.select({
+    id: orders.id,
+    batchId: orders.batchId,
+    status: orders.status,
+    deliveryFeeCents: orders.deliveryFeeCents,
+    addressText: orders.addressText,
+  }).from(orders).where(inArray(orders.batchId, batchIds))
+
+  const byBatch = new Map<string, typeof orderRows>()
+  for (const row of orderRows) {
+    if (!row.batchId) continue
+    const group = byBatch.get(row.batchId) ?? []
+    group.push(row)
+    byBatch.set(row.batchId, group)
+  }
+
+  return batches.map((batch) => {
+    const batchOrders = (byBatch.get(batch.id) ?? []).map((order) => ({
+      id: order.id, status: order.status, deliveryFeeCents: order.deliveryFeeCents, addressText: order.addressText,
+    }))
+    return {
       ...batch,
       count: batchOrders.length,
       orders: batchOrders,
       feeTotalCents: batchOrders.reduce((sum, order) => sum + (order.deliveryFeeCents ?? 0), 0),
-    })
-  }
-  return result
+    }
+  })
 }
 
 export async function listAvailableBatches(db: Db, driverUserId: string) {
