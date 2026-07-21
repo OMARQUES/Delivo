@@ -1265,8 +1265,11 @@ approved correction, focused password tests passed 30/30 and auth service/route
 tests passed 53/53. The fresh full gate passed: API 1297, Shared 179, Web 121,
 Driver 48, benchmark `iterations=100000` with hash p95 49 ms and verify p95 54 ms,
 workspace typecheck/lint/build, both staging builds, all three staging dry-runs,
-and `git diff --check`. Staging reseed with 100k hashes, deployment, and role smoke
-remain pending.
+and `git diff --check`. The correction was deployed to public staging as API
+version `49082afa-ba64-4bad-a360-d254cd4f0afd`; `/health` returned 200. Reseeding
+the disposable demo identities with 100k hashes and the four-role login smoke
+remain pending because the temporary owner URL was securely removed after the
+prior database work.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 
@@ -1655,7 +1658,7 @@ credentials, and data remain disposable and production stays blocked.
       disposable staging data policy, and migrate with the owner role.
 - [x] Reapply and verify runtime least privilege after schema changes.
 - [x] Update Hyperdrive only if a credential/schema reset requires it.
-- [ ] Remove the existing Access application/routes from all three exact staging
+- [x] Remove the existing Access application/routes from all three exact staging
       hostnames and prove an unauthenticated browser/curl can reach each app.
 - [x] Deploy exact current commits to the three approved hostnames with preview
       URLs disabled.
@@ -1677,10 +1680,14 @@ products. The full gate passed: API 1296, Shared 179, Web 121, Driver 48, typech
 lint, builds, staging builds, dry-runs, and diff check. Source commit `6d322d7` was
 deployed as API `cc5aaacb-8435-4b9e-bb5a-39c10a51be17`, Web
 `b376dd92-f1ea-4bdb-b4cc-04997decbcb3`, and Driver
-`c36a36e3-60e7-4ee7-b8cd-3769f353daed`. The current Cloudflare OAuth session
-cannot manage Access (`403`), so removing the Access application and the public
-smoke remain manual/pending; all three hostnames still return the expected Access
-`302` at this checkpoint.
+`c36a36e3-60e7-4ee7-b8cd-3769f353daed`. The user then removed the Access boundary
+(`access_removed=PASS`), and public smoke reached API health, both frontends and
+both Firebase service workers without an Access challenge. API health, public
+stores, unauthenticated application auth, exact credentialed CORS, unknown-origin
+denial, and closed staging-only routes behaved as expected. Demo login exposed
+the PBKDF2 runtime ceiling tracked by `SEC-PASSWORD-COR-03`; its 100k correction is
+deployed as API version `49082afa-ba64-4bad-a360-d254cd4f0afd`, while demo
+reseed/role smoke and the remaining proportional product smoke are pending.
 
 ### PROD-INFRA-01 — Separate production infrastructure
 
