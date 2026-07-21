@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { DriverRequestTarget, OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
 import { deliveryBatches, driverShifts, orders, storeDrivers, stores, users } from '../db/schema'
-import { ensureDriverProfile } from './dispatch.service'
+import { ensureDriverProfile, getDriverProfile } from './dispatch.service'
 import { getActiveShift } from './shift.service'
 import { addEvent } from './order-events'
 import { invalidatePickupAssignment, snapshotBatchPickupAssignment } from './pickup-handoff.service'
@@ -176,8 +176,8 @@ export async function listStoreBatches(db: Db, storeId: string) {
 }
 
 export async function listAvailableBatches(db: Db, driverUserId: string) {
-  const profile = await ensureDriverProfile(db, driverUserId)
-  if (!profile.isAvailable) return []
+  const profile = await getDriverProfile(db, driverUserId)
+  if (!profile?.isAvailable) return []
   if (await getActiveShift(db, driverUserId)) return []
   const batches = await db.select({
     batch: deliveryBatches,
@@ -189,24 +189,39 @@ export async function listAvailableBatches(db: Db, driverUserId: string) {
     .innerJoin(stores, eq(deliveryBatches.storeId, stores.id))
     .where(and(eq(deliveryBatches.status, 'PENDING'), eq(deliveryBatches.target, 'GENERAL')))
     .orderBy(desc(deliveryBatches.createdAt))
-  const result = []
-  for (const row of batches) {
-    const batchOrders = await db.select({
-      deliveryFeeCents: orders.deliveryFeeCents,
-    }).from(orders).where(eq(orders.batchId, row.batch.id))
-    result.push({
+  if (batches.length === 0) return []
+
+  const totals = await batchOrderTotals(db, batches.map((row) => row.batch.id))
+  return batches.map((row) => {
+    const agg = totals.get(row.batch.id) ?? { count: 0, feeTotalCents: 0 }
+    return {
       batchId: row.batch.id,
       storeId: row.batch.storeId,
       storeName: row.storeName,
       storeAddressText: row.storeAddressText,
       storeLat: row.storeLat,
       storeLng: row.storeLng,
-      count: batchOrders.length,
-      feeTotalCents: batchOrders.reduce((sum, order) => sum + (order.deliveryFeeCents ?? 0), 0),
+      count: agg.count,
+      feeTotalCents: agg.feeTotalCents,
       createdAt: row.batch.createdAt,
-    })
+    }
+  })
+}
+
+/** One bulk query for order counts + fee totals of the given batches; grouped in memory. */
+async function batchOrderTotals(db: Db, batchIds: string[]) {
+  const totals = new Map<string, { count: number; feeTotalCents: number }>()
+  if (batchIds.length === 0) return totals
+  const rows = await db.select({ batchId: orders.batchId, deliveryFeeCents: orders.deliveryFeeCents })
+    .from(orders).where(inArray(orders.batchId, batchIds))
+  for (const row of rows) {
+    if (!row.batchId) continue
+    const agg = totals.get(row.batchId) ?? { count: 0, feeTotalCents: 0 }
+    agg.count += 1
+    agg.feeTotalCents += row.deliveryFeeCents ?? 0
+    totals.set(row.batchId, agg)
   }
-  return result
+  return totals
 }
 
 export async function listShiftBatches(db: Db, driverUserId: string) {
@@ -227,11 +242,12 @@ export async function listShiftBatches(db: Db, driverUserId: string) {
       and(eq(deliveryBatches.target, 'SPECIFIC'), eq(deliveryBatches.requestedDriverId, driverUserId)),
     ),
   )).orderBy(desc(deliveryBatches.createdAt))
-  const result = []
-  for (const row of rows) {
-    const batchOrders = await db.select({ deliveryFeeCents: orders.deliveryFeeCents })
-      .from(orders).where(eq(orders.batchId, row.batch.id))
-    result.push({
+  if (rows.length === 0) return []
+
+  const totals = await batchOrderTotals(db, rows.map((row) => row.batch.id))
+  return rows.map((row) => {
+    const agg = totals.get(row.batch.id) ?? { count: 0, feeTotalCents: 0 }
+    return {
       batchId: row.batch.id,
       storeId: row.batch.storeId,
       storeName: row.storeName,
@@ -239,13 +255,12 @@ export async function listShiftBatches(db: Db, driverUserId: string) {
       target: row.batch.target,
       requestedDriverId: row.batch.requestedDriverId,
       direct: row.batch.target === 'SPECIFIC',
-      count: batchOrders.length,
-      feeTotalCents: batchOrders.reduce((sum, order) => sum + (order.deliveryFeeCents ?? 0), 0),
-      estimatedExtraCents: batchOrders.length * shift.perDeliveryCents,
+      count: agg.count,
+      feeTotalCents: agg.feeTotalCents,
+      estimatedExtraCents: agg.count * shift.perDeliveryCents,
       createdAt: row.batch.createdAt,
-    })
-  }
-  return result
+    }
+  })
 }
 
 export async function acceptBatch(db: Db, driverUserId: string, batchId: string) {

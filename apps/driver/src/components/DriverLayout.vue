@@ -57,17 +57,26 @@ function refresh(): Promise<void> {
   return coordinator?.refresh() ?? Promise.resolve()
 }
 
-async function loadShift(ctx?: RefreshRunContext) {
-  const [active, allLinks, pendingAuthorizations, recent] = await Promise.all([
-    api<Shift | null>('/driver/shifts/active'), api<Link[]>('/driver/links'),
-    api<Authorization[]>('/driver/shift-authorizations'),
-    api<RecentShift[]>('/driver/shifts/recent'),
-  ])
+type DriverContext = {
+  isAvailable: boolean
+  pixKey: string | null
+  activeShift: Shift | null
+  links: Link[]
+  authorizations: Authorization[]
+  recentShifts: RecentShift[]
+}
+
+async function loadContext(ctx?: RefreshRunContext) {
+  // One bounded session context for the persistent bar (no duplicate /driver/me
+  // or active-shift reads between this layout and the active child route).
+  const context = await api<DriverContext>('/driver/context')
   if (ctx?.isStale()) return
-  shift.value = active
-  links.value = allLinks.filter((link) => link.status === 'CONFIRMED')
-  authorizations.value = pendingAuthorizations
-  recentShifts.value = recent
+  isAvailable.value = context.isAvailable
+  pixKey.value = context.pixKey ?? ''
+  shift.value = context.activeShift
+  links.value = context.links.filter((link) => link.status === 'CONFIRMED')
+  authorizations.value = context.authorizations
+  recentShifts.value = context.recentShifts
 }
 
 const DOW = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
@@ -158,22 +167,15 @@ async function refreshPush() {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   void refreshPush()
   coordinator = createAdaptiveRefresh({
-    load: loadShift,
+    load: loadContext,
     intervalMs: pollingIntervalMs,
     pollingEnabled,
     pushHealth,
   })
   disposeHealth = subscribePushHealth(() => coordinator?.syncHealth())
-  try {
-    const me = await api<{ isAvailable: boolean; pixKey?: string | null }>('/driver/me')
-    isAvailable.value = me.isAvailable
-    pixKey.value = me.pixKey ?? ''
-  } catch {
-    // token invalido: guard resolve na proxima navegacao.
-  }
   void coordinator.start()
   clock = setInterval(() => { now.value = Date.now() }, 1_000)
 })

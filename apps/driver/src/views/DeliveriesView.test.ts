@@ -12,10 +12,24 @@ beforeEach(() => {
   apiBlob.mockResolvedValue(new Blob(['evidence'], { type: 'image/jpeg' }))
   vi.stubEnv('VITE_DISABLE_POLLING', 'true')
 })
-it('refreshes deliveries only for driver-deliveries', async () => {
-  const wrapper = mount(DeliveriesView); await flushPromises(); expect(api).toHaveBeenCalledTimes(3)
+it('loads hot active+returns once and refreshes only for driver-deliveries', async () => {
+  const wrapper = mount(DeliveriesView); await flushPromises(); expect(api).toHaveBeenCalledTimes(2)
+  expect(api.mock.calls.some(([path]) => path.includes('scope=done'))).toBe(false)
   window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'driver-deliveries' } })); await flushPromises()
-  expect(api).toHaveBeenCalledTimes(6); wrapper.unmount()
+  expect(api).toHaveBeenCalledTimes(4)
+  window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'driver-offers' } })); await flushPromises()
+  expect(api).toHaveBeenCalledTimes(4); wrapper.unmount()
+})
+
+it('loads completed history lazily only when its disclosure opens', async () => {
+  const wrapper = mount(DeliveriesView); await flushPromises()
+  expect(api.mock.calls.some(([path]) => path.includes('scope=done'))).toBe(false)
+  const details = wrapper.get('details')
+  ;(details.element as HTMLDetailsElement).open = true
+  await details.trigger('toggle')
+  await flushPromises()
+  expect(api).toHaveBeenCalledWith('/driver/deliveries?scope=done')
+  wrapper.unmount()
 })
 
 it('loads return evidence by logical id and revokes object URLs on unmount', async () => {

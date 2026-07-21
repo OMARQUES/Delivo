@@ -69,6 +69,9 @@ const pickupProofs = ref<Record<string, PickupProof>>({})
 const deliveryCodes = ref<Record<string, string>>({})
 const scanningFor = ref<string | null>(null)
 const handoffBusy = ref<string | null>(null)
+const historyOpen = ref(false)
+const historyLoaded = ref(false)
+let historyStale = true
 let coordinator: AdaptiveRefreshController | undefined
 let disposeHealth: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
@@ -114,19 +117,39 @@ function revokeEvidenceUrls() {
 
 async function load(ctx: RefreshRunContext): Promise<void> {
   try {
-    const [a, d, returns] = await Promise.all([
+    // Hot data only: active deliveries plus pending returns. Completed history is
+    // cold and loaded lazily when its disclosure opens.
+    const [a, returns] = await Promise.all([
       api<Delivery[]>('/driver/deliveries?scope=active'),
-      api<Delivery[]>('/driver/deliveries?scope=done'),
       api<Delivery[]>('/driver/deliveries?scope=returns'),
     ])
     if (ctx.isStale()) return
     active.value = a
-    doneList.value = d
     returnList.value = returns
     await syncEvidence(returns)
+    historyStale = true
+    if (historyOpen.value) await loadHistory(ctx)
   } catch (e) {
     if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
   }
+}
+
+/** Cold completed history: loaded on first disclosure and refreshed only while open. */
+async function loadHistory(ctx?: RefreshRunContext): Promise<void> {
+  try {
+    const rows = await api<Delivery[]>('/driver/deliveries?scope=done')
+    if (ctx?.isStale()) return
+    doneList.value = rows
+    historyLoaded.value = true
+    historyStale = false
+  } catch (e) {
+    if (!ctx?.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
+  }
+}
+
+function onHistoryToggle(event: Event) {
+  historyOpen.value = (event.target as HTMLDetailsElement).open
+  if (historyOpen.value && (!historyLoaded.value || historyStale)) void loadHistory()
 }
 
 function onPush(event: Event) {
@@ -403,7 +426,7 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
       </div>
     </div>
 
-    <details>
+    <details @toggle="onHistoryToggle">
       <summary class="cursor-pointer font-semibold">Histórico ({{ history.length }})</summary>
       <ul class="mt-2 space-y-1 text-sm">
         <li v-for="o in history" :key="o.id" class="flex justify-between gap-2 rounded border p-2">

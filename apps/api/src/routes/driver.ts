@@ -21,8 +21,8 @@ import {
   acceptDelivery,
   acceptShiftDelivery,
   confirmArrival,
-  ensureDriverProfile,
   failDelivery,
+  getDriverProfile,
   listAvailableDeliveries,
   listDriverDeliveries,
   listShiftDeliveries,
@@ -39,6 +39,7 @@ import {
   refuseBatch,
   releaseBatch,
 } from '../services/batch.service'
+import { getDriverContext, getDriverOpportunities } from '../services/driver-operations.service'
 import {
   confirmLink, confirmLinkTermsChange, listDriverLinks, rejectLinkTermsChange, StoreDriverError,
 } from '../services/store-driver.service'
@@ -252,7 +253,28 @@ driverRoutes.openapi(
     path: '/driver/me',
     responses: { 200: { description: 'Perfil', content: { 'application/json': { schema: Out } } } },
   }),
-  async (c) => c.json(await ensureDriverProfile(c.get('db'), c.get('auth')!.sub), 200),
+  async (c) => {
+    const profile = await getDriverProfile(c.get('db'), c.get('auth')!.sub)
+    return c.json(profile ?? { isAvailable: false, pixKey: null }, 200)
+  },
+)
+
+driverRoutes.openapi(
+  createRoute({
+    method: 'get',
+    path: '/driver/context',
+    responses: { 200: { description: 'Contexto do entregador', content: { 'application/json': { schema: Out } } } },
+  }),
+  async (c) => c.json(await getDriverContext(c.get('db'), c.get('auth')!.sub), 200),
+)
+
+driverRoutes.openapi(
+  createRoute({
+    method: 'get',
+    path: '/driver/opportunities',
+    responses: { 200: { description: 'Oportunidades (modo derivado no servidor)', content: { 'application/json': { schema: Out } } } },
+  }),
+  async (c) => c.json(await getDriverOpportunities(c.get('db'), c.get('auth')!.sub), 200),
 )
 
 driverRoutes.openapi(

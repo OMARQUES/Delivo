@@ -1,0 +1,54 @@
+import type { Db } from '../db/client'
+import {
+  getDriverProfile,
+  listAvailableDeliveries,
+  listShiftDeliveries,
+} from './dispatch.service'
+import { listAvailableBatches, listShiftBatches } from './batch.service'
+import { getActiveShift, listDriverRecentShifts } from './shift.service'
+import { listDriverLinks } from './store-driver.service'
+import { listDriverAuthorizations } from './shift-proposal.service'
+
+/**
+ * One bounded session context for the persistent Driver layout: availability/pix,
+ * active shift, confirmed links, pending authorizations, and recent shifts. Reads
+ * are independent and run in parallel inside this single already-authorized request.
+ */
+export async function getDriverContext(db: Db, driverUserId: string) {
+  const [profile, activeShift, links, authorizations, recentShifts] = await Promise.all([
+    getDriverProfile(db, driverUserId),
+    getActiveShift(db, driverUserId),
+    listDriverLinks(db, driverUserId),
+    listDriverAuthorizations(db, driverUserId),
+    listDriverRecentShifts(db, driverUserId),
+  ])
+  return {
+    isAvailable: profile?.isAvailable ?? false,
+    pixKey: profile?.pixKey ?? null,
+    activeShift,
+    links,
+    authorizations,
+    recentShifts,
+  }
+}
+
+/**
+ * One bounded opportunities read. The pool-vs-shift mode is derived server-side from
+ * the current active shift and availability — never from a client query parameter.
+ */
+export async function getDriverOpportunities(db: Db, driverUserId: string) {
+  const activeShift = await getActiveShift(db, driverUserId)
+  if (activeShift) {
+    const [orders, batches] = await Promise.all([
+      listShiftDeliveries(db, driverUserId),
+      listShiftBatches(db, driverUserId),
+    ])
+    return { mode: 'SHIFT' as const, inShift: true, available: true, orders, batches }
+  }
+  const profile = await getDriverProfile(db, driverUserId)
+  const available = profile?.isAvailable ?? false
+  const [orders, batches] = available
+    ? await Promise.all([listAvailableDeliveries(db, driverUserId), listAvailableBatches(db, driverUserId)])
+    : [[] as Awaited<ReturnType<typeof listAvailableDeliveries>>, [] as Awaited<ReturnType<typeof listAvailableBatches>>]
+  return { mode: 'POOL' as const, inShift: false, available, orders, batches }
+}

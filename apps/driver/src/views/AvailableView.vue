@@ -74,23 +74,21 @@ function beep() {
   }
 }
 
+type Opportunities = { available: boolean; inShift: boolean; orders: Available[]; batches: AvailableBatch[] }
+
 async function load(ctx: RefreshRunContext): Promise<void> {
   try {
-    const me = await api<{ isAvailable: boolean }>('/driver/me')
-    const shift = await api<{ id: string } | null>('/driver/shifts/active')
-    const [rows, packageRows] = await Promise.all([
-      api<Available[]>(shift ? '/driver/shift-deliveries' : '/driver/available'),
-      api<AvailableBatch[]>(shift ? '/driver/shift-batches' : '/driver/batches'),
-    ])
+    // One opportunities read; the pool-vs-shift mode is derived on the server.
+    const opp = await api<Opportunities>('/driver/opportunities')
     if (ctx.isStale()) return
-    available.value = me.isAvailable
-    inShift.value = Boolean(shift)
-    const ids = new Set([...rows.map((r) => `order:${r.orderId}`), ...packageRows.map((b) => `batch:${b.batchId}`)])
+    available.value = opp.available
+    inShift.value = opp.inShift
+    const ids = new Set([...opp.orders.map((r) => `order:${r.orderId}`), ...opp.batches.map((b) => `batch:${b.batchId}`)])
     if (available.value && !firstLoad && [...ids].some((id) => !known.has(id))) beep()
     known = ids
     firstLoad = false
-    list.value = rows
-    batches.value = packageRows
+    list.value = opp.orders
+    batches.value = opp.batches
   } catch (e) {
     if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
   }

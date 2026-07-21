@@ -32,6 +32,16 @@ export async function ensureDriverProfile(db: Db, userId: string) {
   return row!
 }
 
+/**
+ * Pure read of a driver profile for GET paths — never writes. Provisioning happens
+ * on the first availability/pix mutation (which upserts). A missing profile means
+ * the driver has not opted in yet and is treated as unavailable by callers.
+ */
+export async function getDriverProfile(db: Db, userId: string) {
+  const [row] = await db.select().from(drivers).where(eq(drivers.userId, userId))
+  return row ?? null
+}
+
 async function updateActiveDriverProfile(
   db: Db,
   userId: string,
@@ -59,8 +69,8 @@ export async function setDriverPixKey(db: Db, userId: string, pixKey: string | n
 }
 
 export async function listAvailableDeliveries(db: Db, driverUserId: string) {
-  const profile = await ensureDriverProfile(db, driverUserId)
-  if (!profile.isAvailable) return []
+  const profile = await getDriverProfile(db, driverUserId)
+  if (!profile?.isAvailable) return []
   const [activeShift] = await db.select({ id: driverShifts.id }).from(driverShifts)
     .where(and(eq(driverShifts.driverUserId, driverUserId), eq(driverShifts.status, 'ACTIVE'))).limit(1)
   if (activeShift) return []

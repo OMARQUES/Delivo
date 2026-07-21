@@ -255,3 +255,43 @@ describe('ORDER-HANDOFF-02 pickup proof via HTTP', () => {
     expect(ok.status).toBe(200)
   })
 })
+
+describe('driver consolidated reads', () => {
+  it('serves a session context snapshot with profile, links, authorizations and recent shifts', async () => {
+    const res = await req('/driver/context', {}, driverToken)
+    expect(res.status).toBe(200)
+    const body = await res.json() as Record<string, unknown>
+    expect(body).toHaveProperty('isAvailable')
+    expect('activeShift' in body).toBe(true)
+    expect(Array.isArray(body.links)).toBe(true)
+    expect(Array.isArray(body.authorizations)).toBe(true)
+    expect(Array.isArray(body.recentShifts)).toBe(true)
+  })
+
+  it('derives the general-pool mode server-side and lists eligible orders', async () => {
+    await makeRequestedOrder()
+    await req('/driver/me/availability', { method: 'PATCH', body: JSON.stringify({ isAvailable: true }) }, driverToken)
+    const res = await req('/driver/opportunities', {}, driverToken)
+    expect(res.status).toBe(200)
+    const body = await res.json() as { mode: string; inShift: boolean; available: boolean; orders: unknown[]; batches: unknown[] }
+    expect(body.mode).toBe('POOL')
+    expect(body.inShift).toBe(false)
+    expect(body.available).toBe(true)
+    expect(body.orders).toHaveLength(1)
+    expect(Array.isArray(body.batches)).toBe(true)
+  })
+
+  it('returns an empty pool opportunity set for an unavailable driver', async () => {
+    await makeRequestedOrder()
+    const res = await req('/driver/opportunities', {}, driverToken)
+    const body = await res.json() as { mode: string; available: boolean; orders: unknown[] }
+    expect(body.mode).toBe('POOL')
+    expect(body.available).toBe(false)
+    expect(body.orders).toHaveLength(0)
+  })
+
+  it('rejects anonymous and non-driver callers on consolidated reads', async () => {
+    expect((await app.request('/driver/context', {}, env)).status).toBe(401)
+    expect((await req('/driver/opportunities', {}, customerToken)).status).toBe(403)
+  })
+})

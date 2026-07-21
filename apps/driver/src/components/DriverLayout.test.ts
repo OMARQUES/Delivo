@@ -50,11 +50,7 @@ beforeEach(() => {
     return () => {}
   })
   mocks.api.mockImplementation(async (path: string, init?: RequestInit) => {
-    if (path === '/driver/me') return { isAvailable: false, pixKey: '' }
-    if (path === '/driver/shifts/active') return null
-    if (path === '/driver/links') return []
-    if (path === '/driver/shift-authorizations') return []
-    if (path === '/driver/shifts/recent') return []
+    if (path === '/driver/context') return driverContext(false)
     if (path === '/driver/me/availability') {
       const body = JSON.parse(String(init?.body)) as { isAvailable: boolean }
       return { isAvailable: body.isAvailable }
@@ -62,6 +58,10 @@ beforeEach(() => {
     return undefined
   })
 })
+
+function driverContext(isAvailable: boolean) {
+  return { isAvailable, pixKey: '', activeShift: null, links: [], authorizations: [], recentShifts: [] }
+}
 
 describe('DriverLayout push and availability', () => {
   it('handles automatic mount refresh without an unhandled rejection', async () => {
@@ -75,11 +75,7 @@ describe('DriverLayout push and availability', () => {
   it('starts Push activation in the unavailable-to-available click', async () => {
     let resolvePatch!: (value: { isAvailable: boolean }) => void
     mocks.api.mockImplementation((path: string) => {
-      if (path === '/driver/me') return Promise.resolve({ isAvailable: false, pixKey: '' })
-      if (path === '/driver/shifts/active') return Promise.resolve(null)
-      if (path === '/driver/links') return Promise.resolve([])
-      if (path === '/driver/shift-authorizations') return Promise.resolve([])
-      if (path === '/driver/shifts/recent') return Promise.resolve([])
+      if (path === '/driver/context') return Promise.resolve(driverContext(false))
       if (path === '/driver/me/availability') {
         return new Promise<{ isAvailable: boolean }>((resolve) => { resolvePatch = resolve })
       }
@@ -114,11 +110,7 @@ describe('DriverLayout push and availability', () => {
 
   it('becomes unavailable without disabling Push', async () => {
     mocks.api.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === '/driver/me') return { isAvailable: true, pixKey: '' }
-      if (path === '/driver/shifts/active') return null
-      if (path === '/driver/links') return []
-      if (path === '/driver/shift-authorizations') return []
-      if (path === '/driver/shifts/recent') return []
+      if (path === '/driver/context') return driverContext(true)
       if (path === '/driver/me/availability') {
         const body = JSON.parse(String(init?.body)) as { isAvailable: boolean }
         return { isAvailable: body.isAvailable }
