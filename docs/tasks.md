@@ -2250,24 +2250,165 @@ tests passed again. The user reported the complete sanitized manual smoke PASS o
 
 ### PAY-COD-01 — Payment-on-delivery operational assistance
 
-**Status:** `PROPOSED`
-**Priority:** P2 after secure handoff and core incident flows.
-**Objective:** reduce mistakes in CASH and CARD_MACHINE deliveries without making
-the platform the custodian or guarantor of an offline payment.
-**Scope:** ask whether CASH needs change and persist the already-supported amount;
-show prominent, role-appropriate reminders of payment method and change; remind
-Driver/Store about collecting payment and returning change or card machine; add
-contextual acknowledgement only if later design proves useful.
-**Dependencies:** `ORDER-HANDOFF-02`, Driver/Store order views, payment-method
-snapshot, future contextual overlay task.
-**Governing decision:** collection, change, equipment custody, and loss remain an
-operational responsibility of Store/Driver. Handoff proof confirms custody or
-receipt, not settlement of an offline payment.
-**Acceptance criteria:** reminders use authoritative order snapshots; no UI copy
-claims the platform confirmed or guaranteed CASH/CARD_MACHINE payment; no online
-payment/refund ledger is created; sensitive data and tenant boundaries remain
-unchanged.
-**Verification evidence:** future design and implementation approval pending.
+**Status:** `SUPERSEDED`
+**Priority:** historical.
+**Objective:** former reminder-only design for CASH and Store card-machine
+deliveries.
+**Superseded by:** `PAY-COLLECT-02`. The product decision changed on 2026-07-21:
+the platform will manage payment collection, reconciliation, Store settlement, and
+Driver cash custody instead of leaving offline settlement to Store/Driver.
+**Verification evidence:** no implementation was started under this obsolete model.
+
+### PAY-COLLECT-02 — Platform-managed payment collection at delivery
+
+**Status:** `DECISION_REQUIRED`
+**Priority:** P1 product/finance architecture; implement in bounded slices after the
+provider and risk decisions below, not as one large unreviewed change.
+**Origin:** 2026-07-21 payment-on-delivery research and product decision replacing
+`PAY-COD-01`.
+
+**Objective:** let the platform manage the complete financial lifecycle for orders
+paid online or at delivery, while matching only Drivers capable of the requested
+tender and safely supporting a last-mile switch between compatible tenders.
+
+**Approved product decisions:**
+
+- Electronic funds continue to be collected into the platform's provider account
+  and distributed through the existing internal Store/Driver ledger and settlement
+  process. Do not implement Mercado Pago Split or OAuth onboarding per Store.
+- Online checkout continues to offer credit card and Pix. Online debit may be added
+  only after account/card-method discovery and a focused provider experiment prove
+  it is actually available; it is not assumed to cover every physical debit card.
+- Delivery collection may offer dynamic platform Pix, certified contactless credit/
+  debit on the Driver's phone, and cash. A personal Driver Pix key and manual Store
+  machine are not authoritative platform payment rails.
+- Mercado Pago is not mandatory for contactless acceptance. A second PSP may be used
+  only for certified SoftPOS/Tap on Phone if Mercado Pago has no embeddable SDK.
+- The Driver may change at any time which future offers they accept: prepaid-only,
+  Pix at delivery, contactless card at delivery, and cash. Existing accepted work
+  retains an immutable capability/payment snapshot and must follow a safe fallback
+  or incident flow instead of silently becoming invalid.
+- For cash, the Driver receives the order total on the platform's behalf and retains
+  it. The order total—not the note denomination—is a Driver debt to the platform;
+  delivery earnings offset that debt. Example: R$50 order paid with R$100 and R$50
+  change creates R$50 cash custody, then a R$5 delivery earning leaves R$45 owed.
+- A requested tender may change at the door only to a method supported by the
+  assigned Driver. Every attempt and the requested/effective method remain audited.
+  If no compatible method succeeds, use an explicit operational incident outcome;
+  never mark delivered or paid from a client-side assertion.
+
+**Research findings and constraints:**
+
+- Mercado Pago Point Tap/Tap to Pay is publicly documented as a feature of the
+  Mercado Pago application. The public Point Orders integration currently targets
+  enumerated physical Point terminals; no public embeddable Point Tap SDK was found.
+  Before selecting it, obtain written commercial/API confirmation rather than
+  distributing platform Mercado Pago credentials to Driver devices.
+- A phone's generic NFC API is not a card-acquiring interface. Embedded acceptance
+  requires a contracted PSP-provided, PCI MPoC/CPoC-certified native SDK or payment
+  app. The platform app must never read or receive PAN, PIN, EMV data, cryptograms,
+  or provider device secrets. iOS additionally requires a supported PSP, Apple Tap
+  to Pay entitlement, native ProximityReader integration, signing, and App Review.
+- Capacitor can host the product application, but SoftPOS must be exposed through a
+  reviewed native plugin/bridge or PSP payment app. Browser/PWA NFC is explicitly
+  out of scope. Provider SDK/OS versions, root/device-integrity checks, entitlement,
+  terminal onboarding, and mandatory updates become operational dependencies.
+- Pix at delivery can reuse the hardened Mercado Pago Orders, webhook, provider-GET,
+  idempotency, reconciliation, cancellation, and refund patterns. Generate a short-
+  lived order-bound dynamic QR only when collection begins; approve from the
+  authoritative provider snapshot, never from a receipt image or client callback.
+- Because the platform pays Stores while Drivers can hold cash, it bears collection
+  and working-capital exposure. Production requires contractual, legal/accounting,
+  KYC/fraud, tax, loss/robbery, counterfeit, dispute, and collection-policy review;
+  the software must not conceal that exposure.
+
+**Required implementation slices (each needs its own executable plan/approval):**
+
+1. **Payment-domain foundation:** separate payment timing (`PREPAID` versus
+   `ON_DELIVERY`), requested rail, effective rail, immutable order snapshot, payment
+   attempts, and one authoritative settlement result. Preserve current online
+   reconciliation and permit no double settlement.
+2. **Driver capability and dispatch:** persist current capability preferences;
+   verify real NFC/SDK readiness rather than trusting a toggle; include change
+   availability when useful; filter individual/batch/specific offers server-side;
+   snapshot capabilities on acceptance; never let later preference edits rewrite an
+   assigned delivery.
+3. **Pix at delivery:** create/regenerate a short-lived QR at the handoff, process
+   webhook/provider GET idempotently, show processing/approved/failed states to
+   Customer and Driver, and block delivery completion until authoritative approval.
+4. **Cash custody ledger:** add immutable, idempotent Driver cash-debt entries,
+   earning offsets, payout blocking/netting, statements, admin reconciliation, and a
+   configurable maximum negative exposure. Stop new cash offers before the limit can
+   be exceeded and define a future Pix repayment/remittance flow.
+5. **Tender switching and incidents:** serialize attempts; cancel an obsolete
+   provider order where possible; handle approval races by choosing one settlement
+   and refunding any duplicate; support retry, Pix regeneration, no network,
+   unsupported card, PIN/CVM, no change, partial/incorrect cash, and no compatible
+   fallback without losing auditability.
+6. **Certified SoftPOS:** select and contract a Brazil-supported PSP; prove Android
+   and iOS/device coverage, debit/credit/wallet/PIN/refund/chargeback support,
+   marketplace/platform-account compatibility, sandbox, fees, settlement, SDK
+   lifecycle, and Capacitor bridge feasibility before writing provider production
+   code. Backend verification remains authoritative even after SDK success.
+7. **Online debit experiment:** use provider method discovery and sandbox/real test
+   evidence before exposing `debit_card`; keep it distinct from contactless debit.
+
+**Financial and security invariants:**
+
+- No Store/Driver/Customer can alter amount, account, currency, order reference,
+  capability snapshot, or effective payment result from the client.
+- Delivery completion is impossible until prepaid/delivery electronic payment is
+  authoritatively approved, or cash collection is atomically recorded with secure
+  handoff completion. Provider uncertainty remains processing and is recovered by
+  idempotent reconciliation.
+- At most one successful tender settles an order. Late/duplicate approvals create a
+  deterministic refund/review operation and can never double-credit Store or Driver.
+- Cash debt, Driver earnings, Store proceeds, commission, refund, chargeback, loss,
+  and manual adjustment are distinct immutable ledger reasons with unique source
+  keys. No mutable balance field is the accounting source of truth.
+- A negative Driver balance cannot produce a payout. New cash work is rejected when
+  accepting it could exceed the configured exposure limit; concurrency uses a
+  transaction/lock appropriate to the existing PostgreSQL ledger.
+- Provider responses, card data, PIN, Pix payloads, personal data, device identifiers,
+  credentials, and cash evidence never enter logs or Push. All external operations
+  have bounded timeouts, sanitized failures, idempotency, safe retry, and audit.
+- The Store settlement policy must state when the platform advances proceeds not yet
+  recovered from the Driver. Reversals after cash collection need an explicit refund
+  rail and cannot pretend the PSP reversed physical cash.
+
+**Edge cases that the future scenario matrix must cover:** contactless-disabled card;
+unsupported/rooted/outdated/changed device; NFC off; PIN required; card decline;
+network loss before/during/after authorization; approved payment with lost SDK
+response; duplicate tap; late approval after switch/cancel; expired/paid-old Pix;
+fake Pix receipt; two approved tenders; chargeback after delivery; insufficient or
+counterfeit cash; wrong/partial amount; unavailable change; Customer/Driver dispute;
+cash loss/robbery; Driver disappearance or debt limit; refund after cash collection;
+app reinstall/device replacement; and payment success racing delivery/cancellation.
+
+**Dependencies:** existing hardened Orders/webhook/reconciliation pipeline,
+`FIN-PAYOUT-01`, `DRIVER-ONBOARD-01`, `OPS-EXCEPTIONS-01`, `ORDER-HANDOFF-02`, the
+future Capacitor Driver application, provider commercial onboarding, and legal/
+accounting approval for platform-held funds and Driver cash receivables.
+
+**Decisions still required before `READY`:** Store payout/advance timing for cash;
+Driver cash exposure-limit default and repayment deadline; responsibility matrix for
+counterfeit/loss/chargeback/failed-at-door prepared food; whether cash collection is
+confirmed solely by delivery handoff or needs a separate Customer acknowledgement;
+allowed fallback order and retry/expiry timers; SoftPOS PSP/contract/sandbox choice;
+and Android/iOS launch scope.
+
+**Acceptance criteria:** pending the decisions above. At minimum, the completed epic
+must prove tenant isolation, server-side capability matching, one-settlement-only
+races, authoritative provider reconciliation, cash-ledger conservation, payout and
+exposure enforcement, refund/chargeback behavior, device/provider failure recovery,
+sanitized observability, clean-db migration, focused/full automated gates, certified
+device sandbox evidence, and a manual multi-role smoke without real credentials or
+payment data in Git/evidence.
+
+**Verification evidence:** research only; no code, schema, provider account, deploy,
+or financial behavior changed. Sources reviewed: Mercado Pago Point/Orders and Split
+documentation, Apple Tap to Pay integration requirements, PCI MPoC, and representative
+PSP mobile-SDK documentation. Detailed implementation planning remains unauthorized.
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
