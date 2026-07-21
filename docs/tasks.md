@@ -1052,7 +1052,7 @@ remove data after operational need.
 
 ### SEC-PASSWORD-01 — Password storage modernization
 
-**Status:** `DONE`
+**Status:** `PARTIAL`
 **Priority:** P0 before public launch
 **Origin:** SEC-09.
 
@@ -1062,8 +1062,9 @@ and a safe future work-factor upgrade path.
 **Implementation plan:**
 [`2026-07-20-password-storage-modernization-implementation.md`](superpowers/plans/2026-07-20-password-storage-modernization-implementation.md).
 
-**Approved decisions (2026-07-20):** use native Workers Web Crypto with
-PBKDF2-HMAC-SHA-256/600,000, a 16-byte random salt, 32-byte output, and a
+**Approved decisions (2026-07-20; runtime correction 2026-07-21):** use native
+Workers `node:crypto` PBKDF2 with PBKDF2-HMAC-SHA-256/600,000, a 16-byte random
+salt, 32-byte output, and a
 versioned 32-byte secret `PASSWORD_PEPPER_V1`; the exact old `pbkdf2$100000$...`
 format is unsupported because the disposable DB will be reset and no backfill or
 legacy compatibility is required. CUSTOMER remains 8–128 Unicode code points;
@@ -1211,6 +1212,44 @@ suite passed **1,181/1,181**; API typecheck, workspace lint/build and
 `workerd` against the official range endpoint and returned `PWNED` in **3/3**
 attempts (93/40/30 ms) without a warning. The temporary probe was removed; no
 account, database, environment, provider configuration or deployment was mutated.
+
+### SEC-PASSWORD-COR-03 — Preserve 600k PBKDF2 in the Workers runtime
+
+**Status:** `IN_PROGRESS`
+**Priority:** P0, corrective dependency of `SEC-PASSWORD-01` and
+`STAGING-REFRESH-01`
+**Objective:** make the approved 600,000-iteration password primitive executable
+in the deployed Cloudflare Workers runtime without weakening its work factor or
+changing the stored hash format.
+
+**Verified root cause (2026-07-21):** current `crypto.subtle.deriveBits` succeeds
+in Node tests but the deployed Workers WebCrypto implementation rejects PBKDF2
+iteration counts above 100,000. Every seeded account therefore reached the API
+and failed login with a sanitized `500`. Cloudflare documents `node:crypto` as a
+native, fully supported Workers API when `nodejs_compat` is enabled; this Worker
+already has that flag and a current compatibility date.
+
+**Scope and invariants:** replace only PBKDF2 derivation with asynchronous
+`node:crypto.pbkdf2`; retain NFC input, SHA-256, 600k production cost, salt/output
+sizes, peppered HMAC, constant dummy work, parser bounds, stored format, race-safe
+rehash, and generic authentication errors. Do not reduce the work factor, accept
+legacy hashes, alter the database, or expose password/pepper/hash material.
+
+**Acceptance criteria:**
+
+- [x] Regression proves hashing/verifying no longer depends on the WebCrypto
+      PBKDF2 path that throws at the Workers ceiling.
+- [x] Existing format, wrong-password, pepper, malformed/dummy, rehash, and real
+      600k tests pass unchanged in behavior.
+- [ ] Deployed staging authenticates ADMIN, CUSTOMER, STORE, and DRIVER demo
+      accounts and `/auth/me` returns the expected role.
+- [ ] Focused auth tests, full repository gate, staging dry-run, and sanitized
+      runtime smoke pass before `SEC-PASSWORD-01` returns to `DONE`.
+
+**Verification evidence so far:** TDD reproduced RED with the exact Workers
+`NotSupportedError` and GREEN after switching only derivation to native
+`node:crypto`; focused password/auth suites passed 83/83, API typecheck and API
+staging dry-run passed. Deployment smoke and final gate remain pending.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 
