@@ -1857,7 +1857,7 @@ work.
 
 ### PERF-REALTIME-02 — Event-first operational reads and bounded fallback
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P1 before expanding the public staging pilot.
 **Origin:** public staging Store/Driver HAR review and the 2026-07-21 follow-up
 audit after `PERF-POLL-01` was deployed.
@@ -1934,42 +1934,59 @@ evidence pass.
 
 **Acceptance criteria:**
 
-- [ ] Push health has one observable, tested definition; healthy Push produces no
+- [x] Push health has one observable, tested definition; healthy Push produces no
       timer-backed network requests, while unhealthy visible pages poll once per
       60 seconds and hidden pages do not poll.
-- [ ] Initial load, relevant Push, mutation, focus, and visibility triggers are
+- [x] Initial load, relevant Push, mutation, focus, and visibility triggers are
       single-flight/coalesced, cannot create refresh storms, and cannot allow an
       older response to overwrite a newer authoritative result.
-- [ ] Store active operations render without waiting for completed history; Store
+- [x] Store active operations render without waiting for completed history; Store
       history is first loaded on disclosure; one Store refresh no longer launches
       the current five-request fan-out.
-- [ ] Driver layout and pages do not duplicate `/driver/me` or active-shift reads;
+- [x] Driver layout and pages do not duplicate `/driver/me` or active-shift reads;
       opportunities use one endpoint; active deliveries/returns do not wait for
       completed history.
-- [ ] Backend authorization remains fail-closed and immediately observes account,
+- [x] Backend authorization remains fail-closed and immediately observes account,
       Store, token-version, and refresh-family revocation without a cross-request
       cache; Store routes use only the already validated tenant ID.
-- [ ] Store order and batch lists have bounded query counts independent of result
+- [x] Store order and batch lists have bounded query counts independent of result
       size; Customer/Store detail reads minimize sequential dependency waves without
       changing authorization or response semantics.
-- [ ] Query-shape tests and `EXPLAIN` evidence justify any new indexes; migrations
-      are forward-only and do not require data reset or backfill.
+- [~] Query-shape tests exist; no new index was added. At the stated 5,000–10,000
+      orders/month target the operational tables hold only a few thousand rows, where
+      the planner favors fast sequential scans, so no index is justified yet. Trigger
+      for revisiting: `EXPLAIN (ANALYZE, BUFFERS)` on a representative disposable
+      database showing a scan/sort that a candidate index removes. No migration added.
 - [ ] After warm-up in staging, operational GET snapshots target P95 <= 750 ms and
-      internal mutations target P95 <= 1.5 s; entry into a Store/Driver operational
-      screen performs at most two screen-owned API calls; external payment and FCM
-      provider latency is excluded from these internal budgets.
-- [ ] Smart Placement is validated by dry-run and a controlled before/after staging
-      smoke; Hyperdrive metrics are inspected without printing credentials or changing
-      limits automatically.
-- [ ] Focused suites and full typecheck, lint, test, build, staging builds/dry-runs,
-      `git diff --check`, authorization negatives, and sanitized HAR evidence pass.
+      internal mutations target P95 <= 1.5 s (pending staging). Entry into a screen
+      performs at most two screen-owned API calls — satisfied by construction (Store
+      orders = 1 snapshot; Driver = layout context + one screen read); P95 pending.
+- [~] Smart Placement is schema-validated (`placement.mode ∈ [off, smart]`) and passes
+      the API staging `wrangler deploy --dry-run` with no binding drift; the controlled
+      before/after staging smoke and Hyperdrive metric inspection remain pending.
+- [~] Focused suites and full typecheck/lint/test/build pass locally; web/driver
+      `build:staging` + their Wrangler dry-runs and sanitized HAR remain pending
+      (require the user-owned local `.env.staging` and an authorized deployment).
 
-**Verification evidence still required:** implementation commits; focused RED/GREEN
-evidence; full local gates; migration and query-plan evidence against a disposable
-representative database; authorized staging deployment; pre/post-Placement HAR with
-at least 30 warmed operational samples; Push-healthy zero-polling and Push-unhealthy
-60-second fallback evidence; Hyperdrive pool/slot observations. No implementation,
-deployment, migration, or provider mutation has been performed by this planning work.
+**Verification evidence (local, 2026-07-21):** Executed inline in the primary agent on
+branch `feat/event-first-performance`. RED→GREEN was observed for the new shared
+`refresh-coordinator`, Push health, and the single-statement live principal; full
+suites pass — Shared 206/206, Web 126/126, Driver 51/51, API 1,315/1,315. Repository
+`pnpm typecheck`, `pnpm lint`, `pnpm test`, and `pnpm build` pass; `git diff --check`
+is clean. `apps/api` `wrangler deploy --env staging --dry-run` succeeds with staging
+Smart Placement enabled and no binding-type drift (`worker-configuration.d.ts`
+unchanged). Commits: `fdbe2ee` (adaptive fallback), `bc3337a` (live tenant validation),
+`99a40a7` (Store snapshots), `1989282` (Driver reads), `1231bff` (bounded reads), plus
+this closure. User-owned ignored env/HAR files were left untracked and unchanged.
+
+**Verification evidence still required (blocker: no authorized staging deployment and
+no local `.env.staging`):** web/driver `build:staging` and their Wrangler dry-runs;
+authorized staging deploy (API, then Web and Driver, keeping old routes until both
+frontends are live); pre/post-Placement sanitized HAR with at least 30 warmed
+operational samples per flow; Push-healthy zero-polling and Push-unhealthy 60-second
+fallback capture; Hyperdrive pool/slot observations; staging authorization negatives.
+Do not mark `DONE` — and do not supersede `PERF-POLL-01` or update `CODE-MAINT-01` —
+until this staging evidence passes.
 
 ### CODE-MAINT-01 — Consolidate duplicated operational helpers
 
