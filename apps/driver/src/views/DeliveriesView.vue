@@ -117,16 +117,13 @@ function revokeEvidenceUrls() {
 
 async function load(ctx: RefreshRunContext): Promise<void> {
   try {
-    // Hot data only: active deliveries plus pending returns. Completed history is
-    // cold and loaded lazily when its disclosure opens.
-    const [a, returns] = await Promise.all([
-      api<Delivery[]>('/driver/deliveries?scope=active'),
-      api<Delivery[]>('/driver/deliveries?scope=returns'),
-    ])
+    // One hot snapshot: active deliveries plus pending returns. Completed history
+    // remains cold and is loaded lazily when its disclosure opens.
+    const snapshot = await api<{ active: Delivery[]; returns: Delivery[] }>('/driver/deliveries/operations')
     if (ctx.isStale()) return
-    active.value = a
-    returnList.value = returns
-    await syncEvidence(returns)
+    active.value = snapshot.active
+    returnList.value = snapshot.returns
+    await syncEvidence(snapshot.returns)
     historyStale = true
     if (historyOpen.value) await loadHistory(ctx)
   } catch (e) {

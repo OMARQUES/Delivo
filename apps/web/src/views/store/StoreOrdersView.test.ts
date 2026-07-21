@@ -124,6 +124,57 @@ it('revokes a private evidence URL when the descriptor leaves the refreshed snap
   wrapper.unmount()
 })
 
+it('does not let a superseded detail response overwrite the currently displayed order', async () => {
+  const order = {
+    id: 'order-1', customerName: 'Cliente', customerPhone: null, totalCents: 1000,
+    status: 'PENDING', isFirstOrder: false, createdAt: '2026-07-21T12:00:00Z',
+    fulfillment: 'DELIVERY', paymentMethod: 'CASH', changeForCents: null,
+    addressText: 'Rua A', note: null, cancelRequestedAt: null, cancelRequestNote: null,
+    driverId: null, driverRequestedAt: null, driverRequestTarget: null,
+    driverRequestRefusedAt: null, driverArrivedAt: null, batchId: null,
+  }
+  ops.current = { active: [order], returns: [], batches: [], shifts: [] }
+  const detail = (customerName: string) => ({
+    ...order, customerName, items: [], events: [], amendment: null, taxId: null,
+    driverName: null, driverPhone: null,
+  })
+  let detailCalls = 0
+  let resolveStale!: (value: unknown) => void
+  let resolveFresh!: (value: unknown) => void
+  api.mockImplementation(async (path: string) => {
+    if (path === '/store/me/operations') return ops.current
+    if (path === '/store/me/orders/order-1') {
+      detailCalls += 1
+      if (detailCalls === 1) return detail('Inicial')
+      if (detailCalls === 2) return new Promise((resolve) => { resolveStale = resolve })
+      return new Promise((resolve) => { resolveFresh = resolve })
+    }
+    return []
+  })
+
+  const wrapper = mount(StoreOrdersView)
+  await flushPromises()
+  const detailsButton = wrapper.findAll('button').find((button) => button.text() === 'Detalhes')!
+  await detailsButton.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Pedido — Inicial')
+
+  window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'store-orders' } }))
+  await flushPromises()
+  window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'store-orders' } }))
+  resolveStale(detail('Obsoleto'))
+  await flushPromises()
+
+  // The trailing authoritative request is still pending: the stale detail must not flash.
+  expect(wrapper.text()).toContain('Pedido — Inicial')
+  expect(wrapper.text()).not.toContain('Pedido — Obsoleto')
+
+  resolveFresh(detail('Atual'))
+  await flushPromises()
+  expect(wrapper.text()).toContain('Pedido — Atual')
+  wrapper.unmount()
+})
+
 it('runs no timer-backed refresh while Push is healthy and the page is visible', async () => {
   vi.stubEnv('VITE_DISABLE_POLLING', 'false')
   vi.stubEnv('VITE_OPERATIONAL_POLL_INTERVAL_MS', '60000')

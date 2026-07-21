@@ -178,8 +178,12 @@ async function load(ctx: RefreshRunContext): Promise<void> {
     selected.value = new Set([...selected.value].filter((id) => ops.active.some((o) => eligibleForBatch(o) && o.id === id)))
     await syncEvidence(ops.returns)
     if (detail.value) {
+      const detailId = detail.value.id
       try {
-        detail.value = await api<Detail>(`/store/me/orders/${detail.value.id}`)
+        const nextDetail = await api<Detail>(`/store/me/orders/${detailId}`)
+        if (ctx.isStale()) return
+        // The operator may have opened another order while this detail was loading.
+        if (detail.value?.id === detailId) detail.value = nextDetail
       } catch {
         // Detalhe pode ter saído da janela; ignora.
       }

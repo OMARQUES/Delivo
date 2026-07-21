@@ -109,6 +109,17 @@ export const orders = pgTable(
   (t) => [
     uniqueIndex('orders_idempotency_unique').on(t.customerId, t.idempotencyKey),
     index('orders_store_status_idx').on(t.storeId, t.status),
+    index('orders_driver_status_created_idx')
+      .on(t.driverId, t.status, t.createdAt.desc())
+      .where(sql`${t.driverId} is not null`),
+    index('orders_general_offer_created_idx')
+      .on(t.createdAt.desc())
+      .where(sql`${t.driverRequestedAt} is not null
+        and ${t.driverRequestTarget} = 'GENERAL'
+        and ${t.driverId} is null
+        and ${t.batchId} is null
+        and ${t.fulfillment} = 'DELIVERY'
+        and ${t.status} in ('ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER')`),
     index('orders_customer_idx').on(t.customerId, t.createdAt),
     index('orders_batch_idx').on(t.batchId),
     index('orders_shift_idx').on(t.shiftId),

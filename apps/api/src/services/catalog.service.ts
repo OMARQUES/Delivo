@@ -278,7 +278,16 @@ export async function getPublicMenu(db: Db, slug: string) {
     .from(stores)
     .where(sql`lower(${stores.slug}) = ${slug.toLowerCase()} and ${stores.securityStatus} = 'ACTIVE'`)
   if (!store) return null
-  const categories = await getStoreCatalog(db, store.id)
+  return getPublicMenuByStoreId(db, store.id)
+}
+
+/**
+ * Public menu for a Store that was already resolved through an active/public lookup.
+ * Callers must not pass an arbitrary private Store id; the public storefront route
+ * obtains this id exclusively from `getStoreBySlug`.
+ */
+export async function getPublicMenuByStoreId(db: Db, storeId: string) {
+  const categories = await getStoreCatalog(db, storeId)
   return {
     categories: categories
       .map((category) => ({

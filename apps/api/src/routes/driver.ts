@@ -39,7 +39,7 @@ import {
   refuseBatch,
   releaseBatch,
 } from '../services/batch.service'
-import { getDriverContext, getDriverOpportunities } from '../services/driver-operations.service'
+import { getDriverContext, getDriverDeliveries, getDriverOpportunities } from '../services/driver-operations.service'
 import {
   confirmLink, confirmLinkTermsChange, listDriverLinks, rejectLinkTermsChange, StoreDriverError,
 } from '../services/store-driver.service'
@@ -245,6 +245,20 @@ driverRoutes.openapi(
   async (c) => c.json(toDriverActionResult(await confirmArrival(
     c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json'),
   ).catch(rethrow)), 200),
+)
+
+driverRoutes.openapi(
+  createRoute({
+    method: 'get',
+    path: '/driver/deliveries/operations',
+    responses: {
+      200: {
+        description: 'Entregas ativas e devoluções pendentes',
+        content: { 'application/json': { schema: z.object({ active: z.array(Out), returns: z.array(Out) }) } },
+      },
+    },
+  }),
+  async (c) => c.json(await getDriverDeliveries(c.get('db'), c.get('auth')!.sub), 200),
 )
 
 driverRoutes.openapi(

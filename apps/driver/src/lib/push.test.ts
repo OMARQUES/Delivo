@@ -53,6 +53,7 @@ function stubBrowser(permission: NotificationPermission = 'granted') {
 describe('driver push adapter', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.isSupported.mockResolvedValue(true)
     mocks.api.mockResolvedValue(undefined)
     localStorage.clear()
     configure()
@@ -172,6 +173,45 @@ describe('driver push adapter', () => {
     expect(push.pushHealth()).toBe('unknown')
     await push.refreshPushRegistration()
     expect(push.pushHealth()).toBe('healthy')
+  })
+
+  it('publishes unhealthy health when Push is not configured', async () => {
+    vi.stubEnv('VITE_FIREBASE_APP_ID', ' ')
+    const push = await load()
+    const seen: string[] = []
+    push.subscribePushHealth((state) => seen.push(state))
+    await expect(push.refreshPushRegistration()).resolves.toBe('off')
+    expect(push.pushHealth()).toBe('unhealthy')
+    expect(seen.at(-1)).toBe('unhealthy')
+  })
+
+  it('publishes unhealthy without loading Firebase when the browser lacks Push support', async () => {
+    Reflect.deleteProperty(window, 'Notification')
+    const push = await load()
+    await expect(push.preparePush()).resolves.toBe('unsupported')
+    expect(push.pushHealth()).toBe('unhealthy')
+    expect(mocks.initializeApp).not.toHaveBeenCalled()
+  })
+
+  it('publishes unhealthy when Firebase reports messaging unsupported', async () => {
+    mocks.isSupported.mockResolvedValueOnce(false)
+    const push = await load()
+    await expect(push.preparePush()).resolves.toBe('unsupported')
+    expect(push.pushHealth()).toBe('unhealthy')
+  })
+
+  it('publishes unhealthy when notification permission is denied', async () => {
+    stubBrowser('denied')
+    const push = await load()
+    await expect(push.refreshPushRegistration()).resolves.toBe('denied')
+    expect(push.pushHealth()).toBe('unhealthy')
+  })
+
+  it('publishes unhealthy when backend registration fails', async () => {
+    mocks.api.mockRejectedValueOnce(new Error('offline'))
+    const push = await load()
+    await expect(push.refreshPushRegistration()).resolves.toBe('backend-failed')
+    expect(push.pushHealth()).toBe('unhealthy')
   })
 
   it('emits health transitions to Driver subscribers and stops after unsubscribe', async () => {

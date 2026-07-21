@@ -53,6 +53,7 @@ function stubBrowser(permission: NotificationPermission = 'granted') {
 describe('store push adapter', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.isSupported.mockResolvedValue(true)
     mocks.api.mockResolvedValue(undefined)
     localStorage.clear()
     configure()
@@ -191,6 +192,50 @@ describe('store push adapter', () => {
     expect(store.health()).toBe('unknown')
     await store.refresh()
     expect(store.health()).toBe('healthy')
+  })
+
+  it('publishes unhealthy health when Push is not configured (terminal off)', async () => {
+    vi.stubEnv('VITE_FIREBASE_APP_ID', ' ')
+    const push = await load()
+    const store = push.webPushFor('STORE')
+    const seen: string[] = []
+    store.subscribeHealth((state) => seen.push(state))
+    await expect(store.refresh()).resolves.toBe('off')
+    expect(store.health()).toBe('unhealthy')
+    expect(seen.at(-1)).toBe('unhealthy')
+  })
+
+  it('publishes unhealthy health when notification permission is denied', async () => {
+    stubBrowser('denied')
+    const push = await load()
+    const store = push.webPushFor('STORE')
+    await expect(store.refresh()).resolves.toBe('denied')
+    expect(store.health()).toBe('unhealthy')
+  })
+
+  it('publishes unhealthy without loading Firebase when the browser lacks Push support', async () => {
+    Reflect.deleteProperty(window, 'Notification')
+    const push = await load()
+    const store = push.webPushFor('STORE')
+    await expect(store.prepare()).resolves.toBe('unsupported')
+    expect(store.health()).toBe('unhealthy')
+    expect(mocks.initializeApp).not.toHaveBeenCalled()
+  })
+
+  it('publishes unhealthy when Firebase reports messaging unsupported', async () => {
+    mocks.isSupported.mockResolvedValueOnce(false)
+    const push = await load()
+    const store = push.webPushFor('STORE')
+    await expect(store.prepare()).resolves.toBe('unsupported')
+    expect(store.health()).toBe('unhealthy')
+  })
+
+  it('publishes unhealthy when backend registration fails', async () => {
+    mocks.api.mockRejectedValueOnce(new Error('offline'))
+    const push = await load()
+    const store = push.webPushFor('STORE')
+    await expect(store.refresh()).resolves.toBe('backend-failed')
+    expect(store.health()).toBe('unhealthy')
   })
 
   it('emits health transitions to Store subscribers and stops after unsubscribe', async () => {

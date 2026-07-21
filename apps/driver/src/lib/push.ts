@@ -27,8 +27,26 @@ type Runtime = {
 let runtimePromise: Promise<Runtime> | null = null
 let lifecycleInstance: PushLifecycle | null = null
 let lifecyclePromise: Promise<PushLifecycle> | null = null
-/** Health observers registered before the (firebase-loading) lifecycle exists. */
-const pendingHealthAttachers = new Set<(instance: PushLifecycle) => void>()
+
+// Single observable Push-health surface. The lifecycle (when created) feeds it its
+// registration/subscription-loss health; the exported functions feed it the terminal
+// short-circuit results (unconfigured/unsupported/denied) that occur before any
+// lifecycle exists. `unknown` therefore survives only during preparation/registration.
+let health: PushHealthState = 'unknown'
+const healthListeners = new Set<(state: PushHealthState) => void>()
+function publishHealth(state: PushHealthState): void {
+  if (health === state) return
+  health = state
+  for (const listener of [...healthListeners]) {
+    try { listener(state) } catch { /* listener isolation */ }
+  }
+}
+function publishResultHealth(result: PushLifecycleResult): void {
+  publishHealth(result === 'ok' ? 'healthy' : 'unhealthy')
+}
+function publishReadinessHealth(readiness: PushReadiness): void {
+  if (readiness !== 'ready') publishHealth('unhealthy')
+}
 
 const values = () => ({
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() ?? '',
@@ -162,8 +180,11 @@ async function preparedLifecycle(): Promise<PushLifecycle> {
   if (!lifecyclePromise) {
     lifecyclePromise = createDependencies().then((dependencies) => {
       lifecycleInstance = createPushLifecycle(dependencies)
-      for (const attach of pendingHealthAttachers) attach(lifecycleInstance)
-      pendingHealthAttachers.clear()
+      // Forward lifecycle health (registration result + subscription loss) into the
+      // single hub without regressing to an unknown that would hide a terminal state.
+      lifecycleInstance.subscribeHealth((state) => {
+        if (state !== 'unknown') publishHealth(state)
+      })
       return lifecycleInstance
     })
   }
@@ -171,13 +192,17 @@ async function preparedLifecycle(): Promise<PushLifecycle> {
 }
 
 export async function preparePush(): Promise<PushReadiness> {
-  if (!pushConfigured()) return 'off'
-  return (await preparedLifecycle()).prepare()
+  // Unconfigured Push is a terminal 'off' — publish unhealthy so the fallback runs.
+  if (!pushConfigured()) { publishHealth('unhealthy'); return 'off' }
+  if (!supported()) { publishHealth('unhealthy'); return 'unsupported' }
+  const readiness = await (await preparedLifecycle()).prepare()
+  publishReadinessHealth(readiness)
+  return readiness
 }
 
-export function enablePush(): Promise<PushLifecycleResult> {
-  if (!pushConfigured()) return Promise.resolve('off')
-  if (!supported()) return Promise.resolve('unsupported')
+export async function enablePush(): Promise<PushLifecycleResult> {
+  if (!pushConfigured()) { publishHealth('unhealthy'); return 'off' }
+  if (!supported()) { publishHealth('unhealthy'); return 'unsupported' }
   const permission = Notification.permission
   let permissionPromise: Promise<NotificationPermission>
   try {
@@ -185,18 +210,25 @@ export function enablePush(): Promise<PushLifecycleResult> {
       ? Notification.requestPermission()
       : Promise.resolve(permission)
   } catch {
-    return Promise.resolve('registration-failed')
+    publishHealth('unhealthy')
+    return 'registration-failed'
   }
-  return preparedLifecycle().then((lifecycle) => lifecycle.activateFromGesture(permissionPromise))
+  const result = await (await preparedLifecycle()).activateFromGesture(permissionPromise)
+  publishResultHealth(result)
+  return result
 }
 
 export async function refreshPushRegistration(): Promise<PushLifecycleResult> {
-  if (!pushConfigured()) return 'off'
-  return (await preparedLifecycle()).refreshGranted()
+  if (!pushConfigured()) { publishHealth('unhealthy'); return 'off' }
+  if (!supported()) { publishHealth('unhealthy'); return 'unsupported' }
+  const result = await (await preparedLifecycle()).refreshGranted()
+  publishResultHealth(result)
+  return result
 }
 
 export async function disablePushRegistration(): Promise<void> {
   if (lifecycleInstance) await lifecycleInstance.disable()
+  publishHealth('unhealthy')
 }
 
 export function stopPushForegroundListener(): void {
@@ -204,20 +236,12 @@ export function stopPushForegroundListener(): void {
 }
 
 export function pushHealth(): PushHealthState {
-  return lifecycleInstance?.getHealth() ?? 'unknown'
+  return health
 }
 
 export function subscribePushHealth(listener: (state: PushHealthState) => void): () => void {
-  if (lifecycleInstance) return lifecycleInstance.subscribeHealth(listener)
-  // Observe without forcing lazy (firebase-loading) lifecycle creation.
-  let active = true
-  let inner: (() => void) | undefined
-  const attach = (instance: PushLifecycle) => { if (active) inner = instance.subscribeHealth(listener) }
-  pendingHealthAttachers.add(attach)
-  listener('unknown')
-  return () => {
-    active = false
-    pendingHealthAttachers.delete(attach)
-    inner?.()
-  }
+  // Observe the single hub without forcing lazy (firebase-loading) lifecycle creation.
+  healthListeners.add(listener)
+  listener(health)
+  return () => { healthListeners.delete(listener) }
 }

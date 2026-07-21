@@ -48,9 +48,6 @@
     "staging": {
       "workers_dev": true,
       "preview_urls": false,
-      // PERF-REALTIME-02: measured Smart Placement, staging only. Adds no binding.
-      // Reversible — remove this key and redeploy if staging metrics regress.
-      "placement": { "mode": "smart" },
       "triggers": { "crons": ["* * * * *"] },
       "vars": {
         "APP_ENV": "staging",

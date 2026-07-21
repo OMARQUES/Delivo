@@ -2,7 +2,7 @@ import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
 import { createRouter } from '../app-factory'
 import { getStoreBySlug, listPublicStores } from '../services/store.service'
-import { getPublicMenu } from '../services/catalog.service'
+import { getPublicMenuByStoreId } from '../services/catalog.service'
 
 export const publicStoreRoutes = createRouter()
 
@@ -47,13 +47,11 @@ publicStoreRoutes.openapi(
   }),
   async (c) => {
     const slug = c.req.valid('param').slug
-    // Header and menu are independent public reads — one request, two parallel reads.
-    // Published/open/paused visibility and media keys are enforced by each service.
-    const [store, menu] = await Promise.all([
-      getStoreBySlug(c.get('db'), slug),
-      getPublicMenu(c.get('db'), slug),
-    ])
-    if (!store || !menu) throw new HTTPException(404, { message: 'Loja não encontrada' })
+    // Resolve publication/visibility once; reuse the authorized public Store id for
+    // the menu instead of repeating the slug lookup in a second service.
+    const store = await getStoreBySlug(c.get('db'), slug)
+    if (!store) throw new HTTPException(404, { message: 'Loja não encontrada' })
+    const menu = await getPublicMenuByStoreId(c.get('db'), store.id)
     return c.json({ store, categories: menu.categories }, 200)
   },
 )

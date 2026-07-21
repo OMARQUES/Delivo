@@ -8,8 +8,10 @@
  * that never schedules the fallback timer but still allows explicit refreshes.
  *
  * Every refresh is single-flight with a trailing coalesce (at most one in-flight
- * plus at most one trailing run), and a monotonic generation guards against an
- * older in-flight response overwriting newer authoritative state.
+ * plus at most one trailing run). A monotonic generation guards against an older
+ * in-flight response overwriting newer authoritative state. The Promise returned by
+ * a coalesced refresh resolves only after the trailing run completes, so a mutation
+ * that `await`s a refresh observes the authoritative reload before continuing.
  */
 
 import type { PushHealthState } from './push-lifecycle'
@@ -17,8 +19,8 @@ import type { PushHealthState } from './push-lifecycle'
 export type { PushHealthState }
 
 export type AdaptiveRefreshTarget = {
-  addEventListener: (type: 'focus' | 'visibilitychange', listener: EventListener) => void
-  removeEventListener: (type: 'focus' | 'visibilitychange', listener: EventListener) => void
+  addEventListener: (type: string, listener: EventListener) => void
+  removeEventListener: (type: string, listener: EventListener) => void
 }
 
 /** Passed to the load callback so it can drop a superseded response before committing. */
@@ -37,14 +39,16 @@ export type AdaptiveRefreshOptions = {
   pushHealth: () => PushHealthState
   /** Defaults to `document.visibilityState === 'visible'`. */
   isVisible?: () => boolean
-  /** Focus/visibility event source. Defaults to `window`. */
-  target?: AdaptiveRefreshTarget
+  /** `focus` event source. Defaults to `window`. */
+  focusTarget?: AdaptiveRefreshTarget
+  /** `visibilitychange` event source. Defaults to `document` (where the event fires). */
+  visibilityTarget?: AdaptiveRefreshTarget
 }
 
 export type AdaptiveRefreshController = {
   /** Install listeners, run the initial load, and reconcile the fallback timer. */
   start: () => Promise<void>
-  /** Immediate coalesced refresh (mutation fallback / explicit trigger). */
+  /** Immediate coalesced refresh; resolves after the effective (latest) run completes. */
   refresh: () => Promise<void>
   /** Microtask-coalesced revalidation for event bursts (Push/focus/visibility). */
   revalidate: () => void
@@ -52,7 +56,7 @@ export type AdaptiveRefreshController = {
   invalidate: () => void
   /** Re-read Push health and reconcile the fallback timer. */
   syncHealth: () => void
-  /** Clear timers and remove listeners. */
+  /** Clear timers and remove listeners; supersedes any in-flight load. */
   dispose: () => void
 }
 
@@ -62,41 +66,51 @@ function defaultVisible(): boolean {
 
 export function createAdaptiveRefresh(options: AdaptiveRefreshOptions): AdaptiveRefreshController {
   const isVisible = options.isVisible ?? defaultVisible
-  const target = options.target ?? (typeof window === 'undefined' ? undefined : window)
+  const focusTarget = options.focusTarget ?? (typeof window === 'undefined' ? undefined : window)
+  const visibilityTarget = options.visibilityTarget ?? (typeof document === 'undefined' ? undefined : document)
 
   let generation = 0
-  let inFlight: Promise<void> | null = null
+  let running = false
   let trailing = false
   let revalidateScheduled = false
   let timer: ReturnType<typeof setInterval> | undefined
   let disposed = false
+  let settleWaiters: Array<() => void> = []
 
-  function run(): Promise<void> {
-    const startGeneration = generation
-    const ctx: RefreshRunContext = { isStale: () => generation !== startGeneration }
-    const operation = (async () => {
+  function flushWaiters(): void {
+    const waiters = settleWaiters
+    settleWaiters = []
+    for (const resolve of waiters) resolve()
+  }
+
+  async function cycle(): Promise<void> {
+    running = true
+    do {
+      trailing = false
+      const startGeneration = generation
+      const ctx: RefreshRunContext = { isStale: () => generation !== startGeneration }
       try {
         await options.load(ctx)
-      } finally {
-        inFlight = null
-        if (trailing && !disposed) {
-          trailing = false
-          void run()
-        }
+      } catch {
+        // The load callback owns its own error handling; swallow to keep the loop alive.
       }
-    })()
-    inFlight = operation
-    return operation
+    } while (trailing && !disposed)
+    running = false
+    flushWaiters()
   }
 
   function refresh(): Promise<void> {
     if (disposed) return Promise.resolve()
-    if (inFlight) {
+    const done = new Promise<void>((resolve) => settleWaiters.push(resolve))
+    if (running) {
+      // Supersede the in-flight run and schedule exactly one trailing run. `done`
+      // resolves only when the loop drains, i.e. after the trailing run commits.
       trailing = true
       generation += 1
-      return inFlight
+    } else {
+      void cycle()
     }
-    return run()
+    return done
   }
 
   function revalidate(): void {
@@ -134,8 +148,8 @@ export function createAdaptiveRefresh(options: AdaptiveRefreshOptions): Adaptive
 
   function start(): Promise<void> {
     if (disposed) return Promise.resolve()
-    target?.addEventListener('focus', onFocus)
-    target?.addEventListener('visibilitychange', onVisibility)
+    focusTarget?.addEventListener('focus', onFocus)
+    visibilityTarget?.addEventListener('visibilitychange', onVisibility)
     const initial = refresh()
     reconcileTimer()
     return initial
@@ -149,12 +163,16 @@ export function createAdaptiveRefresh(options: AdaptiveRefreshOptions): Adaptive
     if (disposed) return
     disposed = true
     trailing = false
+    // Supersede any in-flight load so it cannot commit after teardown, and release
+    // any awaiters so a pending `await refresh()` never hangs.
+    generation += 1
+    flushWaiters()
     if (timer) {
       clearInterval(timer)
       timer = undefined
     }
-    target?.removeEventListener('focus', onFocus)
-    target?.removeEventListener('visibilitychange', onVisibility)
+    focusTarget?.removeEventListener('focus', onFocus)
+    visibilityTarget?.removeEventListener('visibilitychange', onVisibility)
   }
 
   return { start, refresh, revalidate, invalidate, syncHealth, dispose }

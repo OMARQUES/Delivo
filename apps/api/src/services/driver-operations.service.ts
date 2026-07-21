@@ -2,6 +2,7 @@ import type { Db } from '../db/client'
 import {
   getDriverProfile,
   listAvailableDeliveries,
+  listDriverDeliveries,
   listShiftDeliveries,
 } from './dispatch.service'
 import { listAvailableBatches, listShiftBatches } from './batch.service'
@@ -51,4 +52,17 @@ export async function getDriverOpportunities(db: Db, driverUserId: string) {
     ? await Promise.all([listAvailableDeliveries(db, driverUserId), listAvailableBatches(db, driverUserId)])
     : [[] as Awaited<ReturnType<typeof listAvailableDeliveries>>, [] as Awaited<ReturnType<typeof listAvailableBatches>>]
   return { mode: 'POOL' as const, inShift: false, available, orders, batches }
+}
+
+/**
+ * One hot delivery snapshot for the Driver screen. Active work and pending returns
+ * remain operational, while completed history stays on the existing lazy endpoint.
+ * Both datasets are independently tenant-scoped by `driverUserId` and bounded.
+ */
+export async function getDriverDeliveries(db: Db, driverUserId: string) {
+  const [active, returns] = await Promise.all([
+    listDriverDeliveries(db, driverUserId, 'active'),
+    listDriverDeliveries(db, driverUserId, 'returns'),
+  ])
+  return { active, returns }
 }

@@ -167,6 +167,40 @@ describe('driver flow via HTTP', () => {
     expect(((await done.json()) as unknown[]).length).toBe(1)
   })
 
+  it('serves one Driver-scoped hot snapshot for active work and pending returns', async () => {
+    const order = await makeRequestedOrder()
+    await req('/driver/me/availability', {
+      method: 'PATCH', body: JSON.stringify({ isAvailable: true }),
+    }, driverToken)
+    await req(`/driver/orders/${order.id}/accept`, { method: 'POST' }, driverToken)
+
+    const activeResponse = await req('/driver/deliveries/operations', {}, driverToken)
+    expect(activeResponse.status).toBe(200)
+    expect(await activeResponse.json()).toMatchObject({
+      active: [expect.objectContaining({ id: order.id })],
+      returns: [],
+    })
+
+    const otherDriver = await req('/driver/deliveries/operations', {}, driver2Token)
+    expect(otherDriver.status).toBe(200)
+    expect(await otherDriver.json()).toEqual({ active: [], returns: [] })
+
+    for (const to of ['PREPARING', 'READY']) {
+      await storeUpdateOrderStatus(testDb, storeId, order.id, to as OrderStatus, customerId)
+    }
+    await req(`/driver/orders/${order.id}/collect`, { method: 'POST' }, driverToken)
+    await req(`/driver/orders/${order.id}/fail`, {
+      method: 'POST', body: JSON.stringify({ reason: 'WRONG_ADDRESS' }),
+    }, driverToken)
+
+    const pendingReturn = await req('/driver/deliveries/operations', {}, driverToken)
+    expect(pendingReturn.status).toBe(200)
+    expect(await pendingReturn.json()).toMatchObject({
+      active: [],
+      returns: [expect.objectContaining({ id: order.id })],
+    })
+  })
+
   it('fail with reason; release returns to pool; 403 CUSTOMER role; 401 anon', async () => {
     const order = await makeRequestedOrder()
     await req(`/driver/orders/${order.id}/accept`, { method: 'POST' }, driverToken)

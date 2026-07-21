@@ -608,16 +608,20 @@ git status --short
 Inspect generated bundles/config without printing secrets. Verify only intended
 tracked files are changed and ignored env/HAR files remain untouched.
 
-### Step 6.2 — Add Smart Placement only to the staging API environment
+### Step 6.2 — Keep Smart Placement off for the optimized-code baseline
 
-After query/API reduction is green, add the schema-valid staging placement setting:
+The first optimized staging deployment must keep Placement absent/off so the code and
+query changes have a controlled baseline. After that baseline is captured, add the
+schema-valid setting only to the staging API environment:
 
 ```jsonc
 "placement": { "mode": "smart" }
 ```
 
-Keep base/local behavior unchanged. Re-run API typegen/typecheck and Wrangler dry-run.
-Placement adds no binding and must not cause generated binding-type drift.
+Keep base/local behavior unchanged. Re-run API typegen/typecheck and Wrangler dry-run,
+deploy only the API configuration change, allow analysis time, and repeat the same
+measurements. Placement adds no binding and must not cause generated binding-type
+drift. Keep it only when the comparison is neutral or beneficial.
 
 ### Step 6.3 — Stop before external mutation
 
@@ -635,10 +639,10 @@ evidence pending.
 
 Only after explicit authorization:
 
-1. Capture a sanitized baseline from the same region/browser/user flows before the
-   new deployment if one is not already available.
-2. Apply any tested forward migration, deploy API, then Web and Driver. Keep old API
-   routes until both frontend assets are live.
+1. Apply any tested forward migration, deploy API with Placement absent/off, then Web
+   and Driver. Keep old API routes until both frontend assets are live.
+2. Capture the optimized-code/Placement-off sanitized baseline from the same region,
+   browser, and user flows.
 3. With Push healthy, leave each Store/Driver/Customer operational screen visible
    beyond 60 seconds and prove no timer-backed operational requests occur.
 4. In a clean browser with Push denied/unavailable, prove one immediate load and then
@@ -651,9 +655,10 @@ Only after explicit authorization:
    external provider separately rather than hiding them in the internal metric.
 7. Inspect Hyperdrive query latency, connection latency, current origin connections,
    available slots, and waiting clients. Record counts/percentiles only.
-8. Allow Smart Placement analysis time and repeat the same samples. Inspect placement
-   status and `cf-placement` evidence when available. If materially worse, revert the
-   placement config and redeploy; do not compensate by increasing connection limits.
+8. Add staging Smart Placement, deploy the API configuration change, allow analysis
+   time, and repeat the same samples. Inspect placement status and `cf-placement`
+   evidence when available. If materially worse, revert the placement config and
+   redeploy; do not compensate by increasing connection limits.
 9. Run authorization negatives for cross-Store, cross-Driver, cross-Customer, revoked
    session, blocked account, and suspended Store.
 
@@ -700,3 +705,40 @@ Omit unchanged/generated files from `git add`.
 - [ ] Existing cached frontends continue working during the staged rollout.
 - [ ] Ignored secrets/env/HAR files remain untracked and unchanged unless the user
       explicitly asked for a local ignored env update.
+
+---
+
+## 6. Local correction and verification evidence (2026-07-21)
+
+The seven verified review divergences were corrected inline before staging:
+
+- terminal Push states now make the adaptive fallback unhealthy without forcing
+  Firebase initialization;
+- `focus` listens on `window`, while `visibilitychange` listens on `document`;
+- coalesced refresh callers await the effective trailing reload, disposal supersedes
+  in-flight commits, and Store detail refreshes have an ID/generation stale guard;
+- Driver active deliveries and pending returns use one tenant-scoped hot endpoint;
+- the public storefront resolves its active Store slug once and reuses the resolved
+  Store ID for the catalog query;
+- Smart Placement was removed from the committed staging config until the controlled
+  off/on staging comparison;
+- representative PostgreSQL evidence was collected before choosing indexes.
+
+The disposable database contained 50,000 orders, 5,000 batches, 50 Stores, 500
+Customers, and 200 Drivers. Sanitized warm plan summaries:
+
+| Query | Before | After | Decision |
+|---|---:|---:|---|
+| Driver active | 8.097 ms; 1,078 shared hits | 0.813 ms; 60 hits + 4 reads | add `(driver_id,status,created_at)` partial index |
+| Driver pending returns | 3.591 ms; 1,045 shared hits | 0.301 ms; 43 hits + 1 read | same index serves both shapes |
+| General opportunities | 19.872 ms; 1,040 shared hits | 3.566 ms; 1,023 hits + 8 reads | add partial unassigned-general-offer index |
+| Store active/history/returns | 0.293–2.551 ms | no candidate needed | retain existing Store/status index |
+| Store/general batches | 0.745–1.718 ms | no candidate needed | retain existing batch indexes |
+
+Migration `0040_odd_whizzer.sql` was applied successfully both forward onto an
+already-migrated disposable database and from scratch on a clean disposable database;
+a second migrate was a no-op success. Full local gate passed: Shared 208/208, Web
+134/134, Driver 56/56, API 1,316/1,316, plus repository typecheck, lint, build, and
+`git diff --check`. External staging migration/deploy and the controlled Placement
+comparison remain separate authorized evidence; this local evidence does not mark the
+task `DONE`.

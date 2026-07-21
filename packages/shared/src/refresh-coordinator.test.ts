@@ -5,22 +5,24 @@ import {
   type PushHealthState,
 } from './refresh-coordinator'
 
-type Listeners = Record<string, Set<EventListener>>
-
 function fakeTarget() {
-  const listeners: Listeners = { focus: new Set(), visibilitychange: new Set() }
+  const listeners = new Map<string, Set<EventListener>>()
   const target: AdaptiveRefreshTarget = {
-    addEventListener: (type, listener) => { listeners[type]!.add(listener) },
-    removeEventListener: (type, listener) => { listeners[type]!.delete(listener) },
+    addEventListener: (type, listener) => {
+      const set = listeners.get(type) ?? new Set()
+      set.add(listener)
+      listeners.set(type, set)
+    },
+    removeEventListener: (type, listener) => { listeners.get(type)?.delete(listener) },
   }
-  const dispatch = (type: 'focus' | 'visibilitychange') => {
-    for (const listener of [...listeners[type]!]) listener(new Event(type))
+  const dispatch = (type: string) => {
+    for (const listener of [...(listeners.get(type) ?? [])]) listener(new Event(type))
   }
-  const count = (type: 'focus' | 'visibilitychange') => listeners[type]!.size
+  const count = (type: string) => listeners.get(type)?.size ?? 0
   return { target, dispatch, count }
 }
 
-/** A load function whose completion the test controls, tracking generation staleness. */
+/** A load whose completion the test controls, tracking generation staleness. */
 function controllableLoad() {
   const calls: { settle: () => void; wasStale: () => boolean }[] = []
   const committed: number[] = []
@@ -40,20 +42,22 @@ function controllableLoad() {
   return { load, calls, committed }
 }
 
+const base = {
+  intervalMs: 60_000,
+  pollingEnabled: true,
+  pushHealth: (): PushHealthState => 'unknown',
+}
+
 describe('createAdaptiveRefresh', () => {
   beforeEach(() => vi.useRealTimers())
   afterEach(() => vi.useRealTimers())
 
-  const base = {
-    intervalMs: 60_000,
-    pollingEnabled: true,
-    pushHealth: (): PushHealthState => 'unknown',
-  }
-
   it('runs one initial load on start and schedules no timer while health is unknown', async () => {
     vi.useFakeTimers()
     const load = vi.fn(async () => {})
-    const controller = createAdaptiveRefresh({ ...base, load, target: fakeTarget().target, isVisible: () => true })
+    const controller = createAdaptiveRefresh({
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target, isVisible: () => true,
+    })
     await controller.start()
     expect(load).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(180_000)
@@ -65,7 +69,8 @@ describe('createAdaptiveRefresh', () => {
     vi.useFakeTimers()
     const load = vi.fn(async () => {})
     const controller = createAdaptiveRefresh({
-      ...base, load, target: fakeTarget().target, isVisible: () => true, pushHealth: () => 'unhealthy',
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => 'unhealthy',
     })
     await controller.start()
     expect(load).toHaveBeenCalledTimes(1)
@@ -80,7 +85,8 @@ describe('createAdaptiveRefresh', () => {
     vi.useFakeTimers()
     const load = vi.fn(async () => {})
     const controller = createAdaptiveRefresh({
-      ...base, load, target: fakeTarget().target, isVisible: () => false, pushHealth: () => 'unhealthy',
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => false, pushHealth: () => 'unhealthy',
     })
     await controller.start()
     await vi.advanceTimersByTimeAsync(180_000)
@@ -92,7 +98,8 @@ describe('createAdaptiveRefresh', () => {
     vi.useFakeTimers()
     const load = vi.fn(async () => {})
     const controller = createAdaptiveRefresh({
-      ...base, load, pollingEnabled: false, target: fakeTarget().target, isVisible: () => true, pushHealth: () => 'unhealthy',
+      ...base, load, pollingEnabled: false, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => 'unhealthy',
     })
     await controller.start()
     await vi.advanceTimersByTimeAsync(180_000)
@@ -105,7 +112,8 @@ describe('createAdaptiveRefresh', () => {
     const load = vi.fn(async () => {})
     let health: PushHealthState = 'unhealthy'
     const controller = createAdaptiveRefresh({
-      ...base, load, target: fakeTarget().target, isVisible: () => true, pushHealth: () => health,
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => health,
     })
     await controller.start()
     await vi.advanceTimersByTimeAsync(60_000)
@@ -122,7 +130,8 @@ describe('createAdaptiveRefresh', () => {
     const load = vi.fn(async () => {})
     let health: PushHealthState = 'healthy'
     const controller = createAdaptiveRefresh({
-      ...base, load, target: fakeTarget().target, isVisible: () => true, pushHealth: () => health,
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => health,
     })
     await controller.start()
     await vi.advanceTimersByTimeAsync(180_000)
@@ -134,33 +143,41 @@ describe('createAdaptiveRefresh', () => {
     controller.dispose()
   })
 
-  it('performs exactly one immediate revalidation when a hidden page becomes visible', async () => {
-    const { target, dispatch } = fakeTarget()
+  it('revalidates on a document visibilitychange, not a window focus target', async () => {
+    const focus = fakeTarget()
+    const visibility = fakeTarget()
     const load = vi.fn(async () => {})
     let visible = false
     const controller = createAdaptiveRefresh({
-      ...base, load, target, isVisible: () => visible, pushHealth: () => 'unhealthy',
+      ...base, load, focusTarget: focus.target, visibilityTarget: visibility.target,
+      isVisible: () => visible, pushHealth: () => 'unhealthy',
     })
     await controller.start()
     expect(load).toHaveBeenCalledTimes(1)
+    // visibilitychange is registered on the visibility target, never the focus target.
+    expect(visibility.count('visibilitychange')).toBe(1)
+    expect(focus.count('visibilitychange')).toBe(0)
+    expect(focus.count('focus')).toBe(1)
     visible = true
-    dispatch('visibilitychange')
+    visibility.dispatch('visibilitychange')
     await Promise.resolve()
     await Promise.resolve()
     expect(load).toHaveBeenCalledTimes(2)
     controller.dispose()
   })
 
-  it('coalesces focus and visibility in the same event turn into one revalidation', async () => {
-    const { target, dispatch } = fakeTarget()
+  it('coalesces a focus and a visibilitychange in the same event turn into one revalidation', async () => {
+    const focus = fakeTarget()
+    const visibility = fakeTarget()
     const load = vi.fn(async () => {})
     const controller = createAdaptiveRefresh({
-      ...base, load, target, isVisible: () => true, pushHealth: () => 'healthy',
+      ...base, load, focusTarget: focus.target, visibilityTarget: visibility.target,
+      isVisible: () => true, pushHealth: () => 'healthy',
     })
     await controller.start()
     expect(load).toHaveBeenCalledTimes(1)
-    dispatch('focus')
-    dispatch('visibilitychange')
+    focus.dispatch('focus')
+    visibility.dispatch('visibilitychange')
     await Promise.resolve()
     await Promise.resolve()
     expect(load).toHaveBeenCalledTimes(2)
@@ -170,7 +187,8 @@ describe('createAdaptiveRefresh', () => {
   it('keeps at most one in-flight load and one trailing load under a burst', async () => {
     const { load, calls } = controllableLoad()
     const controller = createAdaptiveRefresh({
-      ...base, load, target: fakeTarget().target, isVisible: () => true, pushHealth: () => 'healthy',
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => 'healthy',
     })
     void controller.start()
     await Promise.resolve()
@@ -191,10 +209,35 @@ describe('createAdaptiveRefresh', () => {
     controller.dispose()
   })
 
+  it('resolves a coalesced refresh only after the trailing run completes', async () => {
+    const { load, calls } = controllableLoad()
+    const controller = createAdaptiveRefresh({
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => 'healthy',
+    })
+    void controller.start()
+    await Promise.resolve()
+    expect(calls.length).toBe(1)
+    let resolved = false
+    const pending = controller.refresh().then(() => { resolved = true })
+    await Promise.resolve()
+    expect(resolved).toBe(false)
+    calls[0]!.settle()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(calls.length).toBe(2)
+    expect(resolved).toBe(false)
+    calls[1]!.settle()
+    await pending
+    expect(resolved).toBe(true)
+    controller.dispose()
+  })
+
   it('prevents an older in-flight load from overwriting state after invalidate', async () => {
     const { load, calls, committed } = controllableLoad()
     const controller = createAdaptiveRefresh({
-      ...base, load, target: fakeTarget().target, isVisible: () => true, pushHealth: () => 'healthy',
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => 'healthy',
     })
     void controller.start()
     await Promise.resolve()
@@ -206,10 +249,25 @@ describe('createAdaptiveRefresh', () => {
     controller.dispose()
   })
 
+  it('supersedes an in-flight load on dispose so it cannot commit', async () => {
+    const { load, calls, committed } = controllableLoad()
+    const controller = createAdaptiveRefresh({
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => 'healthy',
+    })
+    void controller.start()
+    await Promise.resolve()
+    controller.dispose()
+    calls[0]!.settle()
+    await Promise.resolve()
+    expect(committed).toEqual([])
+  })
+
   it('commits a load whose generation was never superseded', async () => {
     const { load, calls, committed } = controllableLoad()
     const controller = createAdaptiveRefresh({
-      ...base, load, target: fakeTarget().target, isVisible: () => true, pushHealth: () => 'healthy',
+      ...base, load, focusTarget: fakeTarget().target, visibilityTarget: fakeTarget().target,
+      isVisible: () => true, pushHealth: () => 'healthy',
     })
     void controller.start()
     await Promise.resolve()
@@ -219,18 +277,21 @@ describe('createAdaptiveRefresh', () => {
     controller.dispose()
   })
 
-  it('removes listeners and clears the timer on dispose', async () => {
+  it('removes focus and visibility listeners and clears the timer on dispose', async () => {
     vi.useFakeTimers()
-    const { target, count } = fakeTarget()
+    const focus = fakeTarget()
+    const visibility = fakeTarget()
     const load = vi.fn(async () => {})
     const controller = createAdaptiveRefresh({
-      ...base, load, target, isVisible: () => true, pushHealth: () => 'unhealthy',
+      ...base, load, focusTarget: focus.target, visibilityTarget: visibility.target,
+      isVisible: () => true, pushHealth: () => 'unhealthy',
     })
     await controller.start()
-    expect(count('focus') + count('visibilitychange')).toBeGreaterThan(0)
+    expect(focus.count('focus')).toBe(1)
+    expect(visibility.count('visibilitychange')).toBe(1)
     controller.dispose()
-    expect(count('focus')).toBe(0)
-    expect(count('visibilitychange')).toBe(0)
+    expect(focus.count('focus')).toBe(0)
+    expect(visibility.count('visibilitychange')).toBe(0)
     await vi.advanceTimersByTimeAsync(180_000)
     expect(load).toHaveBeenCalledTimes(1)
   })

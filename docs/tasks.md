@@ -1952,39 +1952,45 @@ evidence pass.
 - [x] Store order and batch lists have bounded query counts independent of result
       size; Customer/Store detail reads minimize sequential dependency waves without
       changing authorization or response semantics.
-- [~] Query-shape tests exist; no new index was added. At the stated 5,000–10,000
-      orders/month target the operational tables hold only a few thousand rows, where
-      the planner favors fast sequential scans, so no index is justified yet. Trigger
-      for revisiting: `EXPLAIN (ANALYZE, BUFFERS)` on a representative disposable
-      database showing a scan/sort that a candidate index removes. No migration added.
+- [x] Query-shape tests and representative `EXPLAIN (ANALYZE, BUFFERS)` evidence
+      exist. On 50,000 disposable orders, the partial Driver index reduced active
+      reads from 8.097 ms/1,078 shared hits to 0.813 ms/60 hits + 4 reads and pending
+      returns from 3.591 ms/1,045 hits to 0.301 ms/43 hits + 1 read. The partial
+      general-offer index reduced opportunities from 19.872 ms/1,040 hits to
+      3.566 ms/1,023 hits + 8 reads. Existing Store/batch indexes remained sufficient;
+      no speculative indexes were added. Migration `0040_odd_whizzer.sql` passed on
+      clean and already-migrated disposable databases.
 - [ ] After warm-up in staging, operational GET snapshots target P95 <= 750 ms and
       internal mutations target P95 <= 1.5 s (pending staging). Entry into a screen
       performs at most two screen-owned API calls — satisfied by construction (Store
       orders = 1 snapshot; Driver = layout context + one screen read); P95 pending.
-- [~] Smart Placement is schema-validated (`placement.mode ∈ [off, smart]`) and passes
-      the API staging `wrangler deploy --dry-run` with no binding drift; the controlled
-      before/after staging smoke and Hyperdrive metric inspection remain pending.
+- [~] Smart Placement is schema-valid, but is intentionally absent from the committed
+      staging config so the first optimized deployment provides a Placement-off
+      baseline. The controlled off/on smoke and Hyperdrive metric inspection remain
+      pending; it must not be enabled before that baseline.
 - [~] Focused suites and full typecheck/lint/test/build pass locally; web/driver
       `build:staging` + their Wrangler dry-runs and sanitized HAR remain pending
       (require the user-owned local `.env.staging` and an authorized deployment).
 
 **Verification evidence (local, 2026-07-21):** Executed inline in the primary agent on
 branch `feat/event-first-performance`. RED→GREEN was observed for the new shared
-`refresh-coordinator`, Push health, and the single-statement live principal; full
-suites pass — Shared 206/206, Web 126/126, Driver 51/51, API 1,315/1,315. Repository
-`pnpm typecheck`, `pnpm lint`, `pnpm test`, and `pnpm build` pass; `git diff --check`
-is clean. `apps/api` `wrangler deploy --env staging --dry-run` succeeds with staging
-Smart Placement enabled and no binding-type drift (`worker-configuration.d.ts`
-unchanged). Commits: `fdbe2ee` (adaptive fallback), `bc3337a` (live tenant validation),
-`99a40a7` (Store snapshots), `1989282` (Driver reads), `1231bff` (bounded reads), plus
-this closure. User-owned ignored env/HAR files were left untracked and unchanged.
+`refresh-coordinator`, Push health, single-statement live principal, Store/Driver hot
+snapshots, stale-result suppression, and combined public storefront. Review
+corrections cover terminal Push states, the correct visibility event target,
+trailing-refresh await semantics, teardown invalidation, Store detail races, one-call
+Driver deliveries, one Store slug resolution, representative query plans, and a
+Placement-off baseline. Full suites pass — Shared 208/208, Web 134/134, Driver 56/56,
+API 1,316/1,316. Repository `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`,
+and `git diff --check` pass. Migration `0040_odd_whizzer.sql` passed forward, clean,
+and no-op reapplication checks. User-owned env/HAR files were not staged or modified
+by the correction work.
 
-**Verification evidence still required (blocker: no authorized staging deployment and
-no local `.env.staging`):** web/driver `build:staging` and their Wrangler dry-runs;
-authorized staging deploy (API, then Web and Driver, keeping old routes until both
-frontends are live); pre/post-Placement sanitized HAR with at least 30 warmed
-operational samples per flow; Push-healthy zero-polling and Push-unhealthy 60-second
-fallback capture; Hyperdrive pool/slot observations; staging authorization negatives.
+**Verification evidence still required:** web/driver `build:staging` and their Wrangler
+dry-runs; authorized staging migration/deploy (API with Placement off, then Web and
+Driver, keeping old routes until both frontends are live); Placement-off/Smart
+Placement sanitized HAR with at least 30 warmed operational samples per flow;
+Push-healthy zero-polling and Push-unhealthy 60-second fallback capture; Hyperdrive
+pool/slot observations; staging authorization negatives.
 Do not mark `DONE` — and do not supersede `PERF-POLL-01` or update `CODE-MAINT-01` —
 until this staging evidence passes.
 

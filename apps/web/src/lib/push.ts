@@ -47,9 +47,32 @@ const AUDIENCE = {
 let runtimePromise: Promise<Runtime> | null = null
 const lifecycleInstances = new Map<WebPushAudience, PushLifecycle>()
 const lifecyclePromises = new Map<WebPushAudience, Promise<PushLifecycle>>()
-/** Health observers registered before the (firebase-loading) lifecycle exists. */
-const pendingHealthAttachers = new Map<WebPushAudience, Set<(instance: PushLifecycle) => void>>()
 let activeAudience: WebPushAudience | null = null
+
+// Single observable Push-health surface per audience. The lifecycle (when created)
+// feeds it its registration/subscription-loss health; the controller feeds it the
+// terminal short-circuit results (unconfigured/unsupported/denied) that occur before
+// any lifecycle exists. `unknown` therefore survives only during preparation/registration.
+const audienceHealth = new Map<WebPushAudience, PushHealthState>()
+const audienceHealthListeners = new Map<WebPushAudience, Set<(state: PushHealthState) => void>>()
+
+function currentHealth(audience: WebPushAudience): PushHealthState {
+  return audienceHealth.get(audience) ?? 'unknown'
+}
+function publishHealth(audience: WebPushAudience, state: PushHealthState): void {
+  if (currentHealth(audience) === state) return
+  audienceHealth.set(audience, state)
+  for (const listener of [...(audienceHealthListeners.get(audience) ?? [])]) {
+    try { listener(state) } catch { /* listener isolation */ }
+  }
+}
+function publishResultHealth(audience: WebPushAudience, result: PushLifecycleResult): void {
+  publishHealth(audience, result === 'ok' ? 'healthy' : 'unhealthy')
+}
+function publishReadinessHealth(audience: WebPushAudience, readiness: PushReadiness): void {
+  // 'ready' means still preparing — health stays as-is until a registration result.
+  if (readiness !== 'ready') publishHealth(audience, 'unhealthy')
+}
 
 const values = () => ({
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() ?? '',
@@ -174,11 +197,12 @@ async function lifecycle(audience: WebPushAudience): Promise<PushLifecycle> {
     pending = createDependencies(audience).then((dependencies) => {
       const created = createPushLifecycle(dependencies)
       lifecycleInstances.set(audience, created)
-      const attachers = pendingHealthAttachers.get(audience)
-      if (attachers) {
-        pendingHealthAttachers.delete(audience)
-        for (const attach of attachers) attach(created)
-      }
+      // Forward the lifecycle's health (registration result + subscription loss) into
+      // the single audience hub. Emits current immediately, so it never regresses to
+      // an unknown that would hide a prior terminal short-circuit.
+      created.subscribeHealth((state) => {
+        if (state !== 'unknown') publishHealth(audience, state)
+      })
       return created
     })
     lifecyclePromises.set(audience, pending)
@@ -198,13 +222,17 @@ export function webPushFor(audience: WebPushAudience): WebPushController {
   if (existing) return existing
   const controller: WebPushController = {
     prepare: async () => {
-      if (!pushConfigured()) return 'off'
+      // Unconfigured Push is a terminal 'off' — publish unhealthy so the fallback runs.
+      if (!pushConfigured()) { publishHealth(audience, 'unhealthy'); return 'off' }
+      if (!supported()) { publishHealth(audience, 'unhealthy'); return 'unsupported' }
       activateAudience(audience)
-      return (await lifecycle(audience)).prepare()
+      const readiness = await (await lifecycle(audience)).prepare()
+      publishReadinessHealth(audience, readiness)
+      return readiness
     },
-    enable: () => {
-      if (!pushConfigured()) return Promise.resolve('off')
-      if (!supported()) return Promise.resolve('unsupported')
+    enable: async () => {
+      if (!pushConfigured()) { publishHealth(audience, 'unhealthy'); return 'off' }
+      if (!supported()) { publishHealth(audience, 'unhealthy'); return 'unsupported' }
       activateAudience(audience)
       const permission = Notification.permission
       let permissionPromise: Promise<NotificationPermission>
@@ -213,41 +241,40 @@ export function webPushFor(audience: WebPushAudience): WebPushController {
           ? Notification.requestPermission()
           : Promise.resolve(permission)
       } catch {
-        return Promise.resolve('registration-failed')
+        publishHealth(audience, 'unhealthy')
+        return 'registration-failed'
       }
-      return lifecycle(audience).then((instance) => instance.activateFromGesture(permissionPromise))
+      const result = await (await lifecycle(audience)).activateFromGesture(permissionPromise)
+      publishResultHealth(audience, result)
+      return result
     },
     refresh: async () => {
-      if (!pushConfigured()) return 'off'
+      if (!pushConfigured()) { publishHealth(audience, 'unhealthy'); return 'off' }
+      if (!supported()) { publishHealth(audience, 'unhealthy'); return 'unsupported' }
       activateAudience(audience)
-      return (await lifecycle(audience)).refreshGranted()
+      const result = await (await lifecycle(audience)).refreshGranted()
+      publishResultHealth(audience, result)
+      return result
     },
     disable: async () => {
       const instance = await lifecycle(audience)
       await instance.disable()
+      publishHealth(audience, 'unhealthy')
       if (activeAudience === audience) activeAudience = null
     },
     stopForeground: () => {
       lifecycleInstances.get(audience)?.stopForeground()
       if (activeAudience === audience) activeAudience = null
     },
-    health: () => lifecycleInstances.get(audience)?.getHealth() ?? 'unknown',
+    health: () => currentHealth(audience),
     subscribeHealth: (listener) => {
-      const existing = lifecycleInstances.get(audience)
-      if (existing) return existing.subscribeHealth(listener)
-      // Observe without forcing lazy (firebase-loading) lifecycle creation.
-      let inner: (() => void) | undefined
-      let active = true
-      const attach = (instance: PushLifecycle) => { if (active) inner = instance.subscribeHealth(listener) }
-      const attachers = pendingHealthAttachers.get(audience) ?? new Set()
-      attachers.add(attach)
-      pendingHealthAttachers.set(audience, attachers)
-      listener('unknown')
-      return () => {
-        active = false
-        pendingHealthAttachers.get(audience)?.delete(attach)
-        inner?.()
-      }
+      // Observe the single audience hub without forcing lazy (firebase-loading)
+      // lifecycle creation. The hub already carries any terminal short-circuit state.
+      const listeners = audienceHealthListeners.get(audience) ?? new Set()
+      listeners.add(listener)
+      audienceHealthListeners.set(audience, listeners)
+      listener(currentHealth(audience))
+      return () => { audienceHealthListeners.get(audience)?.delete(listener) }
     },
   }
   controllers.set(audience, controller)
