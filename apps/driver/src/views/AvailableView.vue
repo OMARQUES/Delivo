@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { installFocusRevalidation, operationalPollingEnabled } from '@delivery/shared'
+import {
+  installFocusRevalidation,
+  operationalPollingEnabled,
+  operationalPollingIntervalMs,
+} from '@delivery/shared'
 import { formatBRL } from '@delivery/shared/constants'
 import { api } from '../lib/api'
 
@@ -45,6 +49,9 @@ let known = new Set<string>()
 let firstLoad = true
 let disposeFocusRevalidation: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
+const pollingIntervalMs = operationalPollingIntervalMs(
+  import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
+)
 
 function beep() {
   try {
@@ -100,7 +107,7 @@ onMounted(() => {
   void load()
   disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
   window.addEventListener('delivery:push', onPush)
-  if (pollingEnabled) timer = setInterval(load, 1_000)
+  if (pollingEnabled) timer = setInterval(load, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)

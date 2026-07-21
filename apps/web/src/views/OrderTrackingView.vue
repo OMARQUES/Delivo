@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { installFocusRevalidation, operationalPollingEnabled } from '@delivery/shared'
+import {
+  installFocusRevalidation,
+  operationalPollingEnabled,
+  operationalPollingIntervalMs,
+} from '@delivery/shared'
 import { formatBRL, ORDER_STATUS_LABELS, type OrderStatus } from '@delivery/shared/constants'
 import { api } from '../lib/api'
 import CustomerPushControl from '../components/CustomerPushControl.vue'
@@ -64,6 +68,9 @@ let clockTimer: ReturnType<typeof setInterval> | undefined
 let loadInFlight: Promise<void> | null = null
 let disposeFocusRevalidation: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
+const pollingIntervalMs = operationalPollingIntervalMs(
+  import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
+)
 
 const STEPS: OrderStatus[] = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'DELIVERED']
 
@@ -91,7 +98,7 @@ onMounted(() => {
   load()
   window.addEventListener('delivery:push', onCustomerPush)
   disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
-  if (pollingEnabled) timer = setInterval(load, 1_000)
+  if (pollingEnabled) timer = setInterval(load, pollingIntervalMs)
   clockTimer = setInterval(() => (now.value = Date.now()), 1000)
 })
 onBeforeUnmount(() => {

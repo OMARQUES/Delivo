@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./constants": "./src/constants.ts",
+    "./polling": "./src/polling.ts",
     "./schemas": "./src/schemas.ts",
     "./staging-env": "./src/staging-env.ts"
   },

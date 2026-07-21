@@ -5,7 +5,11 @@ import { presentPushResult, pushPresentationMessage, type PushPresentationState 
 import { api } from '../lib/api'
 import { enablePush, preparePush, pushConfigured, refreshPushRegistration, stopPushForegroundListener } from '../lib/push'
 import { useAuthStore } from '../stores/auth'
-import { findStartOccurrence, operationalPollingEnabled } from '@delivery/shared'
+import {
+  findStartOccurrence,
+  operationalPollingEnabled,
+  operationalPollingIntervalMs,
+} from '@delivery/shared'
 import { formatBRL } from '@delivery/shared/constants'
 
 const auth = useAuthStore()
@@ -34,6 +38,9 @@ const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | undefined
 let syncClock: ReturnType<typeof setInterval> | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
+const pollingIntervalMs = operationalPollingIntervalMs(
+  import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
+)
 
 async function loadShift() {
   const [active, allLinks, pendingAuthorizations, recent] = await Promise.all([
@@ -146,7 +153,7 @@ onMounted(async () => {
     // token invalido: guard resolve na proxima navegacao.
   }
   clock = setInterval(() => { now.value = Date.now() }, 1_000)
-  if (pollingEnabled) syncClock = setInterval(() => { void loadShift() }, 15_000)
+  if (pollingEnabled) syncClock = setInterval(() => { void loadShift() }, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
   if (clock) clearInterval(clock)

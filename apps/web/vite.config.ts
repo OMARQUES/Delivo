@@ -1,3 +1,4 @@
+import { operationalPollingIntervalMs } from '@delivery/shared/polling'
 import { assertStagingPublicEnv } from '@delivery/shared/staging-env'
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -8,6 +9,8 @@ export default defineConfig(({ mode }) => {
   assertStagingPublicEnv(mode, env, {
     VITE_API_URL: 'workers-url',
     VITE_TURNSTILE_SITE_KEY: 'non-empty',
+    VITE_OPERATIONAL_POLL_INTERVAL_MS: 'non-empty',
   })
+  operationalPollingIntervalMs(env.VITE_OPERATIONAL_POLL_INTERVAL_MS)
   return { plugins: [vue(), tailwindcss()] }
 })

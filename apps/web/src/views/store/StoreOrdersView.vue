@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { installFocusRevalidation, operationalPollingEnabled } from '@delivery/shared'
+import {
+  installFocusRevalidation,
+  operationalPollingEnabled,
+  operationalPollingIntervalMs,
+} from '@delivery/shared'
 import {
   BATCH_STATUS_LABELS,
   formatBRL,
@@ -96,6 +100,9 @@ let firstLoad = true
 let disposeFocusRevalidation: (() => void) | undefined
 let evidenceGeneration = 0
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
+const pollingIntervalMs = operationalPollingIntervalMs(
+  import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
+)
 async function syncEvidence(rows: OrderRow[]) {
   const generation = ++evidenceGeneration
   const descriptors = rows.flatMap((row) => row.returnEvidence ?? [])
@@ -198,7 +205,7 @@ onMounted(() => {
   void load()
   disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
   window.addEventListener('delivery:push', onStorePush)
-  if (pollingEnabled) timer = setInterval(load, 1_000)
+  if (pollingEnabled) timer = setInterval(load, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)

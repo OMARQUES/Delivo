@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { installFocusRevalidation, operationalPollingEnabled } from '@delivery/shared'
+import {
+  installFocusRevalidation,
+  operationalPollingEnabled,
+  operationalPollingIntervalMs,
+} from '@delivery/shared'
 import {
   DELIVERY_FAIL_REASONS,
   DELIVERY_FAIL_REASON_LABELS,
@@ -67,6 +71,9 @@ let loadInFlight: Promise<void> | null = null
 let trailingLoad = false
 let disposeFocusRevalidation: (() => void) | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
+const pollingIntervalMs = operationalPollingIntervalMs(
+  import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
+)
 const evidenceUrls = ref<Record<string, string>>({})
 let evidenceGeneration = 0
 
@@ -133,7 +140,7 @@ onMounted(() => {
   void load()
   disposeFocusRevalidation = installFocusRevalidation(() => load(), window)
   window.addEventListener('delivery:push', onPush)
-  if (pollingEnabled) timer = setInterval(load, 1_000)
+  if (pollingEnabled) timer = setInterval(load, pollingIntervalMs)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)

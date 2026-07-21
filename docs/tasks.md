@@ -1795,7 +1795,7 @@ suite and the full `pnpm test` gate pass.
 
 ### PERF-POLL-01 — Configurable operational polling safety net
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P1 before broader public-staging testing
 **Origin:** public staging Store/Driver HAR review on 2026-07-21; extracted from
 the polling sub-scope of `CODE-MAINT-01`.
@@ -1826,20 +1826,24 @@ refactor.
 
 **Acceptance criteria:**
 
-- [ ] All six network-backed operational timers consume the shared interval from
+- [x] All six network-backed operational timers consume the shared interval from
       `VITE_OPERATIONAL_POLL_INTERVAL_MS`; no component embeds its own interval.
-- [ ] Missing configuration uses 10 seconds outside the staging gate; malformed,
+- [x] Missing configuration uses 10 seconds outside the staging gate; malformed,
       fractional, below-minimum, or above-maximum values are rejected.
-- [ ] Staging builds require the variable and deploy with `10000`; Push and
+- [x] Staging builds require the variable and deploy with `10000`; Push and
       focus/visibility refresh remain immediate and polling-disable smoke remains
       supported.
-- [ ] Visual clocks/countdowns retain their one-second behavior without network
+- [x] Visual clocks/countdowns retain their one-second behavior without network
       requests.
 - [ ] Focused tests, full typecheck/lint/test/build, both staging builds/dry-runs,
       public reachability, and a sanitized post-deploy request-cadence check pass.
 
-**Verification evidence:** implementation authorized; pending TDD, gates, deploy,
-and post-deploy smoke.
+**Verification evidence:** shared parser RED was observed, then Shared 188/188,
+Web 121/121, Driver 48/48, and API 1,297/1,297 tests passed. Repository typecheck,
+lint, build, both staging builds, both frontend Wrangler dry-runs, and
+`git diff --check` passed. Source inspection confirms the six network timers use
+the shared interval while four one-second literals remain UI-only clocks/countdowns.
+Public Web/Driver deploy and sanitized post-deploy cadence evidence remain.
 
 ### CODE-MAINT-01 — Consolidate duplicated operational helpers
 
