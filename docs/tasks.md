@@ -1843,7 +1843,11 @@ Web 121/121, Driver 48/48, and API 1,297/1,297 tests passed. Repository typechec
 lint, build, both staging builds, both frontend Wrangler dry-runs, and
 `git diff --check` passed. Source inspection confirms the six network timers use
 the shared interval while four one-second literals remain UI-only clocks/countdowns.
-Public Web/Driver deploy and sanitized post-deploy cadence evidence remain.
+Web version `d527c27c-4e69-4fa3-93ff-a7865c0b32a0` and Driver version
+`71c78348-dbb8-42be-a471-77d2ec62e431` were deployed with the explicit `10000`
+staging value; both public URLs returned HTTP 200 and referenced the exact asset
+hashes produced by those builds. A short authenticated HAR confirming the
+approximately 10-second fallback request cadence remains before `DONE`.
 
 ### CODE-MAINT-01 — Consolidate duplicated operational helpers
 
