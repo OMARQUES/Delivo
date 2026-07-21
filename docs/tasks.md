@@ -1793,6 +1793,54 @@ restored afterward; no other offer test regresses.
 `2026-07-18T12:00:00Z` for that case and restores real timers afterward; the offers
 suite and the full `pnpm test` gate pass.
 
+### PERF-POLL-01 — Configurable operational polling safety net
+
+**Status:** `IN_PROGRESS`
+**Priority:** P1 before broader public-staging testing
+**Origin:** public staging Store/Driver HAR review on 2026-07-21; extracted from
+the polling sub-scope of `CODE-MAINT-01`.
+
+**Objective:** stop one-second operational polling from continuously occupying
+the API while preserving Push, focus/visibility refresh, and polling convergence.
+
+**Approved decisions:** one public frontend variable,
+`VITE_OPERATIONAL_POLL_INTERVAL_MS`, controls every network-backed operational
+poll in Web and Driver. Staging uses `10000` ms. A shared parser owns validation
+and the safe 10-second default; values must be integer milliseconds from 1,000
+through 300,000. Pure UI clocks/countdowns remain at one second because they do
+not perform network I/O. `VITE_DISABLE_POLLING=true` still disables the operational
+timers for isolated Push smoke.
+
+**Scope:** Store orders, Store driver management, Customer order tracking, Driver
+availability, Driver deliveries, and Driver shift synchronization; shared parser
+and tests; Web/Driver staging env validation/templates; ignored local/staging env
+values; Web/Driver rebuild and public staging deploy. No API/database/provider
+change, new scheduling service, Push behavior change, or unrelated performance
+refactor.
+
+**Dependencies:** existing Push/focus convergence and
+`operationalPollingEnabled`; current public test staging.
+
+**Implementation plan:**
+[`2026-07-21-configurable-operational-polling.md`](superpowers/plans/2026-07-21-configurable-operational-polling.md).
+
+**Acceptance criteria:**
+
+- [ ] All six network-backed operational timers consume the shared interval from
+      `VITE_OPERATIONAL_POLL_INTERVAL_MS`; no component embeds its own interval.
+- [ ] Missing configuration uses 10 seconds outside the staging gate; malformed,
+      fractional, below-minimum, or above-maximum values are rejected.
+- [ ] Staging builds require the variable and deploy with `10000`; Push and
+      focus/visibility refresh remain immediate and polling-disable smoke remains
+      supported.
+- [ ] Visual clocks/countdowns retain their one-second behavior without network
+      requests.
+- [ ] Focused tests, full typecheck/lint/test/build, both staging builds/dry-runs,
+      public reachability, and a sanitized post-deploy request-cadence check pass.
+
+**Verification evidence:** implementation authorized; pending TDD, gates, deploy,
+and post-deploy smoke.
+
 ### CODE-MAINT-01 — Consolidate duplicated operational helpers
 
 **Status:** `PROPOSED`
