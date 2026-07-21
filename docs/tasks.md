@@ -1562,7 +1562,7 @@ operational scale.
 
 ### STAGING-REFRESH-01 — Bring public test staging to current main
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P0 before claiming current features work in staging
 **Dependencies:** cancellation program when completed, security P0 tasks selected
 for the next staging gate, and the `PAY-LIVE-01` ingress decision if external
@@ -1607,6 +1607,17 @@ credentials, and data remain disposable and production stays blocked.
       cron, cancellation, handoff, upload, push, and sanitized-log smoke.
 - [ ] Record current worker versions, source commit, migration range, PASS/FAIL,
       and no PII/secrets in the staging runbook and this ledger.
+
+**Progress evidence (2026-07-20):** staging Web and Driver ignored env files were
+aligned with the working local public configuration while retaining exact staging
+URLs and enabling polling fallback. API public vars and generated binding types
+were updated; API typecheck, both staging builds, all three Wrangler dry-runs, and
+`git diff --check` passed. Twelve required API secret names were synchronized in
+one Cloudflare secret change (active version
+`73f54b8c-22e4-49ce-b0ac-36edaa68c744`) without printing values. The current
+Cloudflare OAuth session cannot manage Access (`403`), so removing the Access
+application remains a dashboard action. No current Neon owner URI is stored
+locally, so destructive database refresh, grants, deploy, and smoke remain pending.
 
 ### PROD-INFRA-01 — Separate production infrastructure
 
