@@ -6,8 +6,8 @@
 
 **Last reviewed:** 2026-07-20
 **Current branch at review:** `main`
-**Production status:** blocked; private staging and Mercado Pago sandbox are not
-production authorization.
+**Production status:** blocked; public test staging and Mercado Pago sandbox are
+not production authorization.
 
 ## Execution authorization
 
@@ -91,7 +91,7 @@ These decisions are already approved and must not be silently changed.
    an owned domain.
 3. `FLOW-COMMS-01` and `DSP-LIVE-02` — multi-role coordination and delivery
    visibility required before a broader Driver/Store pilot.
-4. `STAGING-REFRESH-01` — promote the current schema/application to private
+4. `STAGING-REFRESH-01` — promote the current schema/application to public test
    staging only after its dependencies pass.
 5. Remaining Store capacity, service-area, finance, identity, tenancy,
    operations, edge, convenience, and production tasks.
@@ -1560,17 +1560,38 @@ Do not log payment, order, provider-resource, user, or amendment identifiers;
 aggregate stage, failure class, count, and age are sufficient for this project's
 operational scale.
 
-### STAGING-REFRESH-01 — Bring private staging to current main
+### STAGING-REFRESH-01 — Bring public test staging to current main
 
-**Status:** `BLOCKED`
+**Status:** `IN_PROGRESS`
 **Priority:** P0 before claiming current features work in staging
 **Dependencies:** cancellation program when completed, security P0 tasks selected
 for the next staging gate, and the `PAY-LIVE-01` ingress decision if external
 webhooks are included.
+**Implementation plan:**
+[`2026-07-20-public-staging-refresh-implementation.md`](superpowers/plans/2026-07-20-public-staging-refresh-implementation.md)
 
 **Context:** existing private-staging evidence covers the earlier identity build
-through migrations `0000`–`0025`. It does not prove the current payment and
-cancellation schema/application now present on `main`.
+through migrations `0000`–`0025`. It does not prove the current schema/application
+now present on `main`. On 2026-07-20 the user explicitly replaced the private
+Access boundary with public test staging so invited testers are not blocked by
+Cloudflare Access. This is a test environment only; ADMIN credentials, provider
+credentials, and data remain disposable and production stays blocked.
+
+**Approved decisions (2026-07-20):**
+
+- Publish the exact three existing `workers.dev` staging hostnames without a
+  Cloudflare Access application or alternate preview URL.
+- Reuse the current local test configuration for Firebase, Turnstile, Resend,
+  password/handoff secrets, and Mercado Pago sandbox; never commit secret values.
+- Destructively recreate the disposable Neon staging database, rerun every current
+  migration, recreate/regrant the runtime role, and update Hyperdrive credentials
+  only when the reset rotates them.
+- Seed the same fixed local demo identities into staging. Their credentials are
+  test-only and the environment contains no real customer data.
+- Keep frontend polling enabled as the public-test fallback while push remains
+  best effort.
+- Money-only checkout is sufficient for the first public smoke; Mercado Pago
+  sandbox validation remains a separate follow-up and does not block this deploy.
 
 **Acceptance criteria:**
 
@@ -1578,10 +1599,12 @@ cancellation schema/application now present on `main`.
       disposable staging data policy, and migrate with the owner role.
 - [ ] Reapply and verify runtime least privilege after schema changes.
 - [ ] Update Hyperdrive only if a credential/schema reset requires it.
-- [ ] Deploy exact current commits behind the existing Access boundary with no
-      alternate unprotected URL.
-- [ ] Repeat unauthenticated Access negatives, CORS, identity, current Orders,
-      R2, cron, cancellation, and sanitized-log smoke.
+- [ ] Remove the existing Access application/routes from all three exact staging
+      hostnames and prove an unauthenticated browser/curl can reach each app.
+- [ ] Deploy exact current commits to the three approved hostnames with preview
+      URLs disabled.
+- [ ] Repeat public reachability, exact CORS, identity, current cash Orders, R2,
+      cron, cancellation, handoff, upload, push, and sanitized-log smoke.
 - [ ] Record current worker versions, source commit, migration range, PASS/FAIL,
       and no PII/secrets in the staging runbook and this ledger.
 
