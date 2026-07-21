@@ -1849,6 +1849,128 @@ staging value; both public URLs returned HTTP 200 and referenced the exact asset
 hashes produced by those builds. A short authenticated HAR confirming the
 approximately 10-second fallback request cadence remains before `DONE`.
 
+**Planned supersession:** `PERF-REALTIME-02` replaces the fixed periodic behavior
+with an event-first adaptive fallback and also removes the redundant HTTP/SQL work
+that this interval exposed. Keep this entry as historical deployment evidence until
+that task is implemented and verified; do not mark either task `DONE` from plan-only
+work.
+
+### PERF-REALTIME-02 — Event-first operational reads and bounded fallback
+
+**Status:** `READY`
+**Priority:** P1 before expanding the public staging pilot.
+**Origin:** public staging Store/Driver HAR review and the 2026-07-21 follow-up
+audit after `PERF-POLL-01` was deployed.
+
+**Objective:** make Push plus focus/visibility revalidation the primary convergence
+path, retain a bounded polling safety net only when Push is unhealthy, and remove
+redundant frontend requests and PostgreSQL query amplification from the Store,
+Driver, and Customer operational flows.
+
+**Observed root causes:** the pre-`PERF-POLL-01` Store HAR showed each refresh
+launching active/done/returns orders, batches, and shifts concurrently, with the UI
+waiting for the slowest response. Driver availability duplicated profile and active
+shift reads between its persistent layout and child route. API inspection found two
+sequential live-session queries on every authenticated request, redundant Store
+ownership lookups despite a validated `storeId`, per-order first-purchase lookups,
+and per-batch order lookups. Those HTTP/SQL fan-outs can occupy the five-connection
+Hyperdrive origin limit and compound database round-trip latency; this is not evidence
+of a fixed Cloudflare or Neon platform ceiling.
+
+**Approved decisions:**
+
+- Push, authoritative mutation responses, and `focus`/visible
+  `visibilitychange` are the primary update mechanisms.
+- Polling is adaptive: zero polling after Push permission, service-worker/
+  subscription setup, and backend device registration all succeed. If Push is
+  denied, unsupported, unavailable, or registration fails, visible pages use one
+  60-second fallback interval. Hidden pages never poll and revalidate immediately
+  when visible. A later successful Push registration stops fallback polling.
+  `VITE_DISABLE_POLLING=true` remains a hard-off test mode.
+- Store hot data is one operational snapshot. Recent completed history is loaded
+  only when its disclosure is opened; pending returns remain hot operational data.
+  Store driver management receives its own bounded snapshot instead of repeated
+  driver/shift requests.
+- Driver profile/shift context is shared for the session; opportunities are one
+  bounded read; active deliveries and pending returns remain hot, while completed
+  history is loaded only when opened. Links, authorizations, and recent shifts are
+  refreshed by initial load, relevant Push, focus, or mutation rather than a timer.
+- Financial, assignment, status, cancellation, handoff, and delivery transitions
+  are not optimistic. Mutations return authoritative state when practical; otherwise
+  the client performs exactly one targeted operational revalidation. Delayed or
+  duplicate Push may revalidate but cannot overwrite newer state.
+- Frontend profile state may be reused inside the current session, but backend live
+  user, Store, token-version, and refresh-family checks remain mandatory on every
+  authenticated request. The checks may be expressed in one SQL statement; no TTL
+  auth cache may delay revocation.
+- Add only indexes justified by the implemented query shapes and `EXPLAIN` evidence.
+  Do not increase the Hyperdrive origin limit unless post-change metrics still show
+  waiting clients or exhausted slots.
+- Enable staging Smart Placement only after code/query reduction, then compare the
+  same smoke before and after. Keep it only if neutral or beneficial; it has no
+  separate Cloudflare feature charge and remains subject to ordinary Workers usage.
+
+**Scope:** shared Push-health/adaptive-polling policy; the six existing operational
+poll consumers; Store operations and driver-management snapshots; Driver context,
+opportunities, active-delivery/return reads, and lazy history; Customer tracking
+read-query wave reduction; removal of duplicate `/me`, shift, Store-owner, and
+session queries; set-based order/batch reads; a combined public Store catalog read;
+targeted PostgreSQL indexes when proven; staging Smart Placement; frontend/API
+contract, authorization, concurrency, query-result, and cadence tests; sanitized
+before/after HAR and Hyperdrive evidence.
+
+**Non-scope:** WebSockets, SSE, Durable Objects, Queues, Redis/KV caching, materialized
+views, speculative sharding, changing payment/provider behavior, broad pagination or
+visual redesign, weakening session revocation, increasing Hyperdrive limits without
+evidence, or completing unrelated `CODE-MAINT-01` refactors.
+
+**Dependencies:** functioning Customer/Store/Driver Push matrices, focus revalidation,
+Hyperdrive/Neon staging, and the current operational routes. This task will supersede
+the fixed fallback behavior in `PERF-POLL-01` only after implementation and staging
+evidence pass.
+
+**Implementation plan:**
+[`2026-07-21-event-first-operational-performance.md`](superpowers/plans/2026-07-21-event-first-operational-performance.md).
+
+**Acceptance criteria:**
+
+- [ ] Push health has one observable, tested definition; healthy Push produces no
+      timer-backed network requests, while unhealthy visible pages poll once per
+      60 seconds and hidden pages do not poll.
+- [ ] Initial load, relevant Push, mutation, focus, and visibility triggers are
+      single-flight/coalesced, cannot create refresh storms, and cannot allow an
+      older response to overwrite a newer authoritative result.
+- [ ] Store active operations render without waiting for completed history; Store
+      history is first loaded on disclosure; one Store refresh no longer launches
+      the current five-request fan-out.
+- [ ] Driver layout and pages do not duplicate `/driver/me` or active-shift reads;
+      opportunities use one endpoint; active deliveries/returns do not wait for
+      completed history.
+- [ ] Backend authorization remains fail-closed and immediately observes account,
+      Store, token-version, and refresh-family revocation without a cross-request
+      cache; Store routes use only the already validated tenant ID.
+- [ ] Store order and batch lists have bounded query counts independent of result
+      size; Customer/Store detail reads minimize sequential dependency waves without
+      changing authorization or response semantics.
+- [ ] Query-shape tests and `EXPLAIN` evidence justify any new indexes; migrations
+      are forward-only and do not require data reset or backfill.
+- [ ] After warm-up in staging, operational GET snapshots target P95 <= 750 ms and
+      internal mutations target P95 <= 1.5 s; entry into a Store/Driver operational
+      screen performs at most two screen-owned API calls; external payment and FCM
+      provider latency is excluded from these internal budgets.
+- [ ] Smart Placement is validated by dry-run and a controlled before/after staging
+      smoke; Hyperdrive metrics are inspected without printing credentials or changing
+      limits automatically.
+- [ ] Focused suites and full typecheck, lint, test, build, staging builds/dry-runs,
+      `git diff --check`, authorization negatives, and sanitized HAR evidence pass.
+
+**Verification evidence still required:** implementation commits; focused RED/GREEN
+evidence; full local gates; migration and query-plan evidence against a disposable
+representative database; authorized staging deployment; pre/post-Placement HAR with
+at least 30 warmed operational samples; Push-healthy zero-polling and Push-unhealthy
+60-second fallback evidence; Hyperdrive pool/slot observations. No implementation,
+deployment, migration, or provider mutation has been performed by this planning work.
+
 ### CODE-MAINT-01 — Consolidate duplicated operational helpers
 
 **Status:** `PROPOSED`
@@ -1870,8 +1992,9 @@ cause avoidable load, without a broad architecture rewrite.
 - centralize API-only push dispatch defaults and the safe Worker `waitUntil` wrapper;
 - centralize web API base/media URL construction and fail production builds closed
   when the API URL is absent;
-- raise active operational polling from one second to a 10–15 second safety-net
-  interval while preserving Push and focus/visibility revalidation;
+- polling maintenance is governed by `PERF-REALTIME-02`: replace the interim fixed
+  interval from `PERF-POLL-01` with zero polling while Push is healthy and a visible-
+  page 60-second fallback only while Push is unhealthy;
 - propagate Payment Brick initialization/runtime errors to checkout UI instead of
   only `console.error`;
 - opportunistically extract clearly shared Brazilian WhatsApp URL normalization,
