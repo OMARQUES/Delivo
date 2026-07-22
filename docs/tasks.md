@@ -2174,7 +2174,7 @@ implementation plan written. Implementation underway on `feat/order-communicatio
 
 ### FLOW-COMMS-COR-01 — Chat reliability and local API diagnostics
 
-**Status:** `PARTIAL`
+**Status:** `DONE`
 **Priority:** P0; blocks closure of `FLOW-COMMS-01`.
 **Objective:** correct the failed ADMIN close action, make chat Push/refresh reliable
 for Customer and Driver, identify Driver channel peers unambiguously, and persist the
@@ -2210,8 +2210,11 @@ Git-ignored `.logs/api-dev.log`, preserves one prior run, and propagates child f
 Focused gates: API 7/7, Web 17/17, Driver 7/7, log capture and mode `0600` PASS. Full
 gate: Shared 228/228, API 1404/1404, Web 142/142, Driver 59/59; typecheck, lint, build,
 and `git diff --check` PASS. No deploy, provider mutation, or database reset occurred.
-Status remains `PARTIAL` until the user repeats the multi-role ADMIN/Customer/Store/Driver
-manual chat and Push smoke.
+**Manual closure evidence (2026-07-22):** user confirmed the corrected chats operate
+normally after the automated gate. The canonical `pnpm dev:api` command itself writes
+the API output to `.logs/api-dev.log`; `tail -f` is optional and not part of startup.
+Corrective task closed. The broader `FLOW-COMMS-01` retains its own staging/retention
+evidence boundary.
 
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 

@@ -33,10 +33,12 @@ pnpm --filter @delivery/api db:migrate
 
 Equivalem a `pnpm --filter @delivery/<app> dev`.
 
-`pnpm dev:api` continua exibindo a saída no terminal e também salva a execução
-atual em `.logs/api-dev.log`. Ao iniciar novamente, a execução anterior é copiada
-para `.logs/api-dev.previous.log`. Os arquivos são locais, ignorados pelo Git e
-podem ser acompanhados em outro terminal com:
+`pnpm dev:api` exibe a saída no terminal **e já salva automaticamente** a execução
+atual em `.logs/api-dev.log`; nenhum segundo terminal ou comando adicional é
+necessário. Ao iniciar novamente, a execução anterior é copiada para
+`.logs/api-dev.previous.log`. Os arquivos são locais e ignorados pelo Git.
+
+Se quiser apenas acompanhar o mesmo arquivo separadamente, de forma opcional:
 
 ```bash
 tail -f .logs/api-dev.log
