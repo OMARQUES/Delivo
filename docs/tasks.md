@@ -2799,6 +2799,12 @@ accepts, Store may atomically retarget the offer to `OWN` or `SPECIFIC`; accepta
 that assignment and invalidates competing offers. The rescue Driver's separately calculated
 pay covers the relay pickup through Customer delivery and is fully debited to Store. It
 cannot create earnings for the interrupted Driver or a second commercial Customer charge.
+An unaccepted rescue offer remains active and may still be retargeted by Store. Until a
+rescuer accepts, the interrupted Driver may switch to `RETURN_TO_STORE`; that switch
+atomically invalidates the offer. If no one accepts within the same contact-window duration,
+the system creates a generic ADMIN escalation but neither cancels the commercial order nor
+pretends custody moved. Customer retains delayed cancellation. Even if Customer cancels,
+physical custody must still close through confirmed return or rescue.
 Opening that rescue requires the interrupted Driver's fresh foreground location (sample
 age at most 60 seconds and accuracy at most 100 metres). The backend creates a private,
 immutable rescue-pickup snapshot; Push/logs and pre-acceptance offers expose no exact
