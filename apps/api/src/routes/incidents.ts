@@ -1,9 +1,14 @@
 import { HTTPException } from 'hono/http-exception'
+import type { Context } from 'hono'
 import { z } from 'zod'
 import { desc, eq } from 'drizzle-orm'
+import type { AppContext } from '../env'
 import {
+  CorrectionRunCreateSchema,
+  DelayedAddressChangeSchema,
   IncidentDisputeSchema,
   ItemClaimCreateSchema,
+  ProactiveCorrectionSchema,
   StoreRespondClaimSchema,
 } from '@delivery/shared'
 import { createRouter } from '../app-factory'
@@ -11,6 +16,15 @@ import { authMiddleware, requireRole } from '../middleware/auth'
 import { orderIncidents, orders } from '../db/schema'
 import { IncidentError } from '../services/incident.service'
 import { disputeClaim, openItemClaim, storeRespondClaim } from '../services/item-claim.service'
+import {
+  createCorrectionRun,
+  proactiveCorrection,
+} from '../services/incident-fulfillment.service'
+import {
+  driverDecideAddressChange,
+  proposeAddressChange,
+  replaceAddressChange,
+} from '../services/delayed-address-change.service'
 import { projectIncidentForCustomer } from '../services/incident-projection.service'
 import {
   IncidentEvidenceError,
@@ -96,6 +110,26 @@ incidentRoutes.post('/orders/:orderId/incidents/:incidentId/dispute', async (c) 
   return c.json(projectIncidentForCustomer(incident), 200)
 })
 
+incidentRoutes.post('/orders/:orderId/delayed-address-change', async (c) => {
+  const auth = c.get('auth')!
+  if (auth.role !== 'CUSTOMER') throw new HTTPException(403, { message: 'Somente o cliente' })
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const body = await parseJson(c, DelayedAddressChangeSchema)
+  const result = await proposeAddressChange(c.get('db'), { orderId, customerUserId: auth.sub, addressId: body.addressId, requestId: body.requestId, appEnv: c.env.APP_ENV }).catch(mapError)
+  return c.json({ proposalId: result.proposal.id, status: result.proposal.status, applied: result.applied }, result.applied ? 200 : 201)
+})
+
+incidentRoutes.post('/orders/:orderId/delayed-address-change/:proposalId/replace', async (c) => {
+  const auth = c.get('auth')!
+  if (auth.role !== 'CUSTOMER') throw new HTTPException(403, { message: 'Somente o cliente' })
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const body = await parseJson(c, DelayedAddressChangeSchema)
+  const result = await replaceAddressChange(c.get('db'), { orderId, customerUserId: auth.sub, addressId: body.addressId, requestId: body.requestId, appEnv: c.env.APP_ENV }).catch(mapError)
+  return c.json({ proposalId: result.proposal.id, status: result.proposal.status }, 201)
+})
+
 // Customer optional evidence (0–3 private photos). Raw image body, normalized server-side.
 incidentRoutes.post('/orders/:orderId/incidents/:incidentId/evidence', async (c) => {
   const auth = c.get('auth')!
@@ -153,6 +187,50 @@ incidentRoutes.post('/store/me/orders/:orderId/incidents/:incidentId/respond', a
   }).catch(mapError)
   return c.json({ id: result.incident.id, state: result.incident.state }, 200)
 })
+
+incidentRoutes.post('/store/me/orders/:orderId/incidents/:incidentId/correction-runs', async (c) => {
+  const orderId = c.req.param('orderId')
+  const incidentId = c.req.param('incidentId')
+  if (!UUID.safeParse(orderId).success || !UUID.safeParse(incidentId).success) throw new HTTPException(400, { message: 'Identificador inválido' })
+  const body = await parseJson(c, CorrectionRunCreateSchema)
+  const run = await createCorrectionRun(c.get('db'), {
+    orderId, incidentId, storeUserId: c.get('auth')!.sub, pickupMode: body.pickupMode,
+    destinationAddressId: body.destinationAddressId ?? null, dispatchTarget: body.dispatchTarget,
+    requestedDriverId: body.requestedDriverId ?? null, manifest: body.manifest, requestId: body.requestId,
+  }).catch(mapError)
+  return c.json({ runId: run.id, status: run.status, payCents: run.payCents }, 201)
+})
+
+incidentRoutes.post('/store/me/orders/:orderId/proactive-correction', async (c) => {
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const body = await parseJson(c, ProactiveCorrectionSchema)
+  const result = await proactiveCorrection(c.get('db'), {
+    orderId, storeUserId: c.get('auth')!.sub, type: body.type, pickupMode: body.pickupMode,
+    destinationAddressId: body.destinationAddressId ?? null, dispatchTarget: body.dispatchTarget,
+    requestedDriverId: body.requestedDriverId ?? null, manifest: body.manifest, requestId: body.requestId,
+  }).catch(mapError)
+  return c.json({ incidentId: result.incident.id, runId: result.run.id }, 201)
+})
+
+// ---------------------------------------------------------------------------
+// Driver route-change decision
+// ---------------------------------------------------------------------------
+
+incidentRoutes.use('/driver/route-changes/*', authMiddleware, requireRole('DRIVER'))
+
+const RequestKeyBody = z.object({ requestId: z.string().trim().min(8).max(200) }).strict()
+
+async function decideRouteChange(c: Context<AppContext>, accept: boolean) {
+  const proposalId = c.req.param('proposalId') ?? ''
+  if (!UUID.safeParse(proposalId).success) throw new HTTPException(400, { message: 'Proposta inválida' })
+  const { requestId } = await parseJson(c, RequestKeyBody)
+  const result = await driverDecideAddressChange(c.get('db'), { proposalId, driverUserId: c.get('auth')!.sub, accept, requestId }).catch(mapError)
+  return c.json({ proposalId: result.proposal.id, status: result.proposal.status, applied: result.applied }, 200)
+}
+
+incidentRoutes.post('/driver/route-changes/:proposalId/accept', (c) => decideRouteChange(c, true))
+incidentRoutes.post('/driver/route-changes/:proposalId/refuse', (c) => decideRouteChange(c, false))
 
 // ---------------------------------------------------------------------------
 // Audited private evidence read (auth; unauthenticated → 404 like return evidence)

@@ -2595,7 +2595,13 @@ Store respond refund/correction/contest, Customer dispute, timeout→ADMIN), exa
 refund enqueued on the durable operation queue with a Store-funded debit (CASH refund
 blocked), `closeFinancePeriod` Store-proceeds payout hold, and the private incident-evidence
 upload boundary + Customer/Store routes + audited read.
-Remaining: Tasks 4–8.
+Task 4 done — corrective fulfillment runs (manifest validated against the original snapshot,
+same commercial order, Store-funded pay, `activeRecoveryRunId` concurrency guard, complete
+closes REDELIVERED, failure keeps the incident open for retry), Store-proactive correction,
+and delayed address change (eligibility after `lateCancellationEligibleAt`, serviceability,
+Customer-zero + promised-pay floor + Store-funded delta, one-pending/replace, Driver
+accept/refuse with generation guard) + Customer/Store/Driver routes.
+Remaining: Tasks 5–8.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

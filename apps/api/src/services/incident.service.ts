@@ -77,6 +77,7 @@ export type OpenIncidentInput = {
   state?: IncidentState
   holdsStoreProceeds?: boolean
   customerPreference?: CustomerRemedyPreference | null
+  selectedResolution?: StoreClaimDecision | null
   publicReasonCode?: string | null
   privateNote?: string | null
   responseWindowMinutes?: number | null
@@ -113,6 +114,7 @@ export async function openIncident(tx: Tx, input: OpenIncidentInput): Promise<Op
         originUserId: input.originUserId,
         holdsStoreProceeds: input.holdsStoreProceeds ?? false,
         customerPreference: input.customerPreference ?? null,
+        selectedResolution: input.selectedResolution ?? null,
         publicReasonCode: input.publicReasonCode ?? null,
         privateNote: input.privateNote ?? null,
         responseWindowMinutes: input.responseWindowMinutes ?? null,
