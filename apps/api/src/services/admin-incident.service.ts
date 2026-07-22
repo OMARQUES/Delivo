@@ -38,13 +38,28 @@ export async function adminResolveIncident(db: Db, input: AdminCommandInput) {
     if (!head) throw new IncidentError('INCIDENT_NOT_FOUND', 'Incidente não encontrado', 404)
     await lockOrder(tx, head.orderId)
     const incident = await lockActiveIncident(tx, head.orderId)
-    if (!incident || incident.id !== input.incidentId) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo')
+    if (!incident || incident.id !== input.incidentId) {
+      // A retry of a command that already closed the incident must be a replay, not a
+      // misleading stale-state failure. A different key/intent remains rejected.
+      const [closed] = await tx.select().from(orderIncidents).where(eq(orderIncidents.id, input.incidentId)).limit(1)
+      const [prior] = await tx.select().from(orderIncidentEvents).where(and(
+        eq(orderIncidentEvents.incidentId, input.incidentId),
+        eq(orderIncidentEvents.requestKey, input.requestId),
+      )).limit(1)
+      if (closed?.closedAt && prior?.actorUserId === input.adminUserId && prior.code === `ADMIN_${input.command}`) {
+        return { incident: closed, replayed: true }
+      }
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo')
+    }
 
     const replay = await recordIncidentEvent(tx, {
       incidentId: incident.id, orderId: head.orderId, actorRole: 'ADMIN', actorUserId: input.adminUserId,
       code: `ADMIN_${input.command}`, requestKey: input.requestId,
     })
     if (replay.replayed) return { incident, replayed: true }
+    if (incident.state !== 'AWAITING_ADMIN') {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente ainda não aguarda decisão administrativa')
+    }
 
     if (input.command === 'RESPONSIBILITY_ONLY') {
       if (!input.responsibility) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Responsabilidade obrigatória', 400)

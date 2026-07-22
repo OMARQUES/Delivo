@@ -43,12 +43,16 @@ adminIncidentRoutes.get('/admin/incidents', async (c) => {
   const typeRaw = c.req.query('type')
   const beforeRaw = c.req.query('before')
   const limitRaw = Number(c.req.query('limit') ?? '50')
+  if (stateRaw && !(INCIDENT_STATES as readonly string[]).includes(stateRaw)) throw new HTTPException(400, { message: 'Estado inválido' })
+  if (typeRaw && !(INCIDENT_TYPES as readonly string[]).includes(typeRaw)) throw new HTTPException(400, { message: 'Tipo inválido' })
+  if (!Number.isFinite(limitRaw) || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 100) throw new HTTPException(400, { message: 'Limite inválido' })
   const state = stateRaw && (INCIDENT_STATES as readonly string[]).includes(stateRaw) ? stateRaw as IncidentState : undefined
   const type = typeRaw && (INCIDENT_TYPES as readonly string[]).includes(typeRaw) ? typeRaw as IncidentType : undefined
   const before = beforeRaw ? new Date(beforeRaw) : undefined
+  if (beforeRaw && (!before || Number.isNaN(before.getTime()))) throw new HTTPException(400, { message: 'Cursor inválido' })
   const rows = await listAdminIncidents(c.get('db'), {
     state, type, before: before && !Number.isNaN(before.getTime()) ? before : undefined,
-    limit: Number.isFinite(limitRaw) ? limitRaw : 50,
+    limit: limitRaw,
   })
   return c.json({ incidents: rows.map(projectIncidentForAdmin) }, 200)
 })

@@ -139,10 +139,12 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
     const incident = primary.incident
     const now = new Date()
     const custodyGeneration = crypto.randomUUID()
+    const contactWindowMinutes = resolveIncidentSettings(await getPlatformSettings(tx), input.appEnv).deliveryContactMinutes
     const [run] = await tx.insert(incidentFulfillmentRuns).values({
       incidentId: incident.id, kind: 'RESCUE', storeId: order.storeId, status: 'PENDING',
       dispatchTarget: 'GENERAL', recoveryMode: 'RESCUE',
       payCents: members.reduce((total, member) => total + Math.max(0, member.order.deliveryFeeCents ?? 0), 0), custodyGeneration,
+      offerDeadlineAt: new Date(now.getTime() + contactWindowMinutes * 60_000),
       businessKey: `rescue:${incident.id}:${input.requestId}`,
     }).returning()
     if (!run) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Falha ao abrir o resgate')

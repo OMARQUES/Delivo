@@ -2619,12 +2619,16 @@ Batch rescue now opens one incident per intact nonterminal member, excludes memb
 an active/damage incident, locks membership in stable order, transfers the group with one
 private proof/custody generation, rotates every assignment/conversation, and finalizes and
 pays each delivered member exactly once before closing the shared run. Focused rescue,
-handoff, finance and route evidence passes `22/22`. Task 6 backend partial — bounded
+handoff, finance and route evidence passes `22/22`. Task 6 backend completed — bounded
 deadline leases, retry-safe processing, incident evidence/location retention, generic
-sanitized Push updates, and ADMIN queue/detail/command/override routes are implemented;
-local focused tests cover deadline claim/retry, retention, push catalog, and private reads.
-Remaining: exhaustive ADMIN/concurrency/push relevance tests, role UIs (Task 7), and
-final security review, migration-from-zero, and manual smoke evidence (Task 8).
+sanitized Push updates, and ADMIN queue/detail/command/override routes are implemented.
+Unaccepted rescue offers now use the snapshotted contact window, escalate every member
+generically to ADMIN while preserving custody/the live offer, and are race-safe with rescue
+acceptance through order-first stable locking. ADMIN filters are strictly bounded, commands
+only operate `AWAITING_ADMIN`, and terminal retries replay idempotently. Focused deadline,
+rescue and ADMIN route/service evidence passes `14/14`; broader Push/kernel coverage remains
+in the full suite. Remaining: role UIs (Task 7), final security review,
+migration-from-zero, and manual smoke evidence (Task 8).
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

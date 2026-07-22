@@ -1,6 +1,6 @@
-import { and, eq, isNull, lte, or } from 'drizzle-orm'
+import { and, asc, eq, isNull, lte, or } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { incidentRouteChangeProposals, orderIncidents } from '../db/schema'
+import { incidentFulfillmentOrders, incidentFulfillmentRuns, incidentRouteChangeProposals, orderIncidents } from '../db/schema'
 import { transitionIncident, lockOrder } from './incident.service'
 import { escalateStoreResponseTimeout } from './item-claim.service'
 import { resolveContactWindowTimeout } from './delivery-attempt-incident.service'
@@ -55,6 +55,43 @@ async function releaseProposalLease(db: Db, proposalId: string, owner: string) {
     .where(and(eq(incidentRouteChangeProposals.id, proposalId), eq(incidentRouteChangeProposals.deadlineLeaseOwner, owner)))
 }
 
+/**
+ * Escalate one rescue that still has no assignee after its snapshotted offer window.
+ * The offer and physical custody stay active; ADMIN visibility must not pretend that
+ * the cargo moved or cancel the commercial order. The short transaction itself is the
+ * crash boundary: rollback leaves the deadline retryable, SKIP LOCKED prevents overlap.
+ */
+async function escalateOneUnacceptedRescue(db: Db, now: Date) {
+  return db.transaction(async (tx) => {
+    const [candidate] = await tx.select({ id: incidentFulfillmentRuns.id }).from(incidentFulfillmentRuns).where(and(
+      eq(incidentFulfillmentRuns.kind, 'RESCUE'),
+      or(eq(incidentFulfillmentRuns.status, 'PENDING'), eq(incidentFulfillmentRuns.status, 'OFFERED')),
+      lte(incidentFulfillmentRuns.offerDeadlineAt, now),
+    )).orderBy(incidentFulfillmentRuns.offerDeadlineAt).limit(1)
+    if (!candidate) return false
+    const members = await tx.select({ incidentId: incidentFulfillmentOrders.incidentId, orderId: incidentFulfillmentOrders.orderId })
+      .from(incidentFulfillmentOrders).where(eq(incidentFulfillmentOrders.runId, candidate.id))
+      .orderBy(asc(incidentFulfillmentOrders.orderId))
+    for (const member of members) {
+      await lockOrder(tx, member.orderId)
+    }
+    const [run] = await tx.select().from(incidentFulfillmentRuns).where(and(
+      eq(incidentFulfillmentRuns.id, candidate.id),
+      or(eq(incidentFulfillmentRuns.status, 'PENDING'), eq(incidentFulfillmentRuns.status, 'OFFERED')),
+      lte(incidentFulfillmentRuns.offerDeadlineAt, now),
+    )).for('update', { skipLocked: true })
+    if (!run) return false
+    for (const member of members) {
+      await transitionIncident(tx, member.incidentId, { state: 'AWAITING_ADMIN', currentDeadlineAt: null })
+    }
+    await tx.update(incidentFulfillmentRuns).set({ offerDeadlineAt: null }).where(and(
+      eq(incidentFulfillmentRuns.id, run.id),
+      or(eq(incidentFulfillmentRuns.status, 'PENDING'), eq(incidentFulfillmentRuns.status, 'OFFERED')),
+    ))
+    return true
+  })
+}
+
 async function escalateToAdmin(db: Db, incidentId: string) {
   await db.transaction(async (tx) => {
     const [incident] = await tx.select({ orderId: orderIncidents.orderId, closedAt: orderIncidents.closedAt })
@@ -72,6 +109,7 @@ export async function runIncidentDeadlines(db: Db, now: Date, limit = 100) {
   let contactTimeouts = 0
   let escalated = 0
   let proposalTimeouts = 0
+  let rescueEscalations = 0
   let failures = 0
   let due = 0
 
@@ -117,5 +155,15 @@ export async function runIncidentDeadlines(db: Db, now: Date, limit = 100) {
     }
   }
 
-  return { storeTimeouts, contactTimeouts, escalated, proposalTimeouts, failures, due }
+  for (let i = 0; i < boundedLimit; i += 1) {
+    try {
+      if (!await escalateOneUnacceptedRescue(db, now)) break
+      rescueEscalations += 1
+    } catch {
+      failures += 1
+      break
+    }
+  }
+
+  return { storeTimeouts, contactTimeouts, escalated, proposalTimeouts, rescueEscalations, failures, due }
 }
