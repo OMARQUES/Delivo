@@ -2603,6 +2603,12 @@ whose meat was missing) and may cover multiple or all original lines. Completing
 closes that claim but does not prevent a later incident/redelivery; the one-active-incident
 rule still applies. Future inventory/Store finance may consume this detailed manifest,
 but implementing those modules is outside this task.
+Customer in-app acceptance is not a prerequisite for Store to start a redelivery. Store
+may coordinate through order chat or an external call and then record the agreed
+replacement manifest and proceed. The platform immediately notifies Customer and audits
+the Store decision, but external conversation is not treated as authoritative evidence;
+Store bears the operational cost/risk of dispatching without actual agreement. Customer
+retains the incident dispute path if the recorded/redelivered resolution is incorrect.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
