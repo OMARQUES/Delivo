@@ -1,0 +1,109 @@
+import { createRoute, z } from '@hono/zod-openapi'
+import type { Context } from 'hono'
+import { HTTPException } from 'hono/http-exception'
+import {
+  MarkConversationReadSchema,
+  MessageHistoryQuerySchema,
+  ORDER_CONVERSATION_KINDS,
+  OpenSupportEscalationSchema,
+  SendOrderMessageSchema,
+} from '@delivery/shared'
+import { createRouter } from '../app-factory'
+import type { AppContext } from '../env'
+import { authMiddleware } from '../middleware/auth'
+import { consumeAll } from '../security/auth-abuse'
+import { POLICIES } from '../security/rate-limit-policies'
+import {
+  assertChannelAccessible,
+  getChannelHistory,
+  listAccessibleChannels,
+  markChannelRead,
+  openSupportEscalation,
+  OrderCommunicationError,
+  sendChannelMessage,
+  type CommActor,
+} from '../services/order-communication.service'
+
+// FLOW-COMMS-01: participant channel API. Every route requires live authentication but no
+// single route-level role — the service resolves Customer / owning Store / current or
+// retained Driver / open-escalation ADMIN authorization from database state. The prefix
+// avoids the Customer-only /orders/* middleware.
+export const communicationRoutes = createRouter()
+communicationRoutes.use('/order-communications/*', authMiddleware)
+
+function actorOf(c: Context<AppContext>): CommActor {
+  const auth = c.get('auth')!
+  return { userId: auth.sub, role: auth.role, storeId: auth.storeId }
+}
+
+function rethrow(error: unknown): never {
+  if (error instanceof OrderCommunicationError) throw new HTTPException(error.status, { message: error.message })
+  throw error
+}
+
+const Out = z.object({}).passthrough()
+const OrderParam = z.object({ orderId: z.uuid() })
+const ChannelParam = z.object({ orderId: z.uuid(), kind: z.enum(ORDER_CONVERSATION_KINDS) })
+
+communicationRoutes.openapi(createRoute({
+  method: 'get', path: '/order-communications/orders/{orderId}/channels',
+  request: { params: OrderParam },
+  responses: { 200: { description: 'Canais acessíveis', content: { 'application/json': { schema: z.array(Out) } } } },
+}), async (c) => {
+  const channels = await listAccessibleChannels(c.get('db'), actorOf(c), c.req.valid('param').orderId, new Date()).catch(rethrow)
+  return c.json(channels, 200)
+})
+
+communicationRoutes.openapi(createRoute({
+  method: 'get', path: '/order-communications/orders/{orderId}/channels/{kind}/messages',
+  request: { params: ChannelParam, query: MessageHistoryQuerySchema },
+  responses: { 200: { description: 'Histórico da conversa', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  const { orderId, kind } = c.req.valid('param')
+  const query = c.req.valid('query')
+  const history = await getChannelHistory(c.get('db'), actorOf(c), orderId, kind, query, new Date()).catch(rethrow)
+  return c.json(history, 200)
+})
+
+communicationRoutes.openapi(createRoute({
+  method: 'post', path: '/order-communications/orders/{orderId}/channels/{kind}/messages',
+  request: { params: ChannelParam, body: { content: { 'application/json': { schema: SendOrderMessageSchema } } } },
+  responses: {
+    200: { description: 'Mensagem idempotente', content: { 'application/json': { schema: Out } } },
+    201: { description: 'Mensagem criada', content: { 'application/json': { schema: Out } } },
+  },
+}), async (c) => {
+  const { orderId, kind } = c.req.valid('param')
+  const actor = actorOf(c)
+  // Authorize the channel before consuming its rate-limit subject.
+  await assertChannelAccessible(c.get('db'), actor, orderId, kind, new Date()).catch(rethrow)
+  await consumeAll(c, [POLICIES.orderMessageSendChannelMinute], `${actor.userId}:${orderId}:${kind}`)
+  await consumeAll(c, [POLICIES.orderMessageSendGlobalMinute], actor.userId)
+  const result = await sendChannelMessage(c.get('db'), actor, orderId, kind, c.req.valid('json'), new Date()).catch(rethrow)
+  return c.json(result.message, result.created ? 201 : 200)
+})
+
+communicationRoutes.openapi(createRoute({
+  method: 'post', path: '/order-communications/orders/{orderId}/channels/{kind}/read',
+  request: { params: ChannelParam, body: { content: { 'application/json': { schema: MarkConversationReadSchema } } } },
+  responses: { 204: { description: 'Leitura registrada' } },
+}), async (c) => {
+  const { orderId, kind } = c.req.valid('param')
+  await markChannelRead(c.get('db'), actorOf(c), orderId, kind, c.req.valid('json').messageId, new Date()).catch(rethrow)
+  return c.body(null, 204)
+})
+
+communicationRoutes.openapi(createRoute({
+  method: 'post', path: '/order-communications/orders/{orderId}/channels/{kind}/escalations',
+  request: { params: ChannelParam, body: { content: { 'application/json': { schema: OpenSupportEscalationSchema } } } },
+  responses: {
+    200: { description: 'Atendimento já aberto', content: { 'application/json': { schema: Out } } },
+    201: { description: 'Atendimento aberto', content: { 'application/json': { schema: Out } } },
+  },
+}), async (c) => {
+  const { orderId, kind } = c.req.valid('param')
+  const actor = actorOf(c)
+  await consumeAll(c, [POLICIES.orderEscalationOpenPrincipalHour], actor.userId)
+  const result = await openSupportEscalation(c.get('db'), actor, orderId, kind, c.req.valid('json'), new Date()).catch(rethrow)
+  return c.json({ escalationId: result.escalation.id, status: result.escalation.status }, result.created ? 201 : 200)
+})

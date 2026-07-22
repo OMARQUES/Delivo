@@ -1,6 +1,12 @@
 import { and, desc, eq, inArray, isNull, lt, notExists, sql } from 'drizzle-orm'
 import { isTerminal, type OrderStatus } from '@delivery/shared/constants'
-import { normalizeMessageText, type OrderConversationKind } from '@delivery/shared'
+import {
+  normalizeMessageText,
+  type CloseSupportEscalationInput,
+  type OpenSupportEscalationInput,
+  type OrderConversationKind,
+  type SupportEscalationStatus,
+} from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import { orderConversationReads, orderConversations, orderMessages, orderSupportEscalations, orders } from '../db/schema'
 
@@ -229,6 +235,15 @@ async function lastMessageAtFor(exec: Exec, conversationIds: string[]): Promise<
   `)) as unknown as Array<{ conversation_id: string; last_at: string | Date }>
   for (const row of rows) map.set(row.conversation_id, new Date(row.last_at).toISOString())
   return map
+}
+
+/**
+ * Cheap read-only access check used by routes to authorize a channel BEFORE consuming a
+ * channel-scoped rate-limit subject, so an unauthorized probe never burns a bucket or
+ * reveals that a channel exists.
+ */
+export async function assertChannelAccessible(db: Db, actor: CommActor, orderId: string, kind: OrderConversationKind, now: Date): Promise<void> {
+  await authorizeChannel(db, actor, orderId, kind, now)
 }
 
 export async function listAccessibleChannels(db: Db, actor: CommActor, orderId: string, now: Date): Promise<ChannelSummary[]> {
@@ -503,4 +518,243 @@ export async function markOrderConversationsTerminal(tx: DbTransaction, orderId:
           )),
       ),
     ))
+}
+
+// --- Support escalation + ADMIN queue -----------------------------------------
+
+export type SupportEscalationRow = typeof orderSupportEscalations.$inferSelect
+
+/**
+ * A participant escalates one of their accessible channels. The description becomes the
+ * opening message (stored once, referenced by the escalation). The conversation row lock
+ * serializes concurrent opens so at most one escalation and one opening message exist.
+ */
+export async function openSupportEscalation(
+  db: Db,
+  actor: CommActor,
+  orderId: string,
+  kind: OrderConversationKind,
+  input: OpenSupportEscalationInput,
+  now: Date,
+): Promise<{ escalation: SupportEscalationRow; openingMessage: HistoryMessage; created: boolean }> {
+  const normalized = normalizeMessageText(input.description)
+  if (!normalized.ok) throw new OrderCommunicationError('Descrição inválida', 400)
+  const description = normalized.text
+
+  return db.transaction(async (tx) => {
+    const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: true })
+    // Escalation allowed while active or within 30 days after terminal state.
+    if (
+      conversation.terminalAt
+      && now.getTime() - conversation.terminalAt.getTime() > COMMS_ESCALATION_WINDOW_DAYS * DAY_MS
+    ) {
+      throw new OrderCommunicationError('Prazo para abrir atendimento encerrado', 409)
+    }
+
+    // Idempotent replay by request key (regardless of current status).
+    const [byKey] = await tx.select().from(orderSupportEscalations).where(and(
+      eq(orderSupportEscalations.conversationId, conversation.id),
+      eq(orderSupportEscalations.openingRequestKey, input.clientRequestId),
+    )).limit(1)
+    if (byKey) {
+      const [msg] = await tx.select().from(orderMessages).where(eq(orderMessages.id, byKey.openingMessageId)).limit(1)
+      return { escalation: byKey, openingMessage: toHistoryMessage(msg!, actor.userId), created: false }
+    }
+    // Another open escalation with a different key → conflict (only one open per channel).
+    const [alreadyOpen] = await tx.select().from(orderSupportEscalations).where(and(
+      eq(orderSupportEscalations.conversationId, conversation.id),
+      eq(orderSupportEscalations.status, 'OPEN'),
+    )).limit(1)
+    if (alreadyOpen) throw new OrderCommunicationError('Já existe um atendimento aberto neste canal', 409)
+
+    // The description is the opening message; the client request key is its idempotency key.
+    const insertedMsg = await tx.insert(orderMessages).values({
+      conversationId: conversation.id, senderUserId: actor.userId, senderRole: actor.role,
+      content: description, clientMessageId: input.clientRequestId,
+    }).onConflictDoNothing({
+      target: [orderMessages.conversationId, orderMessages.senderUserId, orderMessages.clientMessageId],
+    }).returning()
+    let openingMessage = insertedMsg[0]
+    if (!openingMessage) {
+      [openingMessage] = await tx.select().from(orderMessages).where(and(
+        eq(orderMessages.conversationId, conversation.id),
+        eq(orderMessages.senderUserId, actor.userId),
+        eq(orderMessages.clientMessageId, input.clientRequestId),
+      )).limit(1)
+    }
+
+    const insertedEsc = await tx.insert(orderSupportEscalations).values({
+      conversationId: conversation.id, orderId, openerUserId: actor.userId, openerRole: actor.role,
+      reason: input.reason, openingMessageId: openingMessage!.id, openingRequestKey: input.clientRequestId,
+    }).onConflictDoNothing().returning()
+    if (insertedEsc.length === 0) {
+      const [again] = await tx.select().from(orderSupportEscalations).where(and(
+        eq(orderSupportEscalations.conversationId, conversation.id),
+        eq(orderSupportEscalations.openingRequestKey, input.clientRequestId),
+      )).limit(1)
+      if (again) return { escalation: again, openingMessage: toHistoryMessage(openingMessage!, actor.userId), created: false }
+      throw new OrderCommunicationError('Já existe um atendimento aberto neste canal', 409)
+    }
+    // Opening an escalation pauses content expiry for the channel.
+    await tx.update(orderConversations).set({ purgeAfter: null }).where(eq(orderConversations.id, conversation.id))
+    return { escalation: insertedEsc[0]!, openingMessage: toHistoryMessage(openingMessage!, actor.userId), created: true }
+  })
+}
+
+async function loadEscalationChannel(exec: Exec, escalationId: string) {
+  const [row] = await exec
+    .select({
+      id: orderSupportEscalations.id,
+      status: orderSupportEscalations.status,
+      closeRequestKey: orderSupportEscalations.closeRequestKey,
+      conversationId: orderSupportEscalations.conversationId,
+      orderId: orderConversations.orderId,
+      kind: orderConversations.kind,
+    })
+    .from(orderSupportEscalations)
+    .innerJoin(orderConversations, eq(orderConversations.id, orderSupportEscalations.conversationId))
+    .where(eq(orderSupportEscalations.id, escalationId))
+    .limit(1)
+  if (!row) notFound()
+  return row
+}
+
+/** ADMIN closes an escalation with a resolution code and a private internal note. */
+export async function closeSupportEscalation(
+  db: Db,
+  adminActor: CommActor,
+  escalationId: string,
+  input: CloseSupportEscalationInput,
+  now: Date,
+): Promise<{ escalation: SupportEscalationRow; created: boolean }> {
+  return db.transaction(async (tx) => {
+    const [esc] = await tx.select().from(orderSupportEscalations)
+      .where(eq(orderSupportEscalations.id, escalationId)).for('update').limit(1)
+    if (!esc) notFound()
+    if (esc.status === 'CLOSED') {
+      if (esc.closeRequestKey === input.clientRequestId) return { escalation: esc, created: false }
+      throw new OrderCommunicationError('Atendimento já encerrado', 409)
+    }
+    const [closed] = await tx.update(orderSupportEscalations).set({
+      status: 'CLOSED', closedAt: now, closerAdminId: adminActor.userId,
+      resolutionCode: input.resolutionCode, internalNote: input.internalNote, closeRequestKey: input.clientRequestId,
+    }).where(and(eq(orderSupportEscalations.id, escalationId), eq(orderSupportEscalations.status, 'OPEN'))).returning()
+    if (!closed) notFound()
+    // Recompute expiry: later of terminal time or closure, then 90 days. Active channels never purge.
+    const [conv] = await tx.select().from(orderConversations).where(eq(orderConversations.id, esc.conversationId)).limit(1)
+    if (conv?.terminalAt) {
+      const anchor = Math.max(conv.terminalAt.getTime(), now.getTime())
+      await tx.update(orderConversations)
+        .set({ purgeAfter: new Date(anchor + COMMS_RETENTION_DAYS * DAY_MS) })
+        .where(eq(orderConversations.id, esc.conversationId))
+    }
+    return { escalation: closed, created: true }
+  })
+}
+
+export type SupportQueueItem = {
+  id: string
+  orderId: string
+  kind: OrderConversationKind
+  reason: string
+  status: SupportEscalationStatus
+  openedAt: string
+  closedAt: string | null
+}
+
+/** ADMIN queue: keyset by openedAt, safe metadata only (no message preview). */
+export async function listSupportEscalations(
+  db: Db,
+  _adminActor: CommActor,
+  query: { status: SupportEscalationStatus; cursor?: string; limit: number },
+  now: Date,
+): Promise<{ items: SupportQueueItem[]; nextCursor: string | null }> {
+  void now
+  const conditions = [eq(orderSupportEscalations.status, query.status)]
+  if (query.cursor) conditions.push(lt(orderSupportEscalations.openedAt, new Date(query.cursor)))
+  const rows = await db
+    .select({
+      id: orderSupportEscalations.id,
+      orderId: orderSupportEscalations.orderId,
+      reason: orderSupportEscalations.reason,
+      status: orderSupportEscalations.status,
+      openedAt: orderSupportEscalations.openedAt,
+      closedAt: orderSupportEscalations.closedAt,
+      kind: orderConversations.kind,
+    })
+    .from(orderSupportEscalations)
+    .innerJoin(orderConversations, eq(orderConversations.id, orderSupportEscalations.conversationId))
+    .where(and(...conditions))
+    .orderBy(desc(orderSupportEscalations.openedAt))
+    .limit(query.limit)
+  const items: SupportQueueItem[] = rows.map((r) => ({
+    id: r.id, orderId: r.orderId, kind: r.kind, reason: r.reason, status: r.status,
+    openedAt: r.openedAt.toISOString(), closedAt: r.closedAt ? r.closedAt.toISOString() : null,
+  }))
+  const nextCursor = rows.length === query.limit ? rows[rows.length - 1]!.openedAt.toISOString() : null
+  return { items, nextCursor }
+}
+
+/** ADMIN escalation detail: lifecycle metadata only. Never the internal note or message bodies. */
+export async function getSupportEscalationDetail(db: Db, escalationId: string): Promise<{
+  id: string; orderId: string; kind: OrderConversationKind; reason: string; status: SupportEscalationStatus
+  openerRole: string; openedAt: string; closedAt: string | null; resolutionCode: string | null
+}> {
+  const [row] = await db
+    .select({
+      id: orderSupportEscalations.id,
+      orderId: orderSupportEscalations.orderId,
+      reason: orderSupportEscalations.reason,
+      status: orderSupportEscalations.status,
+      openerRole: orderSupportEscalations.openerRole,
+      openedAt: orderSupportEscalations.openedAt,
+      closedAt: orderSupportEscalations.closedAt,
+      resolutionCode: orderSupportEscalations.resolutionCode,
+      kind: orderConversations.kind,
+    })
+    .from(orderSupportEscalations)
+    .innerJoin(orderConversations, eq(orderConversations.id, orderSupportEscalations.conversationId))
+    .where(eq(orderSupportEscalations.id, escalationId))
+    .limit(1)
+  if (!row) notFound()
+  return {
+    id: row.id, orderId: row.orderId, kind: row.kind, reason: row.reason, status: row.status,
+    openerRole: row.openerRole, openedAt: row.openedAt.toISOString(),
+    closedAt: row.closedAt ? row.closedAt.toISOString() : null, resolutionCode: row.resolutionCode,
+  }
+}
+
+/** ADMIN reads the escalated channel's history — allowed only while the escalation is open. */
+export async function getSupportEscalationMessages(
+  db: Db,
+  adminActor: CommActor,
+  escalationId: string,
+  query: { limit: number; cursor?: string },
+  now: Date,
+): Promise<{ messages: HistoryMessage[]; nextCursor: string | null }> {
+  const channel = await loadEscalationChannel(db, escalationId)
+  return getChannelHistory(db, adminActor, channel.orderId, channel.kind, query, now)
+}
+
+/** ADMIN reply into the escalated channel (same normalization/idempotency/limits as participants). */
+export async function sendSupportEscalationMessage(
+  db: Db,
+  adminActor: CommActor,
+  escalationId: string,
+  input: { clientMessageId: string; text: string },
+  now: Date,
+): Promise<{ message: HistoryMessage; created: boolean }> {
+  const channel = await loadEscalationChannel(db, escalationId)
+  return sendChannelMessage(db, adminActor, channel.orderId, channel.kind, input, now)
+}
+
+export async function markSupportEscalationRead(
+  db: Db,
+  adminActor: CommActor,
+  escalationId: string,
+  messageId: string,
+  now: Date,
+): Promise<void> {
+  const channel = await loadEscalationChannel(db, escalationId)
+  await markChannelRead(db, adminActor, channel.orderId, channel.kind, messageId, now)
 }

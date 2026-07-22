@@ -18,6 +18,7 @@ import { dispatchDuePushOutbox } from './push/outbox.service'
 import { expireDueAmendments } from './services/amendment.service'
 import { closeExpiredOffers } from './services/offer.service'
 import { runReturnEvidenceCleanup } from './services/return-evidence-cleanup.service'
+import { purgeExpiredCommunicationContent } from './services/order-communication-retention.service'
 import { orphanSummaryHasActivity, reconcileUploadOrphans } from './uploads/orphan-reconciliation.service'
 import { resolveReturnEvidenceRetentionDays } from './services/return-evidence-config'
 
@@ -84,6 +85,14 @@ export default {
         }
       } catch {
         console.error('cron: falha na limpeza de evidência privada', { failureClass: 'UNEXPECTED' })
+      }
+      try {
+        // FLOW-COMMS-01: purge expired conversation content + internal notes. Isolated —
+        // its failure must not block push, payment, or other cron stages. Logs sanitized counts.
+        const comms = await purgeExpiredCommunicationContent(db, now)
+        if (comms.conversationsPurged > 0) console.log('cron: conteúdo de conversas expirado removido', comms)
+      } catch {
+        console.error('cron: falha na retenção de conversas', { failureClass: 'UNEXPECTED' })
       }
       try {
         // SEC-UPLOAD-01: reconcilia órfãos R2 dos três prefixos v1 (uma página por escopo).
