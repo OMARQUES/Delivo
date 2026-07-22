@@ -234,7 +234,7 @@ async function authorizeChannel(
 async function unreadForConversations(exec: Exec, actorUserId: string, conversationIds: string[]): Promise<Map<string, number>> {
   const map = new Map<string, number>()
   if (conversationIds.length === 0) return map
-  const rows = (await exec.execute(sql`
+  const rows = await exec.execute<{ conversation_id: string; unread: number }>(sql`
     select c.id as conversation_id, count(m.id)::int as unread
     from order_conversations c
     left join order_conversation_reads r on r.conversation_id = c.id and r.user_id = ${actorUserId}
@@ -244,7 +244,7 @@ async function unreadForConversations(exec: Exec, actorUserId: string, conversat
       and m.content_purged_at is null
     where c.id in (${sql.join(conversationIds.map((id) => sql`${id}`), sql`, `)})
     group by c.id
-  `)) as unknown as Array<{ conversation_id: string; unread: number }>
+  `)
   for (const row of rows) map.set(row.conversation_id, Number(row.unread))
   return map
 }
@@ -252,12 +252,12 @@ async function unreadForConversations(exec: Exec, actorUserId: string, conversat
 async function lastMessageAtFor(exec: Exec, conversationIds: string[]): Promise<Map<string, string>> {
   const map = new Map<string, string>()
   if (conversationIds.length === 0) return map
-  const rows = (await exec.execute(sql`
+  const rows = await exec.execute<{ conversation_id: string; last_at: string | Date }>(sql`
     select conversation_id, max(created_at) as last_at
     from order_messages
     where conversation_id in (${sql.join(conversationIds.map((id) => sql`${id}`), sql`, `)})
     group by conversation_id
-  `)) as unknown as Array<{ conversation_id: string; last_at: string | Date }>
+  `)
   for (const row of rows) map.set(row.conversation_id, new Date(row.last_at).toISOString())
   return map
 }
@@ -485,7 +485,7 @@ export async function unreadCountsByOrder(
       )`
   }
 
-  const rows = (await db.execute(sql`
+  const rows = await db.execute<{ order_id: string; unread: number }>(sql`
     select o.id as order_id, count(m.id)::int as unread
     from orders o
     join order_conversations c on c.order_id = o.id
@@ -498,7 +498,7 @@ export async function unreadCountsByOrder(
       and ${visibility}
       and (c.purge_after is null or c.purge_after > ${now.toISOString()}::timestamptz)
     group by o.id
-  `)) as unknown as Array<{ order_id: string; unread: number }>
+  `)
 
   const result: Record<string, number> = {}
   for (const row of rows) result[row.order_id] = Number(row.unread)
@@ -861,7 +861,10 @@ export async function listSupportEscalations(
     .limit(query.limit + 1)
   const hasMore = rows.length > query.limit
   const page = rows.slice(0, query.limit)
-  const unreadRows = page.length === 0 || query.status !== 'OPEN' ? [] : (await db.execute(sql`
+  const unreadRows = page.length === 0 || query.status !== 'OPEN' ? [] : await db.execute<{
+    escalation_id: string
+    unread: number
+  }>(sql`
     select e.id as escalation_id, count(m.id)::int as unread
     from order_support_escalations e
     join order_messages m on m.conversation_id = e.conversation_id
@@ -872,7 +875,7 @@ export async function listSupportEscalations(
     where e.id in (${sql.join(page.map((row) => sql`${row.id}`), sql`, `)})
       and m.sequence > coalesce(r.last_read_sequence, 0)
     group by e.id
-  `)) as unknown as Array<{ escalation_id: string; unread: number }>
+  `)
   const unread = new Map(unreadRows.map((row) => [row.escalation_id, Number(row.unread)]))
   const items: SupportQueueItem[] = page.map((r) => ({
     id: r.id, orderId: r.orderId, kind: r.kind, reason: r.reason, status: r.status,
@@ -906,7 +909,7 @@ export async function getSupportEscalationDetail(db: Db, adminActor: CommActor, 
     .where(eq(orderSupportEscalations.id, escalationId))
     .limit(1)
   if (!row) notFound()
-  const unreadRows = row.status === 'OPEN' ? (await db.execute(sql`
+  const unreadRows = row.status === 'OPEN' ? await db.execute<{ unread: number }>(sql`
     select count(m.id)::int as unread
     from order_messages m
     left join order_conversation_reads r
@@ -915,7 +918,7 @@ export async function getSupportEscalationDetail(db: Db, adminActor: CommActor, 
       and m.sender_user_id <> ${adminActor.userId}
       and m.content_purged_at is null
       and m.sequence > coalesce(r.last_read_sequence, 0)
-  `)) as unknown as Array<{ unread: number }> : []
+  `) : []
   return {
     id: row.id, orderId: row.orderId, kind: row.kind, reason: row.reason, status: row.status,
     openerRole: row.openerRole, openedAt: row.openedAt.toISOString(),

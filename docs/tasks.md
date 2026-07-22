@@ -2161,7 +2161,8 @@ implementation plan written. Implementation underway on `feat/order-communicatio
   races; authorization under lock for read cursors; atomic Driver-channel creation;
   exact 30/90-day boundaries with logical concealment before cron; stale/revoked Push;
   defensive ADMIN service gates; escalation message budgets; channel-switch async races;
-  and missing ADMIN history pagination. Focused regressions cover each correction.
+  missing ADMIN history pagination; and typed Drizzle raw-query results without unsafe
+  double assertions. Focused regressions cover each correction.
 - Task 6 post-review local gate complete: Shared 228/228, API 1403/1403, Web 141/141,
   Driver 58/58; `pnpm typecheck`, `pnpm lint`, `pnpm build`, staging Web/Driver
   builds, three Wrangler dry-runs, and `git diff --check` pass. A disposable DB
