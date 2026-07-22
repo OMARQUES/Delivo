@@ -144,8 +144,11 @@ describe('ADMIN support queue + messaging + close', () => {
     expect(created).toBe(true)
     expect(closed.status).toBe('CLOSED')
     // Closed detail is metadata only, no message body access, and never the internal note.
-    const detail = await getSupportEscalationDetail(testDb, escalation.id)
+    const detail = await getSupportEscalationDetail(testDb, escalation.id, adminActor.userId)
     expect(JSON.stringify(detail)).not.toContain('cliente informado')
+    expect(detail.unreadCount).toBe(0)
+    const closedQueue = await listSupportEscalations(testDb, adminActor, { status: 'CLOSED', limit: 30 }, NOW)
+    expect(closedQueue.items[0]?.unreadCount).toBe(0)
     await expect(getSupportEscalationMessages(testDb, adminActor, escalation.id, { limit: 30 }, NOW)).rejects.toBeInstanceOf(OrderCommunicationError)
   })
 

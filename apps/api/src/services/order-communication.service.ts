@@ -799,7 +799,7 @@ export async function listSupportEscalations(
     .limit(query.limit + 1)
   const hasMore = rows.length > query.limit
   const page = rows.slice(0, query.limit)
-  const unreadRows = page.length === 0 ? [] : (await db.execute(sql`
+  const unreadRows = page.length === 0 || query.status !== 'OPEN' ? [] : (await db.execute(sql`
     select e.id as escalation_id, count(m.id)::int as unread
     from order_support_escalations e
     join order_messages m on m.conversation_id = e.conversation_id
@@ -843,7 +843,7 @@ export async function getSupportEscalationDetail(db: Db, escalationId: string, a
     .where(eq(orderSupportEscalations.id, escalationId))
     .limit(1)
   if (!row) notFound()
-  const unreadRows = adminUserId ? (await db.execute(sql`
+  const unreadRows = adminUserId && row.status === 'OPEN' ? (await db.execute(sql`
     select count(m.id)::int as unread
     from order_messages m
     left join order_conversation_reads r
