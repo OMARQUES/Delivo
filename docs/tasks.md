@@ -2681,6 +2681,11 @@ address. If Driver already has custody, the normal return obligation, compensati
 confirmation finish before a replacement Driver may collect. Customer retains immediate
 delayed-cancellation eligibility throughout; cancel racing proposal, return, or redispatch
 must converge without duplicate work, pay, refund, or return.
+Only one delayed address change may be completed per commercial order without an ADMIN
+override. While the route proposal remains unaccepted, Customer may replace it; replacement
+invalidates the previous proposal so only the newest address/pay terms can be accepted.
+After a Driver accepts the changed route, a further address change requires support/ADMIN.
+The direct delayed-cancellation right remains available throughout every proposal state.
 Driver route-change response has its own global ADMIN setting: 2 minutes in test/staging,
 5 minutes in production, configurable from 1 through 15 minutes. The effective deadline
 is snapshotted per proposal; timeout is a refusal and follows the same release/return/
