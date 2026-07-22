@@ -2782,6 +2782,16 @@ one-time six-digit code as fallback, and the rescue Driver must prove proximity 
 Driver's authority, and activates the relay leg. A broken/unavailable original device
 requires an audited ADMIN override; no Driver can self-override production geofencing.
 The approved non-production-only geofence switch may also facilitate this smoke path.
+`UNSAFE_DELIVERY` may stop an assigned route immediately without destination geofence,
+contact timer, or mandatory photo: the Driver is never required to approach, remain near,
+or photograph a dangerous situation. Before custody it releases the assignment; after
+custody it requires return to Store and must not automatically send another Driver into the
+same reported risk. Store proceeds remain held while ADMIN decides cancellation/refund or
+a later safe attempt. Detailed safety narrative is restricted to Driver/ADMIN; Store and
+Customer receive a generic state. To bound abuse, the Driver who opens `UNSAFE_DELIVERY`
+earns no delivery fee, arrival half-fee, shift extra, or return-route compensation under any
+assignment type, even after confirmed return. Repeated use may feed future eligibility/risk
+review but can never prevent the immediate safety stop.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
