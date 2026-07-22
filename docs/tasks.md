@@ -2600,6 +2600,9 @@ off-platform settlement confirmation. Until `PAY-COLLECT-02` implements authorit
 platform-managed cash collection/refund, a `CASH` item claim may be resolved by redelivery
 or dispute but cannot select monetary refund. Automated/manual financial smoke for this
 task uses an authoritatively approved Pix/card payment.
+Customer records a preferred item-claim remedy (`REFUND` or `REDELIVERY`), but Store owns
+the initial operational decision and may refund, start a corrective leg, or contest. A
+Customer who disagrees may dispute to ADMIN; preference alone never enqueues money or work.
 Item claims are expressed against the immutable order snapshot at line, quantity, and
 selected-add-on level. An accepted refund uses the exact frozen value of affected units,
 including their add-ons; arbitrary refund amounts are not entered by Store. If every
@@ -2638,6 +2641,12 @@ Store may open this proactive correction only after the original order reaches
 same snapshotted claim deadline. Before custody leaves Store, it must correct the original
 package. A corrective manifest may reference only lines/components present in the original
 order snapshot, preventing this path from becoming an off-platform delivery shortcut.
+For a corrective redelivery, Customer may propose an alternative saved or newly validated
+address. The API must revalidate address ownership, coordinates and current Store
+serviceability; Store chooses the target when creating the leg. That leg stores its own
+immutable address snapshot, leaves the original delivery address/audit unchanged, and
+charges any corrective delivery cost to Store rather than Customer. Push/logs remain free
+of address data.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
