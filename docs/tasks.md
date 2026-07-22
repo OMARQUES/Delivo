@@ -2575,6 +2575,10 @@ Routine incidents use deterministic self-service rules, counterparty actions, an
 deadlines; ADMIN is not a mandatory availability dependency. ADMIN participates only
 for dispute, suspected abuse/inconsistency, or an explicit audited override. A safety
 incident may stop unsafe work immediately without waiting for ADMIN.
+`ITEM_MISSING`, `ITEM_WRONG`, and `ITEM_DAMAGED` include claims discovered after an
+order is already `DELIVERED`. Such a claim uses the incident lifecycle and never
+reopens or rewinds `OrderStatus`; it must define a bounded claim window, affected
+items/quantities, Store response, payment-specific restitution, and ADMIN dispute path.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
