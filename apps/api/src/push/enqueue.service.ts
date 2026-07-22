@@ -384,3 +384,99 @@ export async function enqueueStoreOrderAvailable(
   })
   return [...available, ...warning]
 }
+
+// --- FLOW-COMMS-01: generic communication push -------------------------------
+// Recipients are computed from channel participants (excluding the actor) plus active
+// ADMIN users while an escalation is open. No message content ever reaches the payload;
+// enqueuePushEvent stores only kind + closed-catalog ids.
+
+const CLIENT_BY_ROLE = { CUSTOMER: 'CUSTOMER_WEB', STORE: 'STORE_WEB', DRIVER: 'DRIVER_WEB' } as const
+
+async function activeAdminRecipients(tx: Db | DbTransaction, excludeUserId: string): Promise<PushRecipient[]> {
+  const admins = await tx.select({ id: users.id }).from(users)
+    .where(and(eq(users.role, 'ADMIN'), eq(users.status, 'ACTIVE')))
+  return admins.filter((a) => a.id !== excludeUserId).map((a) => ({ userId: a.id, client: 'ADMIN_WEB' as const }))
+}
+
+async function orderParties(tx: Db | DbTransaction, orderId: string): Promise<{ customerId: string; storeOwnerId: string } | null> {
+  const [row] = await tx.select({ customerId: orders.customerId, storeOwnerId: stores.ownerUserId })
+    .from(orders).innerJoin(stores, eq(stores.id, orders.storeId)).where(eq(orders.id, orderId)).limit(1)
+  return row ?? null
+}
+
+export type ConversationMessagePushInput = {
+  conversationId: string
+  kind: 'CUSTOMER_STORE' | 'CUSTOMER_DRIVER' | 'STORE_DRIVER'
+  orderId: string
+  driverUserId: string | null
+  senderUserId: string
+  messageId: string
+  escalationOpen: boolean
+}
+
+/** New message → the other channel participant(s), plus active ADMINs while escalated. */
+export async function enqueueConversationMessagePush(
+  tx: Db | DbTransaction,
+  input: ConversationMessagePushInput,
+): Promise<void> {
+  const parties = await orderParties(tx, input.orderId)
+  if (!parties) return
+  const participants: PushRecipient[] = []
+  if (input.kind !== 'STORE_DRIVER') participants.push({ userId: parties.customerId, client: CLIENT_BY_ROLE.CUSTOMER })
+  if (input.kind !== 'CUSTOMER_DRIVER') participants.push({ userId: parties.storeOwnerId, client: CLIENT_BY_ROLE.STORE })
+  if (input.kind !== 'CUSTOMER_STORE' && input.driverUserId) participants.push({ userId: input.driverUserId, client: CLIENT_BY_ROLE.DRIVER })
+
+  const recipients = participants.filter((r) => r.userId !== input.senderUserId)
+  if (input.escalationOpen) recipients.push(...await activeAdminRecipients(tx, input.senderUserId))
+  if (recipients.length === 0) return
+
+  await enqueuePushEvent(tx, {
+    kind: input.escalationOpen ? 'SUPPORT_MESSAGE_RECEIVED' : 'ORDER_MESSAGE_RECEIVED',
+    occurrenceId: input.messageId,
+    recipients,
+    referenceKind: 'CONVERSATION',
+    referenceId: input.conversationId,
+    orderId: input.orderId,
+  })
+}
+
+/** Escalation opened → active ADMIN queue alert (distinct from the opening message push). */
+export async function enqueueEscalationOpenedPush(
+  tx: Db | DbTransaction,
+  input: { escalationId: string; orderId: string; openerUserId: string },
+): Promise<void> {
+  const recipients = await activeAdminRecipients(tx, input.openerUserId)
+  if (recipients.length === 0) return
+  await enqueuePushEvent(tx, {
+    kind: 'SUPPORT_ESCALATION_OPENED',
+    occurrenceId: input.escalationId,
+    recipients,
+    referenceKind: 'SUPPORT_ESCALATION',
+    referenceId: input.escalationId,
+    orderId: input.orderId,
+  })
+}
+
+/** Escalation closed → silent refresh for channel participants + active ADMINs. */
+export async function enqueueEscalationClosedPush(
+  tx: Db | DbTransaction,
+  input: { escalationId: string; conversationKind: 'CUSTOMER_STORE' | 'CUSTOMER_DRIVER' | 'STORE_DRIVER'; orderId: string; driverUserId: string | null; closerUserId: string },
+): Promise<void> {
+  const parties = await orderParties(tx, input.orderId)
+  if (!parties) return
+  const participants: PushRecipient[] = []
+  if (input.conversationKind !== 'STORE_DRIVER') participants.push({ userId: parties.customerId, client: CLIENT_BY_ROLE.CUSTOMER })
+  if (input.conversationKind !== 'CUSTOMER_DRIVER') participants.push({ userId: parties.storeOwnerId, client: CLIENT_BY_ROLE.STORE })
+  if (input.conversationKind !== 'CUSTOMER_STORE' && input.driverUserId) participants.push({ userId: input.driverUserId, client: CLIENT_BY_ROLE.DRIVER })
+  const recipients = [...participants, ...await activeAdminRecipients(tx, input.closerUserId)]
+    .filter((r) => r.userId !== input.closerUserId)
+  if (recipients.length === 0) return
+  await enqueuePushEvent(tx, {
+    kind: 'SUPPORT_ESCALATION_CLOSED',
+    occurrenceId: input.escalationId,
+    recipients,
+    referenceKind: 'SUPPORT_ESCALATION',
+    referenceId: input.escalationId,
+    orderId: input.orderId,
+  })
+}

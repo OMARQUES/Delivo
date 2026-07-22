@@ -59,11 +59,15 @@ const POLICY_MATRIX = {
   SHIFT_DAILY_REJECTED: ['DRIVER_WEB'],
   SHIFT_REACTIVATION_AVAILABLE: ['DRIVER_WEB'],
   SHIFT_RELEASED_BY_STORE: ['DRIVER_WEB'],
+  ORDER_MESSAGE_RECEIVED: ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB'],
+  SUPPORT_ESCALATION_OPENED: ['ADMIN_WEB'],
+  SUPPORT_MESSAGE_RECEIVED: ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB', 'ADMIN_WEB'],
+  SUPPORT_ESCALATION_CLOSED: ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB', 'ADMIN_WEB'],
 } as const
 
 describe('push event catalog', () => {
   it('is exhaustive, unique and assigns the approved audience matrix', () => {
-    expect(PUSH_CLIENTS).toEqual(['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB'])
+    expect(PUSH_CLIENTS).toEqual(['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB', 'ADMIN_WEB'])
     expect(new Set(PUSH_EVENT_KINDS).size).toBe(PUSH_EVENT_KINDS.length)
     expect(Object.keys(POLICY_MATRIX)).toEqual([...PUSH_EVENT_KINDS])
 
@@ -79,7 +83,7 @@ describe('push event catalog', () => {
     for (const kind of PUSH_EVENT_KINDS) {
       for (const policy of Object.values(PUSH_EVENT_CATALOG[kind].policies)) {
         if (!policy) continue
-        expect(policy.path).toMatch(/^(CUSTOMER_ORDER|\/pedidos|\/loja\/pedidos|\/loja\/entregadores|\/|\/entregas|\/lojas|\/vagas)$/)
+        expect(policy.path).toMatch(/^(CUSTOMER_ORDER|CUSTOMER_CONVERSATION|STORE_CONVERSATION|DRIVER_CONVERSATION|ADMIN_SUPPORT_QUEUE|ADMIN_SUPPORT_DETAIL|\/pedidos|\/loja\/pedidos|\/loja\/entregadores|\/|\/entregas|\/lojas|\/vagas)$/)
         if (policy.mode === 'VISIBLE') {
           expect(policy.title.trim().length).toBeGreaterThan(0)
           expect(policy.title.length).toBeLessThanOrEqual(80)
@@ -97,6 +101,11 @@ describe('push event catalog', () => {
       'DRIVER_OFFER_INVALIDATED',
       'DRIVER_SLOT_OFFER_INVALIDATED',
       'SHIFT_START_AUTH_INVALIDATED',
+      // SUPPORT_ESCALATION_CLOSED silences via INVALIDATE for its four recipients.
+      'SUPPORT_ESCALATION_CLOSED',
+      'SUPPORT_ESCALATION_CLOSED',
+      'SUPPORT_ESCALATION_CLOSED',
+      'SUPPORT_ESCALATION_CLOSED',
     ])
   })
 
@@ -130,6 +139,33 @@ describe('push event catalog', () => {
       topic: 'driver-offers', referenceKind: 'ORDER', referenceId, orderId,
       reasonCode: 'GENERAL', requiresReturn: 'false', path: '/',
       tag: `driver-offer:ORDER:${referenceId}`,
+    })).toBeNull()
+  })
+
+  it('parses generic communication payloads for each client and dynamic path', () => {
+    const conversationId = crypto.randomUUID()
+    const escalationId = crypto.randomUUID()
+    const orderId = crypto.randomUUID()
+    // Customer conversation message.
+    expect(parsePushEventData({
+      version: '1', kind: 'ORDER_MESSAGE_RECEIVED', mode: 'VISIBLE', urgency: 'normal',
+      topic: 'order-conversations', referenceKind: 'CONVERSATION', referenceId: conversationId, orderId,
+      reasonCode: 'ORDER_MESSAGE_RECEIVED', requiresReturn: 'false',
+      path: `/pedido/${orderId}/conversas`, tag: `customer-conversation:CONVERSATION:${conversationId}`,
+    })).not.toBeNull()
+    // ADMIN escalation opened → detail path with escalation id.
+    expect(parsePushEventData({
+      version: '1', kind: 'SUPPORT_ESCALATION_OPENED', mode: 'VISIBLE', urgency: 'normal',
+      topic: 'support-queue', referenceKind: 'SUPPORT_ESCALATION', referenceId: escalationId, orderId,
+      reasonCode: 'SUPPORT_ESCALATION_OPENED', requiresReturn: 'false',
+      path: `/admin/atendimentos/${escalationId}`, tag: `support:SUPPORT_ESCALATION:${escalationId}`,
+    })).not.toBeNull()
+    // A driver conversation path must not validate for a store message policy (wrong path).
+    expect(parsePushEventData({
+      version: '1', kind: 'ORDER_MESSAGE_RECEIVED', mode: 'VISIBLE', urgency: 'normal',
+      topic: 'order-conversations', referenceKind: 'CONVERSATION', referenceId: conversationId, orderId,
+      reasonCode: 'ORDER_MESSAGE_RECEIVED', requiresReturn: 'false',
+      path: '/admin/atendimentos', tag: `customer-conversation:CONVERSATION:${conversationId}`,
     })).toBeNull()
   })
 })

@@ -127,6 +127,10 @@ describe('store push adapter', () => {
     await expect(push.webPushFor('STORE').refresh()).resolves.toBe('ok')
     expect(String(mocks.api.mock.calls.at(-1)?.[1]?.body)).toContain('"client":"STORE_WEB"')
     expect(localStorage.getItem('delivery.push.installation.web.store')).toBeTruthy()
+
+    await expect(push.webPushFor('ADMIN').refresh()).resolves.toBe('ok')
+    expect(String(mocks.api.mock.calls.at(-1)?.[1]?.body)).toContain('"client":"ADMIN_WEB"')
+    expect(localStorage.getItem('delivery.push.installation.web.admin')).toBeTruthy()
   })
 
   it('does not prompt when a Customer refreshes with default permission', async () => {

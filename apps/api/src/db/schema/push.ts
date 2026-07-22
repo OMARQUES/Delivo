@@ -1,9 +1,11 @@
 import { sql } from 'drizzle-orm'
 import { boolean, check, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { PUSH_CLIENTS } from '@delivery/shared'
 import { orders } from './orders'
 import { users } from './users'
 
-export const pushClient = pgEnum('push_client', ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB'])
+// FLOW-COMMS-01: derived from the shared catalog so ADMIN_WEB stays in sync.
+export const pushClient = pgEnum('push_client', PUSH_CLIENTS)
 export const pushDeliveryStatus = pgEnum('push_delivery_status', ['PENDING', 'PROCESSING', 'SENT', 'FAILED', 'DISABLED'])
 export const pushTargetKind = pgEnum('push_target_kind', ['FCM_FID'])
 

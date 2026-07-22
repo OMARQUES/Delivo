@@ -1,5 +1,5 @@
 import { PUSH_EVENT_CATALOG, PUSH_EVENT_KINDS, saoPauloDate, type PushEventKind } from '@delivery/shared'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import {
   deliveryBatches,
@@ -8,6 +8,8 @@ import {
   driverOffers,
   offerAcceptances,
   orderAmendments,
+  orderConversations,
+  orderSupportEscalations,
   orders,
   paymentOperations,
   payments,
@@ -230,12 +232,62 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
   return referenceRelationship(tx, row)
 }
 
+async function isActiveAdmin(tx: Db | DbTransaction, userId: string): Promise<boolean> {
+  const [row] = await tx.select({ id: users.id }).from(users)
+    .where(and(eq(users.id, userId), eq(users.role, 'ADMIN'), eq(users.status, 'ACTIVE'))).limit(1)
+  return Boolean(row)
+}
+
+// FLOW-COMMS-01: a Push enqueued before a reassignment / closure / purge must fail relevance
+// at dispatch time. Resolves the current conversation state and confirms the recipient is
+// still an authorized participant (or an active ADMIN with an open escalation).
+async function communicationRelevant(tx: Db | DbTransaction, row: PushOutboxRow, now: Date): Promise<boolean> {
+  if (!row.referenceId) return false
+  let conversationId = row.referenceId
+  let escalationStatus: string | null = null
+  if (row.referenceKind === 'SUPPORT_ESCALATION') {
+    const [esc] = await tx.select({ conversationId: orderSupportEscalations.conversationId, status: orderSupportEscalations.status })
+      .from(orderSupportEscalations).where(eq(orderSupportEscalations.id, row.referenceId)).limit(1)
+    if (!esc) return false
+    conversationId = esc.conversationId
+    escalationStatus = esc.status
+  }
+  const [conv] = await tx.select().from(orderConversations).where(eq(orderConversations.id, conversationId)).limit(1)
+  if (!conv) return false
+  const [parties] = await tx.select({ customerId: orders.customerId, storeOwnerId: stores.ownerUserId })
+    .from(orders).innerJoin(stores, eq(stores.id, orders.storeId)).where(eq(orders.id, conv.orderId)).limit(1)
+  if (!parties) return false
+
+  const isCustomer = conv.kind !== 'STORE_DRIVER' && row.recipientUserId === parties.customerId
+  const isStore = conv.kind !== 'CUSTOMER_DRIVER' && row.recipientUserId === parties.storeOwnerId
+  const isDriver = conv.kind !== 'CUSTOMER_STORE' && row.recipientUserId === conv.driverUserId
+    && (conv.driverAccess === 'ACTIVE' || conv.driverAccess === 'TERMINAL_RETAINED')
+  const participant = isCustomer || isStore || isDriver
+
+  const escalationOpen = escalationStatus === 'OPEN'
+    || (escalationStatus === null && (await tx.select({ x: sql`1` }).from(orderSupportEscalations)
+      .where(and(eq(orderSupportEscalations.conversationId, conversationId), eq(orderSupportEscalations.status, 'OPEN'))).limit(1)).length > 0)
+  // Content purged after enqueue but before dispatch → stale message alert.
+  const purged = conv.purgeAfter != null && conv.purgeAfter <= now
+
+  switch (row.kind) {
+    case 'ORDER_MESSAGE_RECEIVED': return participant && !purged
+    case 'SUPPORT_MESSAGE_RECEIVED': return (participant || (escalationOpen && await isActiveAdmin(tx, row.recipientUserId))) && !purged
+    case 'SUPPORT_ESCALATION_OPENED': return escalationOpen && await isActiveAdmin(tx, row.recipientUserId)
+    case 'SUPPORT_ESCALATION_CLOSED': return participant || await isActiveAdmin(tx, row.recipientUserId)
+    default: return false
+  }
+}
+
 export async function isPushStillRelevant(
   tx: Db | DbTransaction,
   row: PushOutboxRow,
   now = new Date(),
 ): Promise<boolean> {
   if (!knownKind(row.kind) || !row.referenceId || !row.referenceKind) return false
+  if (row.referenceKind === 'CONVERSATION' || row.referenceKind === 'SUPPORT_ESCALATION') {
+    return communicationRelevant(tx, row, now)
+  }
   if (row.kind === 'DRIVER_OFFER_INVALIDATED') {
     if (row.referenceKind === 'ORDER') {
       const [order] = await tx.select({ id: orders.id }).from(orders)

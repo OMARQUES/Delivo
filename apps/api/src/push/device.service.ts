@@ -12,10 +12,11 @@ export type RegisterPushDeviceInput = {
 const INSTALLATION_ID = /^[A-Z0-9._:-]{8,160}$/i
 const FID = /^[A-Z0-9_-]{8,256}$/i
 const NON_TERMINAL_DELIVERIES = ['PENDING', 'PROCESSING'] as const
-const CLIENT_ROLE: Record<PushClient, 'CUSTOMER' | 'STORE' | 'DRIVER'> = {
+const CLIENT_ROLE: Record<PushClient, 'CUSTOMER' | 'STORE' | 'DRIVER' | 'ADMIN'> = {
   CUSTOMER_WEB: 'CUSTOMER',
   STORE_WEB: 'STORE',
   DRIVER_WEB: 'DRIVER',
+  ADMIN_WEB: 'ADMIN',
 }
 
 export class PushDeviceError extends Error {

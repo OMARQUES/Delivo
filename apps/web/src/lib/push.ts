@@ -11,7 +11,7 @@ import {
 import { api } from './api'
 
 export type { PushHealthState, PushLifecycleResult, PushReadiness }
-export type WebPushAudience = 'CUSTOMER' | 'STORE'
+export type WebPushAudience = 'CUSTOMER' | 'STORE' | 'ADMIN'
 
 type Runtime = {
   messaging: import('firebase/messaging').Messaging
@@ -41,6 +41,11 @@ const AUDIENCE = {
   STORE: {
     client: 'STORE_WEB' as const,
     installationKey: 'delivery.push.installation.web.store',
+  },
+  // FLOW-COMMS-01: ADMIN support uses the existing Firebase Web App as a distinct logical client.
+  ADMIN: {
+    client: 'ADMIN_WEB' as const,
+    installationKey: 'delivery.push.installation.web.admin',
   },
 }
 

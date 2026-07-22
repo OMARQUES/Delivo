@@ -1,4 +1,4 @@
-export const PUSH_CLIENTS = ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB'] as const
+export const PUSH_CLIENTS = ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB', 'ADMIN_WEB'] as const
 export type PushClient = typeof PUSH_CLIENTS[number]
 
 export const PUSH_PRESENTATION_MODES = ['VISIBLE', 'SILENT', 'INVALIDATE'] as const
@@ -58,27 +58,44 @@ export const PUSH_EVENT_KINDS = [
   'SHIFT_DAILY_REJECTED',
   'SHIFT_REACTIVATION_AVAILABLE',
   'SHIFT_RELEASED_BY_STORE',
+  // FLOW-COMMS-01: order-scoped communication + support (generic copy only).
+  'ORDER_MESSAGE_RECEIVED',
+  'SUPPORT_ESCALATION_OPENED',
+  'SUPPORT_MESSAGE_RECEIVED',
+  'SUPPORT_ESCALATION_CLOSED',
 ] as const
 export type PushEventKind = typeof PUSH_EVENT_KINDS[number]
 
 export const PUSH_REFERENCE_KINDS = [
   'ORDER', 'BATCH', 'AMENDMENT', 'PAYMENT_OPERATION', 'LINK', 'SHIFT', 'SHIFT_AUTH', 'SHIFT_TERMS', 'OFFER',
+  'CONVERSATION', 'SUPPORT_ESCALATION',
 ] as const
 export type PushReferenceKind = typeof PUSH_REFERENCE_KINDS[number]
 
 export const PUSH_REFRESH_TOPICS = [
   'customer-orders', 'store-orders', 'store-drivers', 'driver-offers', 'driver-deliveries', 'driver-links', 'driver-vacancies',
+  'order-conversations', 'support-queue',
 ] as const
 export type PushRefreshTopic = typeof PUSH_REFRESH_TOPICS[number]
+
+export type PushPathTemplate =
+  | '/pedidos' | '/loja/pedidos' | '/loja/entregadores' | '/' | '/entregas' | '/lojas' | '/vagas'
+  | 'CUSTOMER_ORDER'
+  | 'CUSTOMER_CONVERSATION' | 'STORE_CONVERSATION' | 'DRIVER_CONVERSATION'
+  | 'ADMIN_SUPPORT_QUEUE' | 'ADMIN_SUPPORT_DETAIL'
+
+export type PushTagGroup =
+  | 'CUSTOMER_ORDER' | 'STORE_ORDER' | 'DRIVER_OFFER' | 'DRIVER_DELIVERY' | 'STORE_DRIVER' | 'DRIVER_LINK' | 'DRIVER_VACANCY'
+  | 'CUSTOMER_CONVERSATION' | 'STORE_CONVERSATION' | 'DRIVER_CONVERSATION' | 'SUPPORT'
 
 export type PushClientPolicy = {
   mode: PushPresentationMode
   urgency: PushUrgency
   topic: PushRefreshTopic
-  path: '/pedidos' | '/loja/pedidos' | '/loja/entregadores' | '/' | '/entregas' | '/lojas' | '/vagas' | 'CUSTOMER_ORDER'
+  path: PushPathTemplate
   title: string
   body: string
-  tagGroup: 'CUSTOMER_ORDER' | 'STORE_ORDER' | 'DRIVER_OFFER' | 'DRIVER_DELIVERY' | 'STORE_DRIVER' | 'DRIVER_LINK' | 'DRIVER_VACANCY'
+  tagGroup: PushTagGroup
 }
 
 export type PushEventDefinition = {
@@ -149,6 +166,40 @@ const driverVacancy = (
   body: string,
   urgency: PushUrgency = 'high',
 ) => policy({ mode, urgency, topic: 'driver-vacancies', path: '/vagas', tagGroup: 'DRIVER_VACANCY', title, body })
+
+// FLOW-COMMS-01: participant conversation policy. Copy is generic; the click path is built
+// from the authorized order id at dispatch, and the tag (from the reference id) collapses OS
+// notifications per channel.
+const conversation = (
+  role: 'CUSTOMER' | 'STORE' | 'DRIVER',
+  mode: PushPresentationMode,
+  title = '',
+  body = '',
+) => policy({
+  mode,
+  urgency: 'normal',
+  topic: 'order-conversations',
+  path: `${role}_CONVERSATION` as PushPathTemplate,
+  tagGroup: `${role}_CONVERSATION` as PushTagGroup,
+  title,
+  body,
+})
+
+// ADMIN support policy. Detail path carries the escalation id; queue path is static.
+const support = (
+  mode: PushPresentationMode,
+  target: 'QUEUE' | 'DETAIL',
+  title = '',
+  body = '',
+) => policy({
+  mode,
+  urgency: 'normal',
+  topic: 'support-queue',
+  path: target === 'DETAIL' ? 'ADMIN_SUPPORT_DETAIL' : 'ADMIN_SUPPORT_QUEUE',
+  tagGroup: 'SUPPORT',
+  title,
+  body,
+})
 
 function definition(
   referenceKind: PushReferenceKind,
@@ -237,13 +288,60 @@ export const PUSH_EVENT_CATALOG = {
   SHIFT_DAILY_REJECTED: definition('SHIFT', { DRIVER_WEB: driverLink('VISIBLE', 'Turno rejeitado', 'A loja rejeitou o fechamento diário.', 'high') }),
   SHIFT_REACTIVATION_AVAILABLE: definition('SHIFT', { DRIVER_WEB: driverLink('VISIBLE', 'Turno pode ser reativado', 'A loja liberou a reativação do turno.', 'high') }, 'CURRENT'),
   SHIFT_RELEASED_BY_STORE: definition('SHIFT', { DRIVER_WEB: driverLink('VISIBLE', 'Turno encerrado pela loja', 'A loja liberou você do turno.', 'high') }),
+  // FLOW-COMMS-01: generic communication events. No message content, names, addresses, or
+  // contact data ever reach the payload — only kind, closed-catalog ids, and generic copy.
+  ORDER_MESSAGE_RECEIVED: definition('CONVERSATION', {
+    CUSTOMER_WEB: conversation('CUSTOMER', 'VISIBLE', 'Nova mensagem', 'Nova mensagem sobre seu pedido.'),
+    STORE_WEB: conversation('STORE', 'VISIBLE', 'Nova mensagem', 'Nova mensagem sobre um pedido.'),
+    DRIVER_WEB: conversation('DRIVER', 'VISIBLE', 'Nova mensagem', 'Nova mensagem sobre uma entrega.'),
+  }, 'CURRENT'),
+  SUPPORT_ESCALATION_OPENED: definition('SUPPORT_ESCALATION', {
+    ADMIN_WEB: support('VISIBLE', 'DETAIL', 'Novo atendimento', 'Um novo atendimento de suporte foi aberto.'),
+  }, 'CURRENT'),
+  SUPPORT_MESSAGE_RECEIVED: definition('CONVERSATION', {
+    CUSTOMER_WEB: conversation('CUSTOMER', 'VISIBLE', 'Nova mensagem', 'Nova mensagem no atendimento do seu pedido.'),
+    STORE_WEB: conversation('STORE', 'VISIBLE', 'Nova mensagem', 'Nova mensagem no atendimento de um pedido.'),
+    DRIVER_WEB: conversation('DRIVER', 'VISIBLE', 'Nova mensagem', 'Nova mensagem no atendimento de uma entrega.'),
+    ADMIN_WEB: support('VISIBLE', 'QUEUE', 'Nova mensagem', 'Nova mensagem em um atendimento.'),
+  }, 'CURRENT'),
+  SUPPORT_ESCALATION_CLOSED: definition('SUPPORT_ESCALATION', {
+    CUSTOMER_WEB: conversation('CUSTOMER', 'INVALIDATE'),
+    STORE_WEB: conversation('STORE', 'INVALIDATE'),
+    DRIVER_WEB: conversation('DRIVER', 'INVALIDATE'),
+    ADMIN_WEB: support('INVALIDATE', 'QUEUE'),
+  }, 'OCCURRED', ['SUPPORT_ESCALATION_OPENED']),
 } satisfies Record<PushEventKind, PushEventDefinition>
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const REASON = /^[A-Z][A-Z0-9_]{0,63}$/
 const TAG = /^[A-Za-z0-9:_-]{1,180}$/
 const ORDER_PATH = /^\/pedido\/[0-9a-f-]{36}$/i
-const STATIC_PATHS = new Set(['/pedidos', '/loja/pedidos', '/loja/entregadores', '/', '/entregas', '/lojas', '/vagas'])
+const CUSTOMER_CONVERSATION_PATH = /^\/pedido\/[0-9a-f-]{36}\/conversas$/i
+const STORE_CONVERSATION_PATH = /^\/loja\/pedidos\/[0-9a-f-]{36}\/conversas$/i
+const DRIVER_CONVERSATION_PATH = /^\/entregas\/[0-9a-f-]{36}\/conversas$/i
+const ADMIN_SUPPORT_DETAIL_PATH = /^\/admin\/atendimentos\/[0-9a-f-]{36}$/i
+const STATIC_PATHS = new Set(['/pedidos', '/loja/pedidos', '/loja/entregadores', '/', '/entregas', '/lojas', '/vagas', '/admin/atendimentos'])
+
+function pathIsAllowed(path: string): boolean {
+  return STATIC_PATHS.has(path)
+    || ORDER_PATH.test(path)
+    || CUSTOMER_CONVERSATION_PATH.test(path)
+    || STORE_CONVERSATION_PATH.test(path)
+    || DRIVER_CONVERSATION_PATH.test(path)
+    || ADMIN_SUPPORT_DETAIL_PATH.test(path)
+}
+
+function policyPathMatches(policyPath: PushPathTemplate, actual: string): boolean {
+  switch (policyPath) {
+    case 'CUSTOMER_ORDER': return ORDER_PATH.test(actual)
+    case 'CUSTOMER_CONVERSATION': return CUSTOMER_CONVERSATION_PATH.test(actual)
+    case 'STORE_CONVERSATION': return STORE_CONVERSATION_PATH.test(actual)
+    case 'DRIVER_CONVERSATION': return DRIVER_CONVERSATION_PATH.test(actual)
+    case 'ADMIN_SUPPORT_DETAIL': return ADMIN_SUPPORT_DETAIL_PATH.test(actual)
+    case 'ADMIN_SUPPORT_QUEUE': return actual === '/admin/atendimentos'
+    default: return policyPath === actual
+  }
+}
 const KEYS: readonly (keyof PushEventData)[] = [
   'version', 'kind', 'mode', 'urgency', 'topic', 'referenceKind', 'referenceId',
   'orderId', 'reasonCode', 'requiresReturn', 'path', 'tag',
@@ -274,14 +372,14 @@ export function parsePushEventData(value: unknown): PushEventData | null {
   if (typeof value.orderId !== 'string' || value.orderId !== '' && !UUID.test(value.orderId)) return null
   if (typeof value.reasonCode !== 'string' || !REASON.test(value.reasonCode)) return null
   if (value.requiresReturn !== 'true' && value.requiresReturn !== 'false') return null
-  if (typeof value.path !== 'string' || !STATIC_PATHS.has(value.path) && !ORDER_PATH.test(value.path)) return null
+  if (typeof value.path !== 'string' || !pathIsAllowed(value.path)) return null
   if (typeof value.tag !== 'string' || !TAG.test(value.tag)) return null
   const path = value.path
   const matchingPolicy = Object.values(definition.policies).some((candidate) => candidate
     && candidate.mode === value.mode
     && candidate.urgency === value.urgency
     && candidate.topic === value.topic
-    && (candidate.path === 'CUSTOMER_ORDER' ? ORDER_PATH.test(path) : candidate.path === path))
+    && policyPathMatches(candidate.path, path))
   if (!matchingPolicy) return null
   return value as PushEventData
 }

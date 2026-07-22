@@ -9,6 +9,11 @@ import {
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import { orderConversationReads, orderConversations, orderMessages, orderSupportEscalations, orders } from '../db/schema'
+import {
+  enqueueConversationMessagePush,
+  enqueueEscalationClosedPush,
+  enqueueEscalationOpenedPush,
+} from '../push/enqueue.service'
 
 // FLOW-COMMS-01: authorization, messaging, reads, and unread counts. Authorization is
 // resolved purely from database state and rechecked under row locks inside every write.
@@ -337,7 +342,7 @@ export async function sendChannelMessage(
 
   return db.transaction(async (tx) => {
     // Re-authorize under the order + conversation row locks.
-    const { conversation, writable } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: true })
+    const { conversation, writable, escalationOpen } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: true })
     if (!writable) throw new OrderCommunicationError('Canal somente leitura', 409)
 
     // ON CONFLICT DO NOTHING keeps the transaction valid on a duplicate key (a raised
@@ -352,7 +357,15 @@ export async function sendChannelMessage(
     }).onConflictDoNothing({
       target: [orderMessages.conversationId, orderMessages.senderUserId, orderMessages.clientMessageId],
     }).returning()
-    if (inserted.length > 0) return { message: toHistoryMessage(inserted[0]!, actor.userId), created: true }
+    if (inserted.length > 0) {
+      // Same-transaction Push outbox enqueue (FCM I/O happens later at dispatch, never here).
+      await enqueueConversationMessagePush(tx, {
+        conversationId: conversation.id, kind: conversation.kind, orderId,
+        driverUserId: conversation.driverUserId, senderUserId: actor.userId,
+        messageId: inserted[0]!.id, escalationOpen,
+      })
+      return { message: toHistoryMessage(inserted[0]!, actor.userId), created: true }
+    }
 
     // Idempotent replay: same key. Exact same normalized text (or already purged) converges;
     // a different body is a conflict.
@@ -597,6 +610,13 @@ export async function openSupportEscalation(
     }
     // Opening an escalation pauses content expiry for the channel.
     await tx.update(orderConversations).set({ purgeAfter: null }).where(eq(orderConversations.id, conversation.id))
+    // Opening description → support message to the other participants + ADMINs; plus a queue alert.
+    await enqueueConversationMessagePush(tx, {
+      conversationId: conversation.id, kind: conversation.kind, orderId,
+      driverUserId: conversation.driverUserId, senderUserId: actor.userId,
+      messageId: openingMessage!.id, escalationOpen: true,
+    })
+    await enqueueEscalationOpenedPush(tx, { escalationId: insertedEsc[0]!.id, orderId, openerUserId: actor.userId })
     return { escalation: insertedEsc[0]!, openingMessage: toHistoryMessage(openingMessage!, actor.userId), created: true }
   })
 }
@@ -647,6 +667,12 @@ export async function closeSupportEscalation(
       await tx.update(orderConversations)
         .set({ purgeAfter: new Date(anchor + COMMS_RETENTION_DAYS * DAY_MS) })
         .where(eq(orderConversations.id, esc.conversationId))
+    }
+    if (conv) {
+      await enqueueEscalationClosedPush(tx, {
+        escalationId, conversationKind: conv.kind, orderId: esc.orderId,
+        driverUserId: conv.driverUserId, closerUserId: adminActor.userId,
+      })
     }
     return { escalation: closed, created: true }
   })
