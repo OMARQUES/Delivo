@@ -2579,6 +2579,9 @@ incident may stop unsafe work immediately without waiting for ADMIN.
 order is already `DELIVERED`. Such a claim uses the incident lifecycle and never
 reopens or rewinds `OrderStatus`; it must define a bounded claim window, affected
 items/quantities, Store response, payment-specific restitution, and ADMIN dispute path.
+The post-delivery claim window is a global ADMIN setting with a 10-minute test/default
+staging value and a 60-minute production value. The effective deadline is snapshotted
+when the order becomes `DELIVERED`; later setting changes affect only future deliveries.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
