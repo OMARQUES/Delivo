@@ -2660,6 +2660,11 @@ offer/acceptance, assignment snapshot, pickup/handoff, earnings, and possible re
 is never auto-assigned to the original Driver, although that Driver may receive and accept
 the new work when eligible. Customer/Store continue to see one commercial order and its
 ordered sequence of original/corrective fulfillment legs.
+If the original order used Customer `PICKUP`, Store may resolve its item claim either with
+another secure Customer pickup at Store or with a corrective delivery to a Customer-owned
+saved/newly validated serviceable address. Both are fulfillment legs of the same commercial
+order and incident, use their applicable secure handoff proof, and charge Customer nothing;
+Store funds any delivery fee.
 
 Store may proactively initiate the same corrective-redelivery flow before a Customer
 claim when it detects a missing/wrong/damaged component or receives a complaint outside
