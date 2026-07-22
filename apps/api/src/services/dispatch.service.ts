@@ -1,9 +1,11 @@
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
-import type { DeliveryFailInput, DriverArrivalInput } from '@delivery/shared/schemas'
+import type { DeliveryFailInput } from '@delivery/shared/schemas'
+import type { LocationSample } from '@delivery/shared'
 import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
 import { driverShifts, drivers, orderItems, orders, stores, users } from '../db/schema'
 import { addEvent } from './order-status.service'
+import { evaluateLocationProof, persistLocationProof } from './incident-location.service'
 import { recordHalfFee } from './finance.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery } from './driver-delivery.dto'
@@ -290,7 +292,20 @@ export async function refuseDirectDelivery(db: Db, driverUserId: string, orderId
   })
 }
 
-export async function confirmArrival(db: Db, driverUserId: string, orderId: string, gps: DriverArrivalInput) {
+/**
+ * OPS-EXCEPTIONS-01: Store-arrival now records a structured location proof in the minimized
+ * proofs table and writes a code-only order event. Coordinates never enter the free-text
+ * event again. The proof is informational for Store arrival (does not block); its `accepted`
+ * flag (subject to enforcement) is consumed later by the Driver-no-show incident.
+ */
+export async function confirmArrival(
+  db: Db,
+  driverUserId: string,
+  orderId: string,
+  input: { location: LocationSample; requestId: string },
+  options: { enforced?: boolean } = {},
+) {
+  const enforced = options.enforced ?? true
   return db.transaction(async (tx) => {
     const [arrived] = await tx.update(orders).set({ driverArrivedAt: new Date() }).where(and(
       eq(orders.id, orderId),
@@ -300,8 +315,14 @@ export async function confirmArrival(db: Db, driverUserId: string, orderId: stri
       inArray(orders.status, ACCEPTABLE),
     )).returning()
     if (!arrived) throw new DispatchError('Não é possível confirmar chegada para este pedido', 409)
-    const coords = gps.lat != null && gps.lng != null ? ` (${gps.lat.toFixed(6)},${gps.lng.toFixed(6)})` : ''
-    const occurrenceId = await addEvent(tx, orderId, arrived.status, 'DRIVER', driverUserId, `chegou na loja${coords}`)
+    const [store] = await tx.select({ lat: stores.lat, lng: stores.lng }).from(stores)
+      .where(eq(stores.id, arrived.storeId)).limit(1)
+    const evaluation = evaluateLocationProof({ sample: input.location, target: store ?? null, now: new Date(), enforced })
+    await persistLocationProof(tx, {
+      purpose: 'STORE_ARRIVAL', actorUserId: driverUserId, orderId, sample: input.location,
+      target: store ?? null, evaluation,
+    })
+    const occurrenceId = await addEvent(tx, orderId, arrived.status, 'DRIVER', driverUserId, 'chegou na loja')
     await enqueueOrderPushEvent(tx, {
       kind: 'DRIVER_ARRIVED_STORE', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
     })

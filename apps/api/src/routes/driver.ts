@@ -1,8 +1,8 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { AvailabilitySchema, DeliveryFailSchema, DriverArrivalSchema, StartShiftSchema } from '@delivery/shared/schemas'
-import { HandoffCodeSubmitSchema, PickupQrScanSchema } from '@delivery/shared'
+import { AvailabilitySchema, DeliveryFailSchema, StartShiftSchema } from '@delivery/shared/schemas'
+import { HandoffCodeSubmitSchema, PickupQrScanSchema, StoreArrivalSchema, resolveGeofenceEnforcement } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { authMiddleware, requireRole } from '../middleware/auth'
@@ -239,11 +239,12 @@ driverRoutes.openapi(createRoute({
 driverRoutes.openapi(
   createRoute({
     method: 'post', path: '/driver/orders/{id}/arrived',
-    request: { params: IdParam, body: { content: { 'application/json': { schema: DriverArrivalSchema } } } },
+    request: { params: IdParam, body: { content: { 'application/json': { schema: StoreArrivalSchema } } } },
     responses: { 200: { description: 'Chegada registrada', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => c.json(toDriverActionResult(await confirmArrival(
     c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json'),
+    { enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT) },
   ).catch(rethrow)), 200),
 )
 
