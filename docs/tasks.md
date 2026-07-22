@@ -2798,6 +2798,14 @@ Store delay/updated-estimate events. Store may notify a bounded new estimate, bu
 never restarts or postpones Customer cancellation or delayed-address-change eligibility.
 Once eligible, those existing Customer remedies remain direct. More advanced capacity,
 promise, busy-mode, and closure controls remain in `STORE-CAPACITY-02`.
+Self-service financial/state transitions use a closed reason taxonomy. Driver reasons are
+`CUSTOMER_UNAVAILABLE`, `WRONG_ADDRESS`, `REFUSED_PAYMENT`, `DRIVER_CANNOT_CONTINUE`,
+`GOODS_DAMAGED_IN_TRANSIT`, and `UNSAFE_DELIVERY`; Store reasons are `DRIVER_NO_SHOW` and
+`PROACTIVE_ITEM_CORRECTION`; Customer reasons are `ITEM_MISSING`, `ITEM_WRONG`, and
+`ITEM_DAMAGED`. Delay/address change retain their dedicated condition/proposal model. A UI
+choice such as “Other problem” may open support/chat, but it cannot change order/incident
+state, release custody, enqueue refund, or create compensation. Remove the current generic
+`OTHER` automatic delivery-failure path; no legacy compatibility/backfill is required.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
