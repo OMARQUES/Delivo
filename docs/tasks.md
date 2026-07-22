@@ -2707,6 +2707,15 @@ an ADMIN review with authorized conversation access and holds Store proceeds; AD
 refund versus no refund. Message content is never interpreted automatically. If the parties
 resolve the problem, Driver closes the incident and resumes handoff. The proactive delayed-
 address-change flow above remains the Customer's opportunity to prevent a failed attempt.
+`REFUSED_PAYMENT` remains a narrow transitional rule for `CASH` and `CARD_MACHINE` until
+`PAY-COLLECT-02` replaces those rails. After the Driver has passed the same audited arrival
+geofence, the assigned Driver may record an explicit payment refusal and immediately fail
+the attempt without Customer confirmation, a contact timer, or a Customer contest gate.
+The outcome requires return, creates no platform refund because no authoritative platform
+charge was completed, preserves existing Driver delivery/return compensation, and charges
+the operational cost to Store. Customer receives a generic outcome notification. Machine
+failure, tender switching, change availability, and platform-managed collection are not
+misclassified as refusal and remain exclusively in `PAY-COLLECT-02`.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
