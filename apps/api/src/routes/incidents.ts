@@ -1,0 +1,186 @@
+import { HTTPException } from 'hono/http-exception'
+import { z } from 'zod'
+import { desc, eq } from 'drizzle-orm'
+import {
+  IncidentDisputeSchema,
+  ItemClaimCreateSchema,
+  StoreRespondClaimSchema,
+} from '@delivery/shared'
+import { createRouter } from '../app-factory'
+import { authMiddleware, requireRole } from '../middleware/auth'
+import { orderIncidents, orders } from '../db/schema'
+import { IncidentError } from '../services/incident.service'
+import { disputeClaim, openItemClaim, storeRespondClaim } from '../services/item-claim.service'
+import { projectIncidentForCustomer } from '../services/incident-projection.service'
+import {
+  IncidentEvidenceError,
+  attachIncidentEvidence,
+  readIncidentEvidence,
+} from '../services/incident-evidence.service'
+import { createUploadObjectKey, resolveUploadQuotaConfig } from '../uploads/config'
+import { UploadError, createCloudflareImageProcessor, normalizeUserImage } from '../uploads/image-normalizer'
+import { deleteNewObjectIfDefinitelyUnreferenced } from '../uploads/upload-storage.service'
+import { consumeAll } from '../security/auth-abuse'
+import { resolveClientIp } from '../security/client-ip'
+import { POLICIES } from '../security/rate-limit-policies'
+import { readLimitedArrayBuffer } from '../security/request-body'
+
+/** Maps a service error to a sanitized {error, code} JSON response; never leaks internals. */
+function mapError(error: unknown): never {
+  if (error instanceof IncidentError) {
+    throw new HTTPException(error.status, { message: JSON.stringify({ error: error.message, code: error.code }) })
+  }
+  if (error instanceof IncidentEvidenceError) {
+    throw new HTTPException(error.status, { message: error.message })
+  }
+  throw error
+}
+
+const EVIDENCE_MAX_SIZE_BYTES = 5 * 1024 * 1024
+const DECLARED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const UUID = z.string().uuid()
+
+async function parseJson<T>(c: { req: { json: () => Promise<unknown> } }, schema: z.ZodType<T>): Promise<T> {
+  let raw: unknown
+  try {
+    raw = await c.req.json()
+  } catch {
+    throw new HTTPException(400, { message: 'JSON inválido' })
+  }
+  const parsed = schema.safeParse(raw)
+  if (!parsed.success) throw new HTTPException(400, { message: 'Dados inválidos' })
+  return parsed.data
+}
+
+export const incidentRoutes = createRouter()
+
+// ---------------------------------------------------------------------------
+// Customer routes
+// ---------------------------------------------------------------------------
+
+incidentRoutes.use('/orders/*', authMiddleware)
+
+incidentRoutes.get('/orders/:orderId/incidents', async (c) => {
+  const auth = c.get('auth')!
+  if (auth.role !== 'CUSTOMER') throw new HTTPException(403, { message: 'Somente o cliente' })
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const [order] = await c.get('db').select({ customerId: orders.customerId }).from(orders).where(eq(orders.id, orderId)).limit(1)
+  if (!order || order.customerId !== auth.sub) throw new HTTPException(404, { message: 'Pedido não encontrado' })
+  const rows = await c.get('db').select().from(orderIncidents)
+    .where(eq(orderIncidents.orderId, orderId)).orderBy(desc(orderIncidents.createdAt))
+  return c.json({ incidents: rows.map(projectIncidentForCustomer) }, 200)
+})
+
+incidentRoutes.post('/orders/:orderId/incidents/item-claim', async (c) => {
+  const auth = c.get('auth')!
+  if (auth.role !== 'CUSTOMER') throw new HTTPException(403, { message: 'Somente o cliente' })
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const body = await parseJson(c, ItemClaimCreateSchema)
+  const { incident } = await openItemClaim(c.get('db'), {
+    orderId, actorUserId: auth.sub, type: body.type, preference: body.preference,
+    components: body.components, privateNote: body.note ?? null, requestId: body.requestId, appEnv: c.env.APP_ENV,
+  }).catch(mapError)
+  return c.json(projectIncidentForCustomer(incident), 201)
+})
+
+incidentRoutes.post('/orders/:orderId/incidents/:incidentId/dispute', async (c) => {
+  const auth = c.get('auth')!
+  if (auth.role !== 'CUSTOMER') throw new HTTPException(403, { message: 'Somente o cliente' })
+  const orderId = c.req.param('orderId')
+  const incidentId = c.req.param('incidentId')
+  if (!UUID.safeParse(orderId).success || !UUID.safeParse(incidentId).success) throw new HTTPException(400, { message: 'Identificador inválido' })
+  const { requestId } = await parseJson(c, IncidentDisputeSchema)
+  const { incident } = await disputeClaim(c.get('db'), { orderId, incidentId, customerUserId: auth.sub, requestId }).catch(mapError)
+  return c.json(projectIncidentForCustomer(incident), 200)
+})
+
+// Customer optional evidence (0–3 private photos). Raw image body, normalized server-side.
+incidentRoutes.post('/orders/:orderId/incidents/:incidentId/evidence', async (c) => {
+  const auth = c.get('auth')!
+  if (auth.role !== 'CUSTOMER') throw new HTTPException(403, { message: 'Somente o cliente' })
+  const orderId = c.req.param('orderId')
+  const incidentId = c.req.param('incidentId')
+  if (!UUID.safeParse(orderId).success || !UUID.safeParse(incidentId).success) throw new HTTPException(400, { message: 'Identificador inválido' })
+  const declaredType = c.req.header('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (!DECLARED_IMAGE_TYPES.includes(declaredType)) throw new HTTPException(400, { message: 'Envie uma imagem JPEG, PNG ou WebP válida' })
+  if (Number(c.req.header('Content-Length') ?? 0) > EVIDENCE_MAX_SIZE_BYTES) throw new HTTPException(413, { message: 'A imagem excede os limites permitidos' })
+
+  const quota = resolveUploadQuotaConfig(c.env)
+  await consumeAll(c, [POLICIES.returnUploadIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+  const bytes = await readLimitedArrayBuffer(c.req.raw, EVIDENCE_MAX_SIZE_BYTES, 'A imagem excede os limites permitidos', 413)
+
+  const processor = createCloudflareImageProcessor(c.env.IMAGES)
+  const normalized = await normalizeUserImage({ processor, kind: 'INCIDENT_EVIDENCE', declaredContentType: declaredType, rawBytes: bytes })
+    .catch((e: unknown) => { if (e instanceof UploadError) throw new HTTPException(e.status, { message: e.message }); throw e })
+
+  const evidenceId = crypto.randomUUID()
+  const objectKey = createUploadObjectKey('INCIDENT_EVIDENCE', evidenceId)
+  try {
+    await c.env.EVIDENCE_BUCKET.put(objectKey, normalized.bytes, { httpMetadata: { contentType: normalized.contentType } })
+  } catch {
+    throw new HTTPException(503, { message: 'Não foi possível salvar a imagem — tente novamente' })
+  }
+  try {
+    const descriptor = await attachIncidentEvidence(c.get('db'), {
+      incidentId, authorUserId: auth.sub, authorRole: 'CUSTOMER', objectKey,
+      contentType: normalized.contentType, sizeBytes: normalized.sizeBytes, now: new Date(),
+      privateQuotaBytes: quota.privateEvidenceBytes,
+    })
+    return c.json(descriptor, 201)
+  } catch (e) {
+    await deleteNewObjectIfDefinitelyUnreferenced({ db: c.get('db'), bucket: c.env.EVIDENCE_BUCKET, kind: 'INCIDENT_EVIDENCE', key: objectKey })
+    if (e instanceof IncidentEvidenceError || e instanceof UploadError) throw new HTTPException(e.status, { message: e.message })
+    console.error('incident evidence attach failed', { errorClass: e instanceof Error ? e.name : typeof e })
+    throw new HTTPException(500, { message: 'Internal Server Error' })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Store route
+// ---------------------------------------------------------------------------
+
+incidentRoutes.use('/store/me/orders/*', authMiddleware, requireRole('STORE'))
+
+incidentRoutes.post('/store/me/orders/:orderId/incidents/:incidentId/respond', async (c) => {
+  const orderId = c.req.param('orderId')
+  const incidentId = c.req.param('incidentId')
+  if (!UUID.safeParse(orderId).success || !UUID.safeParse(incidentId).success) throw new HTTPException(400, { message: 'Identificador inválido' })
+  const body = await parseJson(c, StoreRespondClaimSchema)
+  const result = await storeRespondClaim(c.get('db'), {
+    orderId, incidentId, storeUserId: c.get('auth')!.sub, decision: body.decision, requestId: body.requestId,
+  }).catch(mapError)
+  return c.json({ id: result.incident.id, state: result.incident.state }, 200)
+})
+
+// ---------------------------------------------------------------------------
+// Audited private evidence read (auth; unauthenticated → 404 like return evidence)
+// ---------------------------------------------------------------------------
+
+incidentRoutes.use('/incident-evidence/*', async (c, next) => {
+  try {
+    return await authMiddleware(c, next)
+  } catch (error) {
+    if (error instanceof HTTPException && error.status === 401) return c.json({ error: 'Not Found' }, 404)
+    throw error
+  }
+})
+
+incidentRoutes.get('/incident-evidence/:evidenceId', async (c) => {
+  const result = await readIncidentEvidence(c.get('db'), c.env.EVIDENCE_BUCKET, {
+    evidenceId: c.req.param('evidenceId'), principal: c.get('auth')!, requestId: c.get('requestId'), now: new Date(),
+  })
+  if (result.kind === 'not_found') return c.json({ error: 'Not Found' }, 404)
+  if (result.kind === 'read_failed') return c.json({ error: 'Service Unavailable' }, 503)
+  return new Response(result.body, {
+    status: 200,
+    headers: {
+      'Content-Type': result.contentType,
+      'Content-Length': String(result.contentLength),
+      'Content-Disposition': 'inline; filename="evidence"',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+})

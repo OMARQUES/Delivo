@@ -6,7 +6,7 @@
  * `process.env`, banco ou globais do Worker, e nunca ecoa o valor bruto no erro.
  */
 
-export type UploadKind = 'STORE_LOGO' | 'PRODUCT_PHOTO' | 'RETURN_EVIDENCE'
+export type UploadKind = 'STORE_LOGO' | 'PRODUCT_PHOTO' | 'RETURN_EVIDENCE' | 'INCIDENT_EVIDENCE'
 export type CanonicalImageType = 'image/webp'
 
 export type UploadPolicy = {
@@ -24,6 +24,8 @@ export const UPLOAD_POLICIES: Readonly<Record<UploadKind, UploadPolicy>> = Objec
   STORE_LOGO: { rawMaxBytes: 2 * MIB, outputMaxBytes: 2 * MIB, maxWidth: 1024, maxHeight: 1024, quality: 100 },
   PRODUCT_PHOTO: { rawMaxBytes: 2 * MIB, outputMaxBytes: 2 * MIB, maxWidth: 1600, maxHeight: 1600, quality: 85 },
   RETURN_EVIDENCE: { rawMaxBytes: 5 * MIB, outputMaxBytes: 5 * MIB, maxWidth: 2048, maxHeight: 2048, quality: 100 },
+  // OPS-EXCEPTIONS-01: incident evidence shares the private-evidence policy (5 MiB canonical WebP).
+  INCIDENT_EVIDENCE: { rawMaxBytes: 5 * MIB, outputMaxBytes: 5 * MIB, maxWidth: 2048, maxHeight: 2048, quality: 100 },
 })
 
 /** Limite máximo de dimensão por eixo e de área decodificada (antes de qualquer transform). */
@@ -91,6 +93,7 @@ export const UPLOAD_KEY_PREFIXES: Readonly<Record<UploadKind, string>> = Object.
   STORE_LOGO: 'logos/v1/',
   PRODUCT_PHOTO: 'products/v1/',
   RETURN_EVIDENCE: 'return-evidence/v1/',
+  INCIDENT_EVIDENCE: 'incident-evidence/v1/',
 })
 
 /**

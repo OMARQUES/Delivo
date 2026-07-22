@@ -18,6 +18,7 @@ import { financeRoutes } from './routes/finance'
 import { healthRoutes } from './routes/health'
 import { mediaRoutes } from './routes/media'
 import { returnEvidenceRoutes } from './routes/return-evidence'
+import { incidentRoutes } from './routes/incidents'
 import { menuPublicRoutes } from './routes/menu-public'
 import { orderRoutes } from './routes/orders'
 import { communicationRoutes } from './routes/order-communications'
@@ -69,6 +70,7 @@ app.route('/', orderRoutes)
 app.route('/', handoffRoutes)
 app.route('/', mediaRoutes)
 app.route('/', returnEvidenceRoutes)
+app.route('/', incidentRoutes)
 app.route('/', adminDriverRoutes)
 app.route('/', adminStoreRoutes)
 app.route('/', adminReturnRoutes)

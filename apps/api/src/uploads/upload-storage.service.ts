@@ -9,7 +9,7 @@
 
 import { and, eq, sql } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
-import { products, returnEvidence, stores } from '../db/schema'
+import { incidentEvidence, products, returnEvidence, stores } from '../db/schema'
 import { StoreError } from '../services/store.service'
 import { CatalogError } from '../services/catalog.service'
 import { quotaExceededError } from './image-normalizer'
@@ -99,6 +99,10 @@ export async function isUploadKeyReferenced(db: Db, kind: UploadKind, key: strin
   }
   if (kind === 'PRODUCT_PHOTO') {
     const [row] = await db.select({ one: sql`1` }).from(products).where(eq(products.photoKey, key)).limit(1)
+    return Boolean(row)
+  }
+  if (kind === 'INCIDENT_EVIDENCE') {
+    const [row] = await db.select({ one: sql`1` }).from(incidentEvidence).where(eq(incidentEvidence.objectKey, key)).limit(1)
     return Boolean(row)
   }
   const [row] = await db.select({ one: sql`1` }).from(returnEvidence).where(eq(returnEvidence.objectKey, key)).limit(1)

@@ -1,9 +1,10 @@
-import { and, asc, desc, eq, gte, lt } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, isNull, lt } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import {
   driverPayoutItems,
   driverPayouts,
   ledgerEntries,
+  orderIncidents,
   orderItems,
   orders,
   storeInvoiceItems,
@@ -31,7 +32,28 @@ export class FinanceError extends Error {
 export async function closeFinancePeriod(db: Db, { periodStart, periodEnd }: PeriodInput) {
   if (periodEnd <= periodStart) throw new FinanceError('Período inválido', 400)
 
+  const now = new Date()
   return db.transaction(async (tx) => {
+    /**
+     * OPS-EXCEPTIONS-01: a positive Store proceeds entry is held from payout while the order's
+     * claim window is still open or an active incident holds Store proceeds. Locks the order so
+     * this races safely against claim opening. Driver payout/commission are never held here.
+     */
+    async function storeProceedsHeld(orderId: string | null) {
+      if (!orderId) return false
+      const [order] = await tx.select({ deadline: orders.postDeliveryClaimDeadlineAt }).from(orders)
+        .where(eq(orders.id, orderId)).for('update')
+      if (order?.deadline && order.deadline.getTime() > now.getTime()) return true
+      const [active] = await tx.select({ id: orderIncidents.id }).from(orderIncidents)
+        .where(and(
+          eq(orderIncidents.orderId, orderId),
+          isNull(orderIncidents.closedAt),
+          eq(orderIncidents.holdsStoreProceeds, true),
+        ))
+        .limit(1)
+      return Boolean(active)
+    }
+
     async function hasStoreInvoiceItem(ledgerEntryId: string) {
       const [row] = await tx.select({ id: storeInvoiceItems.id }).from(storeInvoiceItems)
         .where(eq(storeInvoiceItems.ledgerEntryId, ledgerEntryId))
@@ -159,7 +181,11 @@ export async function closeFinancePeriod(db: Db, { periodStart, periodEnd }: Per
         await refreshStoreInvoiceTotal(invoice.id)
       }
 
-      if (entry.party === 'STORE' && entry.amountCents > 0 && entry.storeId && !(await hasStorePayoutItem(entry.id))) {
+      if (
+        entry.party === 'STORE' && entry.amountCents > 0 && entry.storeId
+        && !(await hasStorePayoutItem(entry.id))
+        && !(await storeProceedsHeld(entry.orderId))
+      ) {
         const payout = await ensureStorePayout(entry.storeId)
         if (!payout) continue
         await tx.insert(storePayoutItems)

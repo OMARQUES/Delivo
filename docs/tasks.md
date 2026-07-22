@@ -2585,7 +2585,17 @@ settings UI. Small documented variation from plan §3.2: incident timers are sto
 ADMIN overrides resolved against env defaults via `resolveIncidentTimings`, rather than
 threading `APP_ENV` through every `getPlatformSettings` caller (keeps blast radius inside the
 feature; preserves reset→env-default, ADMIN-override, and Store-cannot-edit constraints).
-Remaining: Tasks 2–8.
+Task 2 done — incident kernel (order-first locking, one-active uniqueness, idempotent
+replay, request-key conflict, immutable close), location-proof service (haversine geofence,
+fail-closed, production-forced enforcement), role projections, and the coordinate-bearing
+Store-arrival note replaced by a structured proof + code-only event.
+Task 3 done — exact claim valuation from the immutable snapshot (add-on/option handling,
+all-units→delivery-fee), claim lifecycle (open with Store-proceeds hold + response deadline,
+Store respond refund/correction/contest, Customer dispute, timeout→ADMIN), exact online
+refund enqueued on the durable operation queue with a Store-funded debit (CASH refund
+blocked), `closeFinancePeriod` Store-proceeds payout hold, and the private incident-evidence
+upload boundary + Customer/Store routes + audited read.
+Remaining: Tasks 4–8.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.
