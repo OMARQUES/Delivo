@@ -2716,6 +2716,12 @@ charge was completed, preserves existing Driver delivery/return compensation, an
 the operational cost to Store. Customer receives a generic outcome notification. Machine
 failure, tender switching, change availability, and platform-managed collection are not
 misclassified as refusal and remain exclusively in `PAY-COLLECT-02`.
+`DRIVER_NO_SHOW` applies only to a general-pool Driver or a platform Driver requested
+specifically. A Store's own Driver and a Driver working its closed shift remain under the
+Store's direct operational management: Store may replace them without a no-show incident
+and without platform arrival compensation. For an eligible platform Driver, a no-show
+clock cannot begin while Store is still preparing the order; it begins only once both an
+active assignment exists and the order is `READY` (the later condition controls).
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
