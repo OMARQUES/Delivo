@@ -2584,6 +2584,9 @@ The post-delivery claim window has a platform default of 10 minutes in test/stag
 with different operational needs (for example food versus pharmacy). Store cannot edit
 this risk setting. The effective Store-or-default value and deadline are snapshotted when
 the order becomes `DELIVERED`; later changes affect only future deliveries.
+Per-Store overrides accept 10 minutes through 7 days inclusive. The shorter bound avoids
+an unusable claim flow; the upper bound keeps this operational incident distinct from a
+long-term warranty/legal-return process and bounds payout holds.
 The Store response window is also global and snapshotted when the claim opens: 10 minutes
 in test/staging and 60 minutes in production. Store may accept or contest; timeout moves
 the incident to ADMIN dispute review and never authorizes a refund by silence. While the
