@@ -7,7 +7,8 @@ vi.mock('../src/db/client', async () => {
 })
 
 import { app } from '../src/app'
-import { orderConversations, orders } from '../src/db/schema'
+import { orderConversations, orders, rateLimitBuckets } from '../src/db/schema'
+import { inArray } from 'drizzle-orm'
 
 const env = {
   APP_ENV: 'local' as const, JWT_SECRET: 'test-secret', RATE_LIMIT_HMAC_SECRET: 'comms-routes-secret',
@@ -94,6 +95,27 @@ describe('participant channel routes', () => {
     const second = await req(`${chanBase()}/CUSTOMER_STORE/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId: uuid(), reason: 'OTHER', description: DESC }) }, customerToken)
     expect(second.status).toBe(409)
     expect(JSON.stringify(await second.json())).not.toContain(DESC)
+  })
+
+  it('charges an escalation description against message and escalation budgets', async () => {
+    const res = await req(`${chanBase()}/CUSTOMER_STORE/escalations`, {
+      method: 'POST',
+      body: JSON.stringify({ clientRequestId: uuid(), reason: 'ORDER_DELAY', description: DESC }),
+    }, customerToken)
+    expect(res.status).toBe(201)
+
+    const scopes = (await testDb.select({ scope: rateLimitBuckets.scope })
+      .from(rateLimitBuckets)
+      .where(inArray(rateLimitBuckets.scope, [
+        'order-message-send-channel-minute',
+        'order-message-send-global-minute',
+        'order-escalation-open-principal-hour',
+      ]))).map((row) => row.scope).sort()
+    expect(scopes).toEqual([
+      'order-escalation-open-principal-hour',
+      'order-message-send-channel-minute',
+      'order-message-send-global-minute',
+    ])
   })
 
   it('returns 404 for a cross-tenant order channel without revealing existence', async () => {

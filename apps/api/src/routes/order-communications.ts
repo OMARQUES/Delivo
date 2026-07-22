@@ -109,6 +109,10 @@ communicationRoutes.openapi(createRoute({
   const { orderId, kind } = c.req.valid('param')
   const actor = actorOf(c)
   await assertChannelAccessible(c.get('db'), actor, orderId, kind, new Date()).catch(rethrow)
+  // The description is persisted as a message, so it consumes the same channel/global
+  // message budgets in addition to the bounded escalation-open budget.
+  await consumeAll(c, [POLICIES.orderMessageSendChannelMinute], `${actor.userId}:${orderId}:${kind}`)
+  await consumeAll(c, [POLICIES.orderMessageSendGlobalMinute], actor.userId)
   await consumeAll(c, [POLICIES.orderEscalationOpenPrincipalHour], actor.userId)
   const result = await openSupportEscalation(c.get('db'), actor, orderId, kind, c.req.valid('json'), new Date()).catch(rethrow)
   return c.json({ escalationId: result.escalation.id, status: result.escalation.status }, result.created ? 201 : 200)

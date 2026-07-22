@@ -9,6 +9,7 @@ const nextCursor = ref<string | null>(null)
 const statusFilter = ref<'OPEN' | 'CLOSED'>('OPEN')
 const error = ref('')
 const pushStatus = ref('')
+const loadingOlder = ref(false)
 const push = webPushFor('ADMIN')
 let coordinator: AdaptiveRefreshController | undefined
 let disposeHealth: (() => void) | undefined
@@ -21,9 +22,17 @@ async function load(ctx: RefreshRunContext) {
 }
 function refresh() { return coordinator?.refresh() ?? Promise.resolve() }
 async function loadOlder() {
-  if (!nextCursor.value) return
-  try { const page = await listEscalations(statusFilter.value, nextCursor.value); items.value.push(...page.items); nextCursor.value = page.nextCursor }
+  if (!nextCursor.value || loadingOlder.value) return
+  const cursor = nextCursor.value
+  const filter = statusFilter.value
+  loadingOlder.value = true
+  try {
+    const page = await listEscalations(filter, cursor)
+    if (statusFilter.value !== filter || nextCursor.value !== cursor) return
+    items.value.push(...page.items); nextCursor.value = page.nextCursor
+  }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Erro ao carregar mais atendimentos' }
+  finally { loadingOlder.value = false }
 }
 async function enableAlerts() {
   const result = await push.enable().catch(() => 'registration-failed' as const)
@@ -65,6 +74,6 @@ onBeforeUnmount(() => { coordinator?.dispose(); disposeHealth?.(); window.remove
       </li>
       <li v-if="items.length === 0">Nenhum atendimento.</li>
     </ul>
-    <button v-if="nextCursor" type="button" class="underline" @click="loadOlder">Carregar mais</button>
+    <button v-if="nextCursor" type="button" class="underline" :disabled="loadingOlder" @click="loadOlder">Carregar mais</button>
   </main>
 </template>

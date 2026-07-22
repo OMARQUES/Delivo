@@ -66,7 +66,7 @@ adminSupportRoutes.openapi(createRoute({
   method: 'get', path: '/admin/support/escalations/{id}',
   request: { params: IdParam },
   responses: { 200: { description: 'Detalhe do atendimento', content: { 'application/json': { schema: Out } } } },
-}), async (c) => c.json(await getSupportEscalationDetail(c.get('db'), c.req.valid('param').id, c.get('auth')!.sub).catch(rethrow), 200))
+}), async (c) => c.json(await getSupportEscalationDetail(c.get('db'), actorOf(c), c.req.valid('param').id).catch(rethrow), 200))
 
 adminSupportRoutes.openapi(createRoute({
   method: 'get', path: '/admin/support/escalations/{id}/messages',

@@ -124,4 +124,18 @@ describe('push relevance at dispatch', () => {
       expect(await isPushStillRelevant(testDb, row, NOW)).toBe(false)
     }
   })
+
+  it('suppresses a retained Driver push at the exact 90-day access boundary', async () => {
+    const { orderId } = await makeOrderWithChannel()
+    const terminalAt = new Date(NOW.getTime() - 90 * 24 * 60 * 60 * 1000)
+    const [driverChan] = await testDb.insert(orderConversations).values({
+      orderId, kind: 'CUSTOMER_DRIVER', driverUserId: adminId,
+      driverGeneration: KEY(), driverAccess: 'TERMINAL_RETAINED', terminalAt,
+    }).returning()
+    const row = {
+      kind: 'ORDER_MESSAGE_RECEIVED', referenceKind: 'CONVERSATION', referenceId: driverChan!.id,
+      recipientUserId: adminId, orderId,
+    } as unknown as PushOutboxRow
+    expect(await isPushStillRelevant(testDb, row, NOW)).toBe(false)
+  })
 })

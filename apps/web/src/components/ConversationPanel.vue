@@ -32,6 +32,8 @@ const draft = ref('')
 const error = ref('')
 const status = ref('')
 const sending = ref(false)
+const loadingOlder = ref(false)
+const openingEscalation = ref(false)
 const showEscalation = ref(false)
 const escalationReason = ref<(typeof SUPPORT_ESCALATION_REASONS)[number]>('ORDER_DELAY')
 const escalationText = ref('')
@@ -55,7 +57,7 @@ const REASON_LABELS: Record<string, string> = {
 
 async function loadMessages(kind: OrderConversationKind, ctx?: RefreshRunContext): Promise<void> {
   const page = await getChannelMessages(props.orderId, kind)
-  if (ctx?.isStale()) return
+  if (ctx?.isStale() || activeKind.value !== kind) return
   messages.value = page.messages
   nextCursor.value = page.nextCursor
   await markReadIfVisible()
@@ -66,7 +68,11 @@ async function load(ctx: RefreshRunContext): Promise<void> {
     const next = await listChannels(props.orderId)
     if (ctx.isStale()) return
     channels.value = next
-    if (!activeKind.value && next.length > 0) activeKind.value = next[0]!.kind
+    if (!activeKind.value || !next.some((channel) => channel.kind === activeKind.value)) {
+      activeKind.value = next[0]?.kind ?? null
+      messages.value = []
+      nextCursor.value = null
+    }
     if (activeKind.value) await loadMessages(activeKind.value, ctx)
     error.value = ''
   } catch (e) {
@@ -95,10 +101,16 @@ async function selectChannel(kind: OrderConversationKind): Promise<void> {
 }
 
 async function loadOlder(): Promise<void> {
-  if (!activeKind.value || !nextCursor.value) return
-  const page = await getChannelMessages(props.orderId, activeKind.value, nextCursor.value)
-  messages.value = [...page.messages, ...messages.value]
-  nextCursor.value = page.nextCursor
+  if (!activeKind.value || !nextCursor.value || loadingOlder.value) return
+  const kind = activeKind.value
+  const cursor = nextCursor.value
+  loadingOlder.value = true
+  try {
+    const page = await getChannelMessages(props.orderId, kind, cursor)
+    if (activeKind.value !== kind || nextCursor.value !== cursor) return
+    messages.value = [...page.messages, ...messages.value]
+    nextCursor.value = page.nextCursor
+  } finally { loadingOlder.value = false }
 }
 
 async function send(): Promise<void> {
@@ -119,7 +131,8 @@ async function send(): Promise<void> {
 }
 
 async function submitEscalation(): Promise<void> {
-  if (!activeKind.value || escalationLength.value < 10 || escalationLength.value > 1_000) return
+  if (!activeKind.value || openingEscalation.value || escalationLength.value < 10 || escalationLength.value > 1_000) return
+  openingEscalation.value = true
   try {
     await openEscalation(props.orderId, activeKind.value, crypto.randomUUID(), escalationReason.value, escalationText.value)
     showEscalation.value = false
@@ -128,7 +141,7 @@ async function submitEscalation(): Promise<void> {
     await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Falha ao abrir atendimento'
-  }
+  } finally { openingEscalation.value = false }
 }
 
 function onPush(event: Event): void {
@@ -167,7 +180,7 @@ onBeforeUnmount(() => {
       {{ error }} <button type="button" @click="refresh">Tentar novamente</button>
     </p>
 
-    <button v-if="nextCursor" type="button" class="load-older" @click="loadOlder">Carregar mensagens anteriores</button>
+    <button v-if="nextCursor" type="button" class="load-older" :disabled="loadingOlder" @click="loadOlder">Carregar mensagens anteriores</button>
 
     <ul class="messages">
       <li v-for="m in messages" :key="m.id" class="message" :class="{ own: m.own }">
@@ -202,7 +215,7 @@ onBeforeUnmount(() => {
         <textarea id="esc-text" v-model="escalationText" rows="3" aria-describedby="esc-limit" />
         <small id="esc-limit">{{ escalationLength }}/1000</small>
         <div class="escalation-actions">
-          <button type="submit" :disabled="escalationLength < 10 || escalationLength > 1000">Abrir atendimento</button>
+          <button type="submit" :disabled="openingEscalation || escalationLength < 10 || escalationLength > 1000">Abrir atendimento</button>
           <button type="button" @click="showEscalation = false">Cancelar</button>
         </div>
       </form>

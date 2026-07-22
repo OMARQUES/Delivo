@@ -233,6 +233,22 @@ describe('messaging: idempotency, conflict, ordering, purge', () => {
     expect(hist.messages[0]!.purged).toBe(true)
   })
 
+  it('hides expired content and unread counts even before the retention cron runs', async () => {
+    const orderId = await makeOrder({ status: 'DELIVERED' })
+    const [conv] = await testDb.insert(orderConversations).values({
+      orderId, kind: 'CUSTOMER_STORE', terminalAt: NOW, purgeAfter: NOW,
+    }).returning()
+    await testDb.insert(orderMessages).values({
+      conversationId: conv!.id, senderUserId: storeOwnerId, senderRole: 'STORE',
+      content: 'conteúdo fisicamente pendente de expurgo', clientMessageId: KEY(),
+    })
+
+    const history = await getChannelHistory(testDb, customerActor, orderId, 'CUSTOMER_STORE', { limit: 30 }, NOW)
+    expect(history.messages[0]).toMatchObject({ text: null, purged: true })
+    expect((await listAccessibleChannels(testDb, customerActor, orderId, NOW))[0]!.unreadCount).toBe(0)
+    expect((await unreadCountsByOrder(testDb, customerActor, [orderId], NOW))[orderId] ?? 0).toBe(0)
+  })
+
   it('rejects an idempotency replay after purge because equality is no longer provable', async () => {
     const orderId = await makeOrder()
     const conv = await addCustomerStore(orderId)
@@ -352,5 +368,22 @@ describe('reads: monotonic cursor + unread counts', () => {
       content: null, contentPurgedAt: NOW, clientMessageId: KEY(),
     })
     expect((await unreadCountsByOrder(testDb, customerActor, [orderId], NOW))[orderId] ?? 0).toBe(0)
+  })
+
+  it('hides retained Driver unread at the exact 90-day access boundary', async () => {
+    const terminalAt = new Date(NOW.getTime() - 90 * 24 * 60 * 60 * 1000)
+    const orderId = await makeOrder({ status: 'DELIVERED', driver: driverId, generation: GEN1 })
+    const channels = await addDriverChannels(orderId, driverId, GEN1, 'TERMINAL_RETAINED', terminalAt)
+    await testDb.insert(orderMessages).values({
+      conversationId: channels.storeDriver,
+      senderUserId: storeOwnerId,
+      senderRole: 'STORE',
+      content: 'mensagem no limite de retenção',
+      clientMessageId: KEY(),
+    })
+
+    expect((await unreadCountsByOrder(testDb, driverActor, [orderId], NOW))[orderId] ?? 0).toBe(0)
+    await expect(getChannelHistory(testDb, driverActor, orderId, 'STORE_DRIVER', { limit: 30 }, NOW))
+      .rejects.toMatchObject({ status: 404 })
   })
 })

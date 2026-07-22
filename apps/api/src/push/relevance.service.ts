@@ -1,6 +1,7 @@
 import { PUSH_EVENT_CATALOG, PUSH_EVENT_KINDS, saoPauloDate, type PushEventKind } from '@delivery/shared'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
+import { COMMS_RETENTION_DAYS } from '../services/order-communication.service'
 import {
   deliveryBatches,
   driverShifts,
@@ -263,8 +264,12 @@ async function communicationRelevant(tx: Db | DbTransaction, row: PushOutboxRow,
     || conv.driverAccess === 'TERMINAL_RETAINED'
   const isCustomer = generationAccessible && conv.kind !== 'STORE_DRIVER' && row.recipientUserId === parties.customerId
   const isStore = generationAccessible && conv.kind !== 'CUSTOMER_DRIVER' && row.recipientUserId === parties.storeOwnerId
+  const retainedDriverVisible = conv.driverAccess !== 'TERMINAL_RETAINED'
+    || (conv.terminalAt != null
+      && now.getTime() < conv.terminalAt.getTime() + COMMS_RETENTION_DAYS * 24 * 60 * 60 * 1000)
   const isDriver = conv.kind !== 'CUSTOMER_STORE' && row.recipientUserId === conv.driverUserId
     && (conv.driverAccess === 'ACTIVE' || conv.driverAccess === 'TERMINAL_RETAINED')
+    && retainedDriverVisible
   const participant = isCustomer || isStore || isDriver
 
   const escalationOpen = escalationStatus === 'OPEN'

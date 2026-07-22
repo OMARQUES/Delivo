@@ -2156,8 +2156,14 @@ implementation plan written. Implementation underway on `feat/order-communicatio
   inert text/XSS regressions; event-first refresh with no new timer; set-based unread
   badges on hot/cold order surfaces. Focused UI/guard/Push tests 29/29; API lifecycle/
   dispatch/support 41/41; API/Web/Driver/shared typechecks and diff check clean.
-- Task 6 local gate complete: Shared 228/228, API 1395/1395, Web 139/139,
-  Driver 57/57; `pnpm typecheck`, `pnpm lint`, `pnpm build`, staging Web/Driver
+- Final inline security/reliability review corrected: escalation-key/message-key
+  separation; canonical lock order; exact close replay and cross-escalation close-key
+  races; authorization under lock for read cursors; atomic Driver-channel creation;
+  exact 30/90-day boundaries with logical concealment before cron; stale/revoked Push;
+  defensive ADMIN service gates; escalation message budgets; channel-switch async races;
+  and missing ADMIN history pagination. Focused regressions cover each correction.
+- Task 6 post-review local gate complete: Shared 228/228, API 1403/1403, Web 141/141,
+  Driver 58/58; `pnpm typecheck`, `pnpm lint`, `pnpm build`, staging Web/Driver
   builds, three Wrangler dry-runs, and `git diff --check` pass. A disposable DB
   applied all 44 migrations from zero and exposed all four communication tables plus
   `orders.communication_driver_generation`; it was deleted afterward. Sanitized

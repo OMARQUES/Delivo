@@ -9,7 +9,7 @@ import {
   testDb,
   truncateAll,
 } from './helpers/test-db'
-import { orderConversations, orderMessages, orders } from '../src/db/schema'
+import { orderConversations, orderMessages, orderSupportEscalations, orders } from '../src/db/schema'
 import type { OrderStatus } from '@delivery/shared/constants'
 import {
   OrderCommunicationError,
@@ -98,9 +98,25 @@ describe('openSupportEscalation', () => {
     )).rejects.toMatchObject({ status: 409 })
   })
 
-  it('rejects escalation more than 30 days after terminal state', async () => {
+  it('does not promote an ordinary message into an escalation when the key and text match', async () => {
+    const orderId = await orderWithCustomerStore()
+    const [conv] = await testDb.select().from(orderConversations).where(eq(orderConversations.orderId, orderId))
+    const key = KEY()
+    await testDb.insert(orderMessages).values({
+      conversationId: conv!.id, senderUserId: customerId, senderRole: 'CUSTOMER',
+      content: DESC, clientMessageId: key,
+    })
+
+    await expect(openSupportEscalation(
+      testDb, customerActor, orderId, 'CUSTOMER_STORE',
+      { clientRequestId: key, reason: 'ORDER_DELAY', description: DESC }, NOW,
+    )).rejects.toMatchObject({ status: 409 })
+    expect(await testDb.select().from(orderSupportEscalations)).toHaveLength(0)
+  })
+
+  it('rejects escalation at the exact 30-day boundary after terminal state', async () => {
     const orderId = await orderWithCustomerStore('DELIVERED')
-    const late = new Date(NOW.getTime() + 31 * 24 * 60 * 60 * 1000)
+    const late = new Date(NOW.getTime() + 30 * 24 * 60 * 60 * 1000)
     await expect(
       openSupportEscalation(testDb, customerActor, orderId, 'CUSTOMER_STORE', { clientRequestId: KEY(), reason: 'ORDER_DELAY', description: DESC }, late),
     ).rejects.toBeInstanceOf(OrderCommunicationError)
@@ -144,7 +160,7 @@ describe('ADMIN support queue + messaging + close', () => {
     expect(created).toBe(true)
     expect(closed.status).toBe('CLOSED')
     // Closed detail is metadata only, no message body access, and never the internal note.
-    const detail = await getSupportEscalationDetail(testDb, escalation.id, adminActor.userId)
+    const detail = await getSupportEscalationDetail(testDb, adminActor, escalation.id)
     expect(JSON.stringify(detail)).not.toContain('cliente informado')
     expect(detail.unreadCount).toBe(0)
     const closedQueue = await listSupportEscalations(testDb, adminActor, { status: 'CLOSED', limit: 30 }, NOW)
@@ -162,6 +178,64 @@ describe('ADMIN support queue + messaging + close', () => {
     await expect(
       closeSupportEscalation(testDb, adminActor, escalation.id, { clientRequestId: KEY(), resolutionCode: 'OTHER', internalNote: 'tentando fechar de novo' }, NOW),
     ).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('accepts only an exact close replay and rejects it after the private note is purged', async () => {
+    const orderId = await orderWithCustomerStore()
+    const { escalation } = await openSupportEscalation(testDb, customerActor, orderId, 'CUSTOMER_STORE', { clientRequestId: KEY(), reason: 'ORDER_DELAY', description: DESC }, NOW)
+    const closeKey = KEY()
+    await closeSupportEscalation(testDb, adminActor, escalation.id, {
+      clientRequestId: closeKey, resolutionCode: 'RESOLVED', internalNote: '  resolvido no primeiro contato  ',
+    }, NOW)
+
+    const exact = await closeSupportEscalation(testDb, adminActor, escalation.id, {
+      clientRequestId: closeKey, resolutionCode: 'RESOLVED', internalNote: 'resolvido no primeiro contato',
+    }, NOW)
+    expect(exact.created).toBe(false)
+    await expect(closeSupportEscalation(testDb, adminActor, escalation.id, {
+      clientRequestId: closeKey, resolutionCode: 'OTHER', internalNote: 'resolvido no primeiro contato',
+    }, NOW)).rejects.toMatchObject({ status: 409 })
+    await expect(closeSupportEscalation(testDb, adminActor, escalation.id, {
+      clientRequestId: closeKey, resolutionCode: 'RESOLVED', internalNote: 'resultado alterado depois do fechamento',
+    }, NOW)).rejects.toMatchObject({ status: 409 })
+
+    await testDb.update(orderSupportEscalations).set({
+      internalNote: null,
+      resolutionNotePurgedAt: new Date(NOW.getTime() + 90 * 24 * 60 * 60 * 1000),
+    }).where(eq(orderSupportEscalations.id, escalation.id))
+    await expect(closeSupportEscalation(testDb, adminActor, escalation.id, {
+      clientRequestId: closeKey, resolutionCode: 'RESOLVED', internalNote: 'resolvido no primeiro contato',
+    }, NOW)).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('turns a concurrent close-key collision across escalations into one sanitized 409', async () => {
+    const firstOrderId = await orderWithCustomerStore()
+    const secondOrderId = await orderWithCustomerStore()
+    const first = await openSupportEscalation(testDb, customerActor, firstOrderId, 'CUSTOMER_STORE', {
+      clientRequestId: KEY(), reason: 'ORDER_DELAY', description: DESC,
+    }, NOW)
+    const second = await openSupportEscalation(testDb, customerActor, secondOrderId, 'CUSTOMER_STORE', {
+      clientRequestId: KEY(), reason: 'OTHER', description: DESC,
+    }, NOW)
+    const sharedCloseKey = KEY()
+    const results = await Promise.allSettled([
+      closeSupportEscalation(testDb, adminActor, first.escalation.id, {
+        clientRequestId: sharedCloseKey, resolutionCode: 'RESOLVED', internalNote: 'primeiro atendimento encerrado',
+      }, NOW),
+      closeSupportEscalation(testDb, adminActor, second.escalation.id, {
+        clientRequestId: sharedCloseKey, resolutionCode: 'RESOLVED', internalNote: 'segundo atendimento encerrado',
+      }, NOW),
+    ])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    const rejected = results.find((result) => result.status === 'rejected')
+    expect(rejected).toMatchObject({ status: 'rejected', reason: { status: 409 } })
+  })
+
+  it('fails closed when support service functions receive a non-ADMIN actor', async () => {
+    const orderId = await orderWithCustomerStore()
+    const { escalation } = await openSupportEscalation(testDb, customerActor, orderId, 'CUSTOMER_STORE', { clientRequestId: KEY(), reason: 'ORDER_DELAY', description: DESC }, NOW)
+    await expect(listSupportEscalations(testDb, customerActor, { status: 'OPEN', limit: 30 }, NOW)).rejects.toMatchObject({ status: 404 })
+    await expect(getSupportEscalationDetail(testDb, customerActor, escalation.id)).rejects.toMatchObject({ status: 404 })
   })
 
   it('sets a 90-day purge anchor from closure when the channel is terminal', async () => {

@@ -76,4 +76,18 @@ describe('ConversationPanel', () => {
     expect(wrapper.find('.text').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('clears a selected channel that becomes inaccessible instead of refetching it', async () => {
+    const wrapper = mount(ConversationPanel, { props: { orderId: 'order-1', audience: 'CUSTOMER' } })
+    await flushPromises()
+    mocks.listChannels.mockResolvedValueOnce([])
+    window.dispatchEvent(new CustomEvent('delivery:push', {
+      detail: { topic: 'order-conversations', orderId: 'order-1' },
+    }))
+    await flushPromises()
+
+    expect(mocks.getChannelMessages).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.messages').text()).toContain('Nenhuma mensagem')
+    wrapper.unmount()
+  })
 })

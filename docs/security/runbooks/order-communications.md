@@ -54,7 +54,9 @@ na evidência.
 Use relógio injetado/teste automatizado; nunca altere relógio de staging. Prove:
 conteúdo permanece no dia 89; é purgado no dia 90 após o maior marco entre terminal
 e fechamento; canal ativo/escalada aberta não é purgado; metadata mínima permanece;
-repetição do cron é idempotente.
+repetição do cron é idempotente. A API deve ocultar logicamente o conteúdo no instante
+exato do vencimento mesmo se o cron ainda não tiver apagado os bytes, e Push atrasado
+para Driver retido deve ser descartado no mesmo limite.
 
 ## Evidência sanitizada
 

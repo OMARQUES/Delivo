@@ -48,6 +48,17 @@ function notFound(): never {
   throw new OrderCommunicationError('Conversa não encontrada', 404)
 }
 
+function postgresUniqueConstraint(error: unknown): string | null {
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth += 1) {
+    if ('code' in current && current.code === '23505') {
+      return 'constraint' in current && typeof current.constraint === 'string' ? current.constraint : ''
+    }
+    current = 'cause' in current ? current.cause : null
+  }
+  return null
+}
+
 export type ChannelSummary = {
   kind: OrderConversationKind
   writable: boolean
@@ -192,12 +203,11 @@ async function authorizeChannel(
   if (actor.role === 'DRIVER' && conversation.driverUserId !== actor.userId) notFound()
 
   // A retained Driver channel is readable only within the 90-day retention window.
-  if (
-    conversation.driverAccess === 'TERMINAL_RETAINED'
-    && conversation.terminalAt
-    && now.getTime() - conversation.terminalAt.getTime() > COMMS_RETENTION_DAYS * DAY_MS
-  ) {
-    notFound()
+  if (conversation.driverAccess === 'TERMINAL_RETAINED') {
+    if (!conversation.terminalAt
+      || now.getTime() >= conversation.terminalAt.getTime() + COMMS_RETENTION_DAYS * DAY_MS) {
+      notFound()
+    }
   }
 
   const escalationOpen = await escalationOpenFor(exec, conversation.id)
@@ -274,8 +284,11 @@ export async function listAccessibleChannels(db: Db, actor: CommActor, orderId: 
   }
   if (resolved.length === 0) return []
   const ids = resolved.map((r) => r.conversation.id)
+  const readableIds = resolved
+    .filter((item) => item.conversation.purgeAfter == null || item.conversation.purgeAfter > now)
+    .map((item) => item.conversation.id)
   const [unread, lastAt] = await Promise.all([
-    unreadForConversations(db, actor.userId, ids),
+    unreadForConversations(db, actor.userId, readableIds),
     lastMessageAtFor(db, ids),
   ])
   return resolved.map((r) => ({
@@ -305,13 +318,17 @@ function decodeCursor(cursor: string): number {
   }
 }
 
-function toHistoryMessage(row: typeof orderMessages.$inferSelect, actorUserId: string): HistoryMessage {
+function toHistoryMessage(
+  row: typeof orderMessages.$inferSelect,
+  actorUserId: string,
+  logicallyPurged = false,
+): HistoryMessage {
   return {
     id: row.id,
     senderRole: row.senderRole,
     own: row.senderUserId === actorUserId,
-    text: row.content,
-    purged: row.contentPurgedAt != null,
+    text: logicallyPurged ? null : row.content,
+    purged: logicallyPurged || row.contentPurgedAt != null,
     createdAt: row.createdAt.toISOString(),
   }
 }
@@ -337,7 +354,10 @@ export async function getChannelHistory(
   const hasMore = rows.length > query.limit
   const page = rows.slice(0, query.limit)
   const nextCursor = hasMore ? encodeCursor(page[page.length - 1]!.sequence) : null
-  const messages = page.reverse().map((row) => toHistoryMessage(row, actor.userId))
+  // The cron performs bounded physical deletion, but scheduler delay must never extend
+  // the period in which message bodies remain visible.
+  const logicallyPurged = conversation.purgeAfter != null && conversation.purgeAfter <= now
+  const messages = page.reverse().map((row) => toHistoryMessage(row, actor.userId, logicallyPurged))
   return { messages, nextCursor }
 }
 
@@ -411,7 +431,10 @@ export async function markChannelRead(
   adminEscalationId?: string,
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, { adminEscalationId })
+    const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, {
+      lock: true,
+      adminEscalationId,
+    })
     const [message] = await tx
       .select({ id: orderMessages.id, sequence: orderMessages.sequence, conversationId: orderMessages.conversationId })
       .from(orderMessages)
@@ -444,7 +467,6 @@ export async function unreadCountsByOrder(
   orderIds: string[],
   now: Date,
 ): Promise<Record<string, number>> {
-  void now
   if (orderIds.length === 0 || actor.role === 'ADMIN') return {}
 
   let visibility
@@ -454,7 +476,13 @@ export async function unreadCountsByOrder(
     if (!actor.storeId) return {}
     visibility = sql`o.store_id = ${actor.storeId} and c.kind in ('CUSTOMER_STORE','STORE_DRIVER') and (c.driver_access is null or c.driver_access <> 'REVOKED')`
   } else {
-    visibility = sql`c.driver_user_id = ${actor.userId} and c.kind in ('CUSTOMER_DRIVER','STORE_DRIVER') and c.driver_access <> 'REVOKED'`
+    const retainedAfter = new Date(now.getTime() - COMMS_RETENTION_DAYS * DAY_MS).toISOString()
+    visibility = sql`c.driver_user_id = ${actor.userId}
+      and c.kind in ('CUSTOMER_DRIVER','STORE_DRIVER')
+      and (
+        c.driver_access = 'ACTIVE'
+        or (c.driver_access = 'TERMINAL_RETAINED' and c.terminal_at > ${retainedAfter}::timestamptz)
+      )`
   }
 
   const rows = (await db.execute(sql`
@@ -468,6 +496,7 @@ export async function unreadCountsByOrder(
       and m.content_purged_at is null
     where o.id in (${sql.join(orderIds.map((id) => sql`${id}`), sql`, `)})
       and ${visibility}
+      and (c.purge_after is null or c.purge_after > ${now.toISOString()}::timestamptz)
     group by o.id
   `)) as unknown as Array<{ order_id: string; unread: number }>
 
@@ -518,7 +547,7 @@ export async function openDriverConversations(tx: DbTransaction, orderId: string
   await tx.insert(orderConversations).values([
     { orderId, kind: 'CUSTOMER_DRIVER', driverUserId, driverGeneration: generation, driverAccess: 'ACTIVE' },
     { orderId, kind: 'STORE_DRIVER', driverUserId, driverGeneration: generation, driverAccess: 'ACTIVE' },
-  ]).onConflictDoNothing()
+  ])
 }
 
 /**
@@ -596,10 +625,8 @@ export async function openSupportEscalation(
   return db.transaction(async (tx) => {
     const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: true })
     // Escalation allowed while active or within 30 days after terminal state.
-    if (
-      conversation.terminalAt
-      && now.getTime() - conversation.terminalAt.getTime() > COMMS_ESCALATION_WINDOW_DAYS * DAY_MS
-    ) {
+    if (conversation.terminalAt
+      && now.getTime() >= conversation.terminalAt.getTime() + COMMS_ESCALATION_WINDOW_DAYS * DAY_MS) {
       throw new OrderCommunicationError('Prazo para abrir atendimento encerrado', 409)
     }
 
@@ -629,15 +656,11 @@ export async function openSupportEscalation(
     }).onConflictDoNothing({
       target: [orderMessages.conversationId, orderMessages.senderUserId, orderMessages.clientMessageId],
     }).returning()
-    let openingMessage = insertedMsg[0]
+    // The conversation lock serializes escalation opens and ordinary sends. If this
+    // key already belongs to an ordinary message, it must never be promoted into an
+    // escalation even when its text happens to match.
+    const openingMessage = insertedMsg[0]
     if (!openingMessage) {
-      [openingMessage] = await tx.select().from(orderMessages).where(and(
-        eq(orderMessages.conversationId, conversation.id),
-        eq(orderMessages.senderUserId, actor.userId),
-        eq(orderMessages.clientMessageId, input.clientRequestId),
-      )).limit(1)
-    }
-    if (!openingMessage || openingMessage.content == null || openingMessage.content !== description) {
       throw new OrderCommunicationError('clientRequestId já usado com outro conteúdo', 409)
     }
 
@@ -704,35 +727,73 @@ export async function closeSupportEscalation(
   now: Date,
 ): Promise<{ escalation: SupportEscalationRow; created: boolean }> {
   if (adminActor.role !== 'ADMIN') notFound()
-  return db.transaction(async (tx) => {
-    const [esc] = await tx.select().from(orderSupportEscalations)
-      .where(eq(orderSupportEscalations.id, escalationId)).for('update').limit(1)
-    if (!esc) notFound()
-    if (esc.status === 'CLOSED') {
-      if (esc.closeRequestKey === input.clientRequestId) return { escalation: esc, created: false }
-      throw new OrderCommunicationError('Atendimento já encerrado', 409)
-    }
-    const [closed] = await tx.update(orderSupportEscalations).set({
-      status: 'CLOSED', closedAt: now, closerAdminId: adminActor.userId,
-      resolutionCode: input.resolutionCode, internalNote: input.internalNote, closeRequestKey: input.clientRequestId,
-    }).where(and(eq(orderSupportEscalations.id, escalationId), eq(orderSupportEscalations.status, 'OPEN'))).returning()
-    if (!closed) notFound()
-    // Recompute expiry: later of terminal time or closure, then 90 days. Active channels never purge.
-    const [conv] = await tx.select().from(orderConversations).where(eq(orderConversations.id, esc.conversationId)).limit(1)
-    if (conv?.terminalAt) {
-      const anchor = Math.max(conv.terminalAt.getTime(), now.getTime())
-      await tx.update(orderConversations)
-        .set({ purgeAfter: new Date(anchor + COMMS_RETENTION_DAYS * DAY_MS) })
-        .where(eq(orderConversations.id, esc.conversationId))
-    }
-    if (conv) {
+  const normalized = normalizeMessageText(input.internalNote)
+  if (!normalized.ok
+    || normalized.codePoints < SUPPORT_DESCRIPTION_MIN_CODE_POINTS
+    || normalized.codePoints > MESSAGE_MAX_CODE_POINTS) {
+    throw new OrderCommunicationError('Nota interna inválida', 400)
+  }
+  const internalNote = normalized.text
+  // Read identifiers without locks, then revalidate the relationship under the canonical
+  // orders → conversations → escalations lock order inside the transaction.
+  const metadata = await loadEscalationChannel(db, escalationId)
+  try {
+    return await db.transaction(async (tx) => {
+      const order = await loadOrder(tx, metadata.orderId, true)
+      if (!order) notFound()
+      const [conversation] = await tx.select().from(orderConversations).where(and(
+        eq(orderConversations.id, metadata.conversationId),
+        eq(orderConversations.orderId, metadata.orderId),
+        eq(orderConversations.kind, metadata.kind),
+      )).for('update').limit(1)
+      if (!conversation) notFound()
+      const [esc] = await tx.select().from(orderSupportEscalations).where(and(
+        eq(orderSupportEscalations.id, escalationId),
+        eq(orderSupportEscalations.conversationId, conversation.id),
+      )).for('update').limit(1)
+      if (!esc) notFound()
+      if (esc.status === 'CLOSED') {
+        if (
+          esc.closeRequestKey === input.clientRequestId
+          && esc.resolutionCode === input.resolutionCode
+          && esc.internalNote != null
+          && esc.internalNote === internalNote
+        ) return { escalation: esc, created: false }
+        throw new OrderCommunicationError('Atendimento já encerrado', 409)
+      }
+      const [keyOwner] = await tx.select({ id: orderSupportEscalations.id })
+        .from(orderSupportEscalations)
+        .where(eq(orderSupportEscalations.closeRequestKey, input.clientRequestId))
+        .limit(1)
+      if (keyOwner && keyOwner.id !== escalationId) {
+        throw new OrderCommunicationError('clientRequestId já usado em outro atendimento', 409)
+      }
+      const [closed] = await tx.update(orderSupportEscalations).set({
+        status: 'CLOSED', closedAt: now, closerAdminId: adminActor.userId,
+        resolutionCode: input.resolutionCode, internalNote, closeRequestKey: input.clientRequestId,
+      }).where(and(eq(orderSupportEscalations.id, escalationId), eq(orderSupportEscalations.status, 'OPEN'))).returning()
+      if (!closed) notFound()
+      // Recompute expiry: later of terminal time or closure, then 90 days. Active channels never purge.
+      if (conversation.terminalAt) {
+        const anchor = Math.max(conversation.terminalAt.getTime(), now.getTime())
+        await tx.update(orderConversations)
+          .set({ purgeAfter: new Date(anchor + COMMS_RETENTION_DAYS * DAY_MS) })
+          .where(eq(orderConversations.id, esc.conversationId))
+      }
       await enqueueEscalationClosedPush(tx, {
-        escalationId, conversationKind: conv.kind, orderId: esc.orderId,
-        driverUserId: conv.driverUserId, closerUserId: adminActor.userId,
+        escalationId, conversationKind: conversation.kind, orderId: esc.orderId,
+        driverUserId: conversation.driverUserId, closerUserId: adminActor.userId,
       })
+      return { escalation: closed, created: true }
+    })
+  } catch (error) {
+    // Two different escalations can race with the same globally unique close key.
+    // Translate only the exact constraint; unrelated database failures remain visible.
+    if (postgresUniqueConstraint(error) === 'order_support_escalations_close_request_unique') {
+      throw new OrderCommunicationError('clientRequestId já usado em outro atendimento', 409)
     }
-    return { escalation: closed, created: true }
-  })
+    throw error
+  }
 }
 
 export type SupportQueueItem = {
@@ -769,11 +830,12 @@ function decodeSupportQueueCursor(cursor: string): SupportQueueCursor {
 /** ADMIN queue: keyset by openedAt, safe metadata only (no message preview). */
 export async function listSupportEscalations(
   db: Db,
-  _adminActor: CommActor,
+  adminActor: CommActor,
   query: { status: SupportEscalationStatus; cursor?: string; limit: number },
   now: Date,
 ): Promise<{ items: SupportQueueItem[]; nextCursor: string | null }> {
   void now
+  if (adminActor.role !== 'ADMIN') notFound()
   const conditions = [eq(orderSupportEscalations.status, query.status)]
   if (query.cursor) {
     const cursor = decodeSupportQueueCursor(query.cursor)
@@ -803,10 +865,10 @@ export async function listSupportEscalations(
     select e.id as escalation_id, count(m.id)::int as unread
     from order_support_escalations e
     join order_messages m on m.conversation_id = e.conversation_id
-      and m.sender_user_id <> ${_adminActor.userId}
+      and m.sender_user_id <> ${adminActor.userId}
       and m.content_purged_at is null
     left join order_conversation_reads r
-      on r.conversation_id = e.conversation_id and r.user_id = ${_adminActor.userId}
+      on r.conversation_id = e.conversation_id and r.user_id = ${adminActor.userId}
     where e.id in (${sql.join(page.map((row) => sql`${row.id}`), sql`, `)})
       and m.sequence > coalesce(r.last_read_sequence, 0)
     group by e.id
@@ -822,10 +884,11 @@ export async function listSupportEscalations(
 }
 
 /** ADMIN escalation detail: lifecycle metadata only. Never the internal note or message bodies. */
-export async function getSupportEscalationDetail(db: Db, escalationId: string, adminUserId?: string): Promise<{
+export async function getSupportEscalationDetail(db: Db, adminActor: CommActor, escalationId: string): Promise<{
   id: string; orderId: string; kind: OrderConversationKind; reason: string; status: SupportEscalationStatus
   openerRole: string; openedAt: string; closedAt: string | null; resolutionCode: string | null; unreadCount: number
 }> {
+  if (adminActor.role !== 'ADMIN') notFound()
   const [row] = await db
     .select({
       id: orderSupportEscalations.id,
@@ -843,13 +906,13 @@ export async function getSupportEscalationDetail(db: Db, escalationId: string, a
     .where(eq(orderSupportEscalations.id, escalationId))
     .limit(1)
   if (!row) notFound()
-  const unreadRows = adminUserId && row.status === 'OPEN' ? (await db.execute(sql`
+  const unreadRows = row.status === 'OPEN' ? (await db.execute(sql`
     select count(m.id)::int as unread
     from order_messages m
     left join order_conversation_reads r
-      on r.conversation_id = m.conversation_id and r.user_id = ${adminUserId}
+      on r.conversation_id = m.conversation_id and r.user_id = ${adminActor.userId}
     where m.conversation_id = (select conversation_id from order_support_escalations where id = ${escalationId})
-      and m.sender_user_id <> ${adminUserId}
+      and m.sender_user_id <> ${adminActor.userId}
       and m.content_purged_at is null
       and m.sequence > coalesce(r.last_read_sequence, 0)
   `)) as unknown as Array<{ unread: number }> : []
