@@ -2867,6 +2867,14 @@ Self-service financial/state transitions use a closed reason taxonomy. Driver re
 choice such as “Other problem” may open support/chat, but it cannot change order/incident
 state, release custody, enqueue refund, or create compensation. Remove the current generic
 `OTHER` automatic delivery-failure path; no legacy compatibility/backfill is required.
+ADMIN incident authority is command-based, not arbitrary mutation. Dispute outcomes are
+limited to structured `REFUND_EXACT`, `NO_REFUND`, `REDELIVERY`, or
+`RESPONSIBILITY_ONLY`, with responsibility `STORE`/`DRIVER` where applicable. Geofence,
+custody, or handoff override requires a structured reason plus mandatory bounded note and
+actor audit. ADMIN cannot enter an arbitrary refund amount, fabricate provider approval/
+refund/return, delete history/evidence, or rewrite a completed external effect; corrections
+after durable effects use idempotent compensating operations. Every command is tenant-
+checked, actor-linked, idempotent, and transactional with its incident/order effects.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
