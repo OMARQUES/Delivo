@@ -2595,6 +2595,11 @@ Driver delivery earnings/compensation are neither held nor reversed by an item c
 Platform commission also remains earned when an item claim is refunded or redelivered.
 Customer restitution, replacement goods, original delivery-fee restitution when due,
 and every corrective-leg delivery fee are charged entirely to Store proceeds/ledger.
+This task does not invent a temporary cash-refund rail, Customer wallet, or manual
+off-platform settlement confirmation. Until `PAY-COLLECT-02` implements authoritative
+platform-managed cash collection/refund, a `CASH` item claim may be resolved by redelivery
+or dispute but cannot select monetary refund. Automated/manual financial smoke for this
+task uses an authoritatively approved Pix/card payment.
 Item claims are expressed against the immutable order snapshot at line, quantity, and
 selected-add-on level. An accepted refund uses the exact frozen value of affected units,
 including their add-ons; arbitrary refund amounts are not entered by Store. If every
