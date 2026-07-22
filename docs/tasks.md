@@ -2751,6 +2751,16 @@ accepts, Store may atomically retarget the offer to `OWN` or `SPECIFIC`; accepta
 that assignment and invalidates competing offers. The rescue Driver's separately calculated
 pay covers the relay pickup through Customer delivery and is fully debited to Store. It
 cannot create earnings for the interrupted Driver or a second commercial Customer charge.
+Opening that rescue requires the interrupted Driver's fresh foreground location (sample
+age at most 60 seconds and accuracy at most 100 metres). The backend creates a private,
+immutable rescue-pickup snapshot; Push/logs and pre-acceptance offers expose no exact
+coordinates, while only the accepted rescue Driver receives the point needed to navigate.
+At the encounter, the interrupted Driver presents a one-time server-issued QR, with a
+one-time six-digit code as fallback, and the rescue Driver must prove proximity within
+200 metres. Consuming either proof atomically transfers custody, revokes the interrupted
+Driver's authority, and activates the relay leg. A broken/unavailable original device
+requires an audited ADMIN override; no Driver can self-override production geofencing.
+The approved non-production-only geofence switch may also facilitate this smoke path.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
