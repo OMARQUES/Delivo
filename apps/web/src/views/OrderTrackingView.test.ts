@@ -16,6 +16,7 @@ type TestOrder = {
   paymentResolution: string | null; amendment: null; events: unknown[]
   handoff: { code: string; mode: string; customerMayConfirm: boolean } | null
   cancellationPolicy: { action: string; reason: string; lateEligibleAt: string | null; requiresInTransitConfirmation: boolean }
+  postDeliveryClaimDeadlineAt?: string | null
 }
 
 const baseOrder: TestOrder = {
@@ -149,6 +150,31 @@ describe('OrderTrackingView online cancellation', () => {
     const call = mocks.api.mock.calls.find(([path]) => path.endsWith('/correction-address'))
     expect(call?.[0]).toBe('/orders/order-1/incidents/incident-1/correction-address')
     expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ addressId: address.id })
+    wrapper.unmount()
+  })
+
+  it('shows post-delivery claim controls and hides delayed address change', async () => {
+    const delivered = {
+      ...baseOrder,
+      status: 'DELIVERED', payment: null,
+      postDeliveryClaimDeadlineAt: new Date(Date.now() + 60_000).toISOString(),
+      cancellationPolicy: {
+        action: 'DIRECT', reason: 'DELAYED', lateEligibleAt: '2026-01-01T00:00:00.000Z',
+        requiresInTransitConfirmation: true,
+      },
+    }
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === '/orders/order-1') return delivered
+      if (path === '/orders/order-1/incidents') return { incidents: [], fulfillmentRuns: [], routeChanges: [] }
+      if (path === '/me/addresses') return []
+      return { ok: true }
+    })
+    const wrapper = mount(OrderTrackingView, {
+      global: { stubs: { RouterLink: true, CustomerPushControl: true, MapPicker: true } },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Item faltando')
+    expect(wrapper.find('[data-testid="delayed-address-select"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

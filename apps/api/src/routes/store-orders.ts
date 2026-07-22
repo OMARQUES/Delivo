@@ -123,6 +123,7 @@ storeOrderRoutes.openapi(
     const outcome = await verifyAndCompleteCustomerHandoff(c.get('db'), {
       purpose: 'CUSTOMER_PICKUP', storeId, actorUserId: c.get('auth')!.sub, orderId: c.req.valid('param').id,
       submittedCode: c.req.valid('json').code, secret, now: new Date(),
+      appEnv: c.env.APP_ENV,
     }).catch(rethrow)
     if (outcome.result !== 'COMPLETED') throw new HTTPException(409, { message: 'Código inválido ou confirmação indisponível' })
     return c.json(outcome.order!, 200)

@@ -2646,6 +2646,14 @@ required `location` sample (`lat`, `lng`, `accuracyM`, `sampleTimestamp`) plus `
 to `POST /driver/orders/:id/arrived`; GPS failure is shown to the Driver and no invalid
 request is sent. Regression test and Driver suite pass (**61/61**); no API contract
 consumer audit found another stale incident/rescue/Store/Customer/ADMIN payload.
+**Post-delivery claim/address correction (2026-07-22):** delivery completion now snapshots
+the effective Store/platform post-delivery claim window and deadline on every completion
+path (Driver, Customer pickup/confirmation, and ADMIN override), using the environment
+default (10 minutes in local/staging, 60 minutes in production) unless an ADMIN Store
+override is set. The Customer tracking view now hides delayed-address changes for terminal
+orders, so a delivered overdue order exposes its bounded item-claim controls instead of a
+stale address-change action. Regression evidence: API handoff **13/13**, focused incident
+API **58/58**, Web **149/149**, Driver **61/61**, all package typechecks/builds pass.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

@@ -13,7 +13,7 @@ import { createAddress } from '../src/services/address.service'
 import { createCategory, createProduct } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
 import { requestDriver, storeUpdateOrderStatus } from '../src/services/order-status.service'
-import { updateStore } from '../src/services/store.service'
+import { setStoreClaimWindowMinutes, updateStore } from '../src/services/store.service'
 import { acceptDelivery, setAvailability } from '../src/services/dispatch.service'
 import { driverCollectOrder } from '../src/services/pickup-handoff.service'
 import { rotateFixedCustomerHandoffCode } from '../src/services/customer-handoff.service'
@@ -112,8 +112,8 @@ async function readyPickupOrder() {
   return order.id
 }
 
-function verifyDelivery(orderId: string, submitted: string, now = new Date()) {
-  return verifyAndCompleteCustomerHandoff(testDb, { purpose: 'DELIVERY', driverUserId: driverId, orderId, submittedCode: submitted, secret, now })
+function verifyDelivery(orderId: string, submitted: string, now = new Date(), appEnv: 'local' | 'staging' | 'production' = 'local') {
+  return verifyAndCompleteCustomerHandoff(testDb, { purpose: 'DELIVERY', driverUserId: driverId, orderId, submittedCode: submitted, secret, now, appEnv })
 }
 
 async function statusOf(orderId: string) {
@@ -132,6 +132,34 @@ describe('verified completion', () => {
     // a second correct submission finds the order already terminal
     const second = await verifyDelivery(orderId, await code(orderId))
     expect(second.result).toBe('ALREADY_TERMINAL')
+  })
+
+  it('snapshots the post-delivery claim window when delivery completes', async () => {
+    const orderId = await outForDeliveryOrder()
+    const completedAt = new Date('2026-07-22T12:00:00.000Z')
+    expect((await verifyDelivery(orderId, await code(orderId), completedAt)).result).toBe('COMPLETED')
+    const delivered = await statusOf(orderId)
+    expect(delivered.postDeliveryClaimWindowMinutes).toBe(10)
+    expect(delivered.postDeliveryClaimDeadlineAt?.toISOString()).toBe('2026-07-22T12:10:00.000Z')
+  })
+
+  it('uses production default claim window when no Store override exists', async () => {
+    const orderId = await outForDeliveryOrder()
+    const completedAt = new Date('2026-07-22T12:00:00.000Z')
+    expect((await verifyDelivery(orderId, await code(orderId), completedAt, 'production')).result).toBe('COMPLETED')
+    const delivered = await statusOf(orderId)
+    expect(delivered.postDeliveryClaimWindowMinutes).toBe(60)
+    expect(delivered.postDeliveryClaimDeadlineAt?.toISOString()).toBe('2026-07-22T13:00:00.000Z')
+  })
+
+  it('snapshots the Store claim-window override at delivery', async () => {
+    await setStoreClaimWindowMinutes(testDb, storeId, 20)
+    const orderId = await outForDeliveryOrder()
+    const completedAt = new Date('2026-07-22T12:00:00.000Z')
+    expect((await verifyDelivery(orderId, await code(orderId), completedAt)).result).toBe('COMPLETED')
+    const delivered = await statusOf(orderId)
+    expect(delivered.postDeliveryClaimWindowMinutes).toBe(20)
+    expect(delivered.postDeliveryClaimDeadlineAt?.toISOString()).toBe('2026-07-22T12:20:00.000Z')
   })
 
   it('Customer pickup completes with the store as actor', async () => {

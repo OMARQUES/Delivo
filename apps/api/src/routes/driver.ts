@@ -459,6 +459,7 @@ driverRoutes.openapi(
     const outcome = await verifyAndCompleteCustomerHandoff(c.get('db'), {
       purpose: 'DELIVERY', driverUserId: c.get('auth')!.sub, orderId: c.req.valid('param').id,
       submittedCode: c.req.valid('json').code, secret, now: new Date(),
+      appEnv: c.env.APP_ENV,
     }).catch(rethrow)
     if (outcome.result !== 'COMPLETED') throw new HTTPException(409, { message: HANDOFF_GENERIC_MESSAGE })
     return c.json(toDriverActionResult(outcome.order!), 200)

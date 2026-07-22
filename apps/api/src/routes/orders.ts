@@ -215,7 +215,7 @@ orderRoutes.openapi(
   }),
   async (c) => {
     await consumeAll(c, [POLICIES.handoffCustomerConfirmPrincipalHour], c.get('auth')!.sub)
-    const outcome = await confirmCustomerReceipt(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow)
+    const outcome = await confirmCustomerReceipt(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.env.APP_ENV).catch(rethrow)
     if (outcome.result !== 'COMPLETED') throw new HTTPException(409, { message: 'Confirmação indisponível' })
     const order = await getCustomerOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, resolveHandoffSecret(c))
     scheduleDuePush(c)

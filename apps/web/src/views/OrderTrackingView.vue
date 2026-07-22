@@ -265,6 +265,7 @@ const claimEligible = computed(() => order.value?.status === 'DELIVERED'
   && new Date(order.value.postDeliveryClaimDeadlineAt!).getTime() > now.value
   && !activeIncident.value)
 const lateAddressEligible = computed(() => Boolean(order.value?.cancellationPolicy?.lateEligibleAt)
+  && !isFinal.value
   && now.value >= new Date(order.value!.cancellationPolicy!.lateEligibleAt!).getTime())
 const hasActiveCorrectionRun = computed(() => fulfillmentRuns.value.some((run) =>
   run.resourceKind === 'CORRECTION_RUN' && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(run.status)))

@@ -1,14 +1,15 @@
 import { and, eq } from 'drizzle-orm'
-import type { HandoffOverrideReason } from '@delivery/shared'
+import { resolveStoreClaimWindowMinutes, type AppEnv, type HandoffOverrideReason } from '@delivery/shared'
 import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db, DbTransaction } from '../db/client'
-import { driverShifts, handoffCodeAttempts, incidentFulfillmentRuns, orderHandoffEvents, orders, users } from '../db/schema'
+import { driverShifts, handoffCodeAttempts, incidentFulfillmentRuns, orderHandoffEvents, orders, stores, users } from '../db/schema'
 import { addEvent } from './order-events'
 import { markOrderConversationsTerminal } from './order-communication.service'
 import { recordOrderLedger } from './finance.service'
 import { deriveCustomerHandoffCode, timingSafeEqual } from '../security/handoff-crypto'
 import { enqueueOrderPushEvent } from '../push/enqueue.service'
 import { finalizeRescueAfterDelivery } from './rescue-transfer.service'
+import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
 
 // ORDER-HANDOFF-02: verified Customer receipt (delivery + Customer pickup), fallback
 // self-confirmation, and ADMIN override. One internal DELIVERED transition is reused
@@ -54,15 +55,27 @@ async function recordAudit(
  */
 async function applyDelivered(
   tx: DbTransaction,
-  order: { id: string; shiftId: string | null },
+  order: { id: string; storeId: string; shiftId: string | null },
   fromStatus: OrderStatus,
   actor: { role: string; userId: string | null },
   reason: string,
+  appEnv: AppEnv,
+  deliveredAt: Date,
   note: string | null = null,
 ): Promise<typeof orders.$inferSelect> {
+  const [store] = await tx.select({ postDeliveryClaimWindowMinutes: stores.postDeliveryClaimWindowMinutes })
+    .from(stores).where(eq(stores.id, order.storeId)).for('update').limit(1)
+  if (!store) throw new HandoffCompletionError('Loja não encontrada', 404)
+  const settings = await getPlatformSettings(tx)
+  const platformWindow = resolveIncidentSettings(settings, appEnv).itemClaimWindowMinutes
+  const claimWindowMinutes = resolveStoreClaimWindowMinutes(store.postDeliveryClaimWindowMinutes, platformWindow)
   const [delivered] = await tx
     .update(orders)
-    .set({ status: 'DELIVERED' })
+    .set({
+      status: 'DELIVERED',
+      postDeliveryClaimWindowMinutes: claimWindowMinutes,
+      postDeliveryClaimDeadlineAt: new Date(deliveredAt.getTime() + claimWindowMinutes * 60_000),
+    })
     .where(and(eq(orders.id, order.id), eq(orders.status, fromStatus)))
     .returning()
   if (!delivered) throw new HandoffCompletionError('Pedido não está no estado esperado — recarregue', 409)
@@ -102,6 +115,7 @@ type VerifyInput = {
   submittedCode: string
   secret: Uint8Array
   now: Date
+  appEnv?: AppEnv
 } & (
   | { purpose: 'DELIVERY'; driverUserId: string }
   | { purpose: 'CUSTOMER_PICKUP'; storeId: string; actorUserId: string }
@@ -185,10 +199,12 @@ export async function verifyAndCompleteCustomerHandoff(
 
     const delivered = await applyDelivered(
       tx,
-      { id: order.id, shiftId: order.shiftId },
+      { id: order.id, storeId: order.storeId, shiftId: order.shiftId },
       fromStatus,
       { role: input.purpose === 'DELIVERY' ? 'DRIVER' : 'STORE', userId: actorId },
       `CODE:${input.purpose}`,
+      input.appEnv ?? 'local',
+      input.now,
     )
     return { result: 'COMPLETED' as const, order: delivered }
   })
@@ -199,6 +215,7 @@ export async function confirmCustomerReceipt(
   db: Db,
   customerId: string,
   orderId: string,
+  appEnv: AppEnv = 'local',
 ): Promise<{ result: HandoffResult; order?: typeof orders.$inferSelect }> {
   return db.transaction(async (tx) => {
     const order = await lockOrderAfterShift(tx, orderId)
@@ -207,7 +224,7 @@ export async function confirmCustomerReceipt(
     if (order.customerHandoffConfirmAvailableAt == null) throw new HandoffCompletionError('Confirmação não disponível', 409)
     const fromStatus: OrderStatus = order.fulfillment === 'DELIVERY' ? 'OUT_FOR_DELIVERY' : 'READY'
     if (order.status !== fromStatus) throw new HandoffCompletionError('Pedido não está pronto para confirmação', 409)
-    const delivered = await applyDelivered(tx, { id: order.id, shiftId: order.shiftId }, fromStatus, { role: 'CUSTOMER', userId: customerId }, 'CUSTOMER_CONFIRM')
+    const delivered = await applyDelivered(tx, { id: order.id, storeId: order.storeId, shiftId: order.shiftId }, fromStatus, { role: 'CUSTOMER', userId: customerId }, 'CUSTOMER_CONFIRM', appEnv, new Date())
     return { result: 'COMPLETED' as const, order: delivered }
   })
 }
@@ -219,6 +236,7 @@ export async function overrideOrderHandoff(
   orderId: string,
   input: { reason: HandoffOverrideReason; note: string },
   requestId: string,
+  appEnv: AppEnv = 'local',
 ): Promise<{ order: typeof orders.$inferSelect }> {
   return db.transaction(async (tx) => {
     const order = await lockOrderAfterShift(tx, orderId)
@@ -227,7 +245,7 @@ export async function overrideOrderHandoff(
     const fromStatus: OrderStatus = order.fulfillment === 'DELIVERY' ? 'OUT_FOR_DELIVERY' : 'READY'
     if (order.status !== fromStatus) throw new HandoffCompletionError('Pedido não está pronto para conclusão', 409)
     await recordAudit(tx, order.id, 'OVERRIDE', 'ADMIN', adminId, input.reason, `[req=${requestId};prior=${fromStatus}] ${input.note}`)
-    const delivered = await applyDelivered(tx, { id: order.id, shiftId: order.shiftId }, fromStatus, { role: 'ADMIN', userId: adminId }, `OVERRIDE:${input.reason}`)
+    const delivered = await applyDelivered(tx, { id: order.id, storeId: order.storeId, shiftId: order.shiftId }, fromStatus, { role: 'ADMIN', userId: adminId }, `OVERRIDE:${input.reason}`, appEnv, new Date())
     return { order: delivered }
   })
 }

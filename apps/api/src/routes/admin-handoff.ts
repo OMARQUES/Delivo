@@ -51,6 +51,7 @@ adminHandoffRoutes.openapi(
     await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
     await overrideOrderHandoff(
       c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json'), c.get('requestId'),
+      c.env.APP_ENV,
     ).catch(rethrow)
     return c.json(await getAdminOrderHandoff(c.get('db'), c.req.valid('param').id).catch(rethrow), 200)
   },
