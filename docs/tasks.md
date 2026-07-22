@@ -2571,6 +2571,10 @@ Incident lifecycle is separate from `OrderStatus`: opening an incident does not 
 a new commercial order status. While active it may block only explicitly incompatible
 commands; its authoritative resolution atomically applies an existing order/payment/
 dispatch/return transition and records the terminal incident outcome.
+Routine incidents use deterministic self-service rules, counterparty actions, and
+deadlines; ADMIN is not a mandatory availability dependency. ADMIN participates only
+for dispute, suspected abuse/inconsistency, or an explicit audited override. A safety
+incident may stop unsafe work immediately without waiting for ADMIN.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
