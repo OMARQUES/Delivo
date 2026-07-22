@@ -2239,6 +2239,36 @@ send, generic Push, and no-coordinate logging require tests.
 **Verification evidence:** future idea recorded on 2026-07-22; no implementation is
 authorized.
 
+### FLOW-COMMS-RUN-03 — Run-scoped communication for corrective and rescue legs
+
+**Status:** `PROPOSED`
+**Priority:** P1 before exposing simultaneous original-delivery and corrective/rescue
+Drivers to a real pilot.
+**Objective:** give each authorized Driver working a corrective or rescue fulfillment
+leg an unambiguous conversation channel without revoking, impersonating, or leaking the
+commercial order's original Driver conversations.
+**Scope:** add an explicit fulfillment-run/leg identity to Driver communication access,
+participant projection, unread state, Push relevance, terminal revocation, and minimal
+Customer/Store/Driver labels. Preserve the existing commercial-order channels and their
+history. No generic group chat, cross-run history, live location, attachment upload, or
+new realtime transport is included.
+**Dependencies:** `FLOW-COMMS-01`, `OPS-EXCEPTIONS-01`, fulfillment-run assignment and
+custody generations, existing Push outbox, and message retention rules.
+**Governing decisions:** the current order/channel schema cannot safely represent two
+simultaneous Drivers on the same commercial order. `OPS-EXCEPTIONS-01` therefore keeps
+the original Driver channels intact and does not grant a corrective Driver an ambiguous
+order-scoped channel. A later implementation must authorize against the exact active
+run, assigned Driver, and generation; a run ending or being reassigned revokes only that
+run's access.
+**Acceptance criteria:** corrective and rescue Drivers see only their own current run
+channel; original Driver chats remain active or terminal solely according to the original
+delivery; reassignment and stale generation revoke access and Push; Customer/Store can
+distinguish peers and runs; cross-order, cross-Store, old-Driver, duplicate-message,
+terminal-run, unread, retention, and sanitized-Push cases have focused tests.
+**Verification evidence:** gap discovered during the 2026-07-22 review of
+`OPS-EXCEPTIONS-01`; deferred deliberately because changing the mature communication
+schema is independently reviewable work. No implementation is authorized.
+
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 
 **Status:** `PROPOSED`
@@ -2575,60 +2605,42 @@ PSP mobile-SDK documentation. Detailed implementation planning remains unauthori
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P0 before a real multi-role pilot.
-**Implementation state (2026-07-22):** executing the READY plan on branch
-`feat/order-delivery-incidents`. Task 1 done — shared incident contracts, finance ledger
-entries, incident schema + migration `0044_long_zemo.sql`, platform-settings incident-timer
-overrides (nullable, env-resolved), per-Store ADMIN claim-window override, and minimal ADMIN
-settings UI. Small documented variation from plan §3.2: incident timers are stored as nullable
-ADMIN overrides resolved against env defaults via `resolveIncidentTimings`, rather than
-threading `APP_ENV` through every `getPlatformSettings` caller (keeps blast radius inside the
-feature; preserves reset→env-default, ADMIN-override, and Store-cannot-edit constraints).
-Task 2 done — incident kernel (order-first locking, one-active uniqueness, idempotent
-replay, request-key conflict, immutable close), location-proof service (haversine geofence,
-fail-closed, production-forced enforcement), role projections, and the coordinate-bearing
-Store-arrival note replaced by a structured proof + code-only event.
-Task 3 done — exact claim valuation from the immutable snapshot (add-on/option handling,
-all-units→delivery-fee), claim lifecycle (open with Store-proceeds hold + response deadline,
-Store respond refund/correction/contest, Customer dispute, timeout→ADMIN), exact online
-refund enqueued on the durable operation queue with a Store-funded debit (CASH refund
-blocked), `closeFinancePeriod` Store-proceeds payout hold, and the private incident-evidence
-upload boundary + Customer/Store routes + audited read.
-Task 4 done — corrective fulfillment runs (manifest validated against the original snapshot,
-same commercial order, Store-funded pay, `activeRecoveryRunId` concurrency guard, complete
-closes REDELIVERED, failure keeps the incident open for retry), Store-proactive correction,
-and delayed address change (eligibility after `lateCancellationEligibleAt`, serviceability,
-Customer-zero + promised-pay floor + Store-funded delta, one-pending/replace, Driver
-accept/refuse with generation guard) + Customer/Store/Driver routes.
-Task 5 backend completed — delivery-attempt incidents (arrival proof; contact window;
-customer-response stop; timeout return; response-then-return ADMIN escalation;
-no-refund DELIVERY_FAILED+return on timeout; REFUSED_PAYMENT tender-gated immediate
-return with no refund; UNSAFE_DELIVERY immediate safety stop with zero compensation and a
-private narrative) and Driver-no-show (later-of clock, general-pool-only, arrival race,
-zero pay + release) with Driver/Store routes and tests. Rescue transfer now has private
-source proof, general/specific retarget, one accepted Driver, arrival + one-time
-QR/six-digit proof, proximity and custody-generation rotation, canonical handoff
-finalization, and source-unavailable 50% general-pool compensation (own/shift zero).
-Task 5 details — DRIVER_CANNOT_CONTINUE (pre-pickup zero-pay release; post-custody
-mutually exclusive Store-return-vs-rescue with the first path frozen; interrupted Driver
-paid zero in all modes), GOODS_DAMAGED_IN_TRANSIT (atomic open + mandatory first evidence,
-Store proceeds held, Store accept→correction / contest→ADMIN, never a Driver debit), and
-`OTHER` removed from `DELIVERY_FAIL_REASONS` (support-only Other cannot mutate the order).
-Batch rescue now opens one incident per intact nonterminal member, excludes members with
-an active/damage incident, locks membership in stable order, transfers the group with one
-private proof/custody generation, rotates every assignment/conversation, and finalizes and
-pays each delivered member exactly once before closing the shared run. Focused rescue,
-handoff, finance and route evidence passes `22/22`. Task 6 backend completed — bounded
-deadline leases, retry-safe processing, incident evidence/location retention, generic
-sanitized Push updates, and ADMIN queue/detail/command/override routes are implemented.
-Unaccepted rescue offers now use the snapshotted contact window, escalate every member
-generically to ADMIN while preserving custody/the live offer, and are race-safe with rescue
-acceptance through order-first stable locking. ADMIN filters are strictly bounded, commands
-only operate `AWAITING_ADMIN`, and terminal retries replay idempotently. Focused deadline,
-rescue and ADMIN route/service evidence passes `14/14`; broader Push/kernel coverage remains
-in the full suite. Remaining: role UIs (Task 7), final security review,
-migration-from-zero, and manual smoke evidence (Task 8).
+**Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
+on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
+schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,
+private canonical evidence, corrective runs, delayed address changes, delivery-attempt
+incidents, Driver no-show, zero-pay interrupted cargo, Store return or rescue, batch rescue,
+damage/safety rules, bounded deadline/retention stages, generic Push, structured ADMIN
+operations, and functional placeholder UIs for all four roles. Incident timers remain
+nullable ADMIN overrides resolved against environment defaults; this contained variation
+from plan §3.2 preserves reset defaults and Store immutability without spreading `APP_ENV`
+through unrelated settings callers.
+
+Review corrections preserve the approved invariants: failed delivery attempts never use
+the order-cancellation refund queue; `UNSAFE_DELIVERY` is available before and after custody
+with zero compensation and no automatic redispatch; actual Store return—not the Driver's
+intent—closes return incidents; an interrupted Driver's confirmed Store return reopens the
+same commercial order for a fresh assignment; ADMIN exact refunds recompute frozen value and
+debit the Store once; deadline transitions revalidate under order-first locking and write
+immutable SYSTEM events; Driver private notes are visible only to their author; and location,
+evidence keys, notes and provider data stay out of participant DTOs, logs and Push. A mature
+order-scoped chat cannot safely represent a simultaneous corrective Driver, so original
+Driver channels are preserved and run-scoped chat is explicitly deferred to
+`FLOW-COMMS-RUN-03` rather than granting ambiguous access.
+
+**Verification evidence (2026-07-22):** migration `0000` through `0050` applied from zero
+to a disposable local PostgreSQL database and the database was removed afterward. Focused
+incident/API evidence is **101/101** across 13 files; focused Web role UI evidence is
+**19/19** and Driver role UI evidence is **6/6**. `pnpm typecheck` and `pnpm lint` pass.
+The complete test gate is green: Shared **250/250**, API **1520/1520**, Web **148/148**,
+and Driver **60/60**. Repository typecheck, lint, production build, API staging dry-run,
+and `git diff --check` pass. Web and Driver staging builds stop fail-closed because the
+isolated worktree intentionally lacks the ignored `.env.staging` files (`VITE_API_URL`
+missing); no values were copied or fabricated. The high-fidelity multi-role manual smoke
+in plan §6 remains required, so the task is `PARTIAL` and no merge, deploy, provider action,
+shared reset, or production financial behavior is authorized by this evidence.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.
