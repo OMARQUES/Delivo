@@ -2563,6 +2563,10 @@ override.
 **Dependencies:** `ORD-CAN-01`, `DSP-RET-01`, `FLOW-COMMS-01`, payment operations.
 **Governing decision:** existing store-risk and Driver-compensation invariants
 remain unchanged unless explicitly revised.
+**Approved decisions (2026-07-22):** at most one operational incident may be active
+per order. Resolved incidents remain as immutable history and a later incident may be
+opened only after the active one reaches a terminal incident outcome. Communication
+channels and ADMIN support escalations remain separate and do not consume this slot.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
