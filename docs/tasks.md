@@ -2665,6 +2665,12 @@ another secure Customer pickup at Store or with a corrective delivery to a Custo
 saved/newly validated serviceable address. Both are fulfillment legs of the same commercial
 order and incident, use their applicable secure handoff proof, and charge Customer nothing;
 Store funds any delivery fee.
+Failure of a corrective leg never resolves its parent incident. If that leg obtained custody,
+its normal return must complete first. Store may then create another audited corrective leg;
+Customer may change preference to an eligible refund or escalate a dispute. Each attempt is
+Store-funded and Store proceeds remain held, so this task adds no arbitrary retry count.
+For `CASH`, retry/redelivery or ADMIN review remain the only automated outcomes until
+`PAY-COLLECT-02` supplies an authoritative refund rail.
 
 Store may proactively initiate the same corrective-redelivery flow before a Customer
 claim when it detects a missing/wrong/damaged component or receives a complaint outside
