@@ -2734,6 +2734,17 @@ events, or Push. Invalid/missing proof fails closed, with an audited support ove
 than a Driver-controlled bypass. A clearly named test switch may disable this geofence only
 when `APP_ENV` is local/test/staging; production must force enforcement regardless of a
 misconfigured switch. Own/closed-shift Drivers remain exempt from this no-show proof.
+`DRIVER_CANNOT_CONTINUE` never earns the interrupted Driver a delivery fee, arrival half-fee,
+or return-route compensation, regardless of assignment type, prior arrival, custody, or
+whether that Driver can return the package. Before pickup, the assignment is released and
+the same order is redistributed. With custody and an intact package, the order remains the
+same commercial order and opens a separately audited rescue/relay fulfillment leg: another
+Driver collects from the interrupted Driver and completes delivery, with explicit custody
+transfer rather than pretending the parcel returned to Store. If the goods were destroyed
+or made unfit during transit, the Driver submits private photo evidence through the existing
+central upload-security boundary. Store may accept the evidence/loss and start a corrective
+redelivery under the same commercial order, or contest it for ADMIN resolution. No client
+assertion alone settles financial liability or marks delivery/return complete.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
