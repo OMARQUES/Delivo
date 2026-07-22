@@ -2792,6 +2792,12 @@ Customer receive a generic state. To bound abuse, the Driver who opens `UNSAFE_D
 earns no delivery fee, arrival half-fee, shift extra, or return-route compensation under any
 assignment type, even after confirmed return. Repeated use may feed future eligibility/risk
 review but can never prevent the immediate safety stop.
+`STORE_DELAY` is not an active-incident row and does not consume the order's one-incident
+slot. It is derived from the immutable `lateCancellationEligibleAt` condition plus audited
+Store delay/updated-estimate events. Store may notify a bounded new estimate, but doing so
+never restarts or postpones Customer cancellation or delayed-address-change eligibility.
+Once eligible, those existing Customer remedies remain direct. More advanced capacity,
+promise, busy-mode, and closure controls remain in `STORE-CAPACITY-02`.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
