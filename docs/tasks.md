@@ -2582,6 +2582,11 @@ items/quantities, Store response, payment-specific restitution, and ADMIN disput
 The post-delivery claim window is a global ADMIN setting with a 10-minute test/default
 staging value and a 60-minute production value. The effective deadline is snapshotted
 when the order becomes `DELIVERED`; later setting changes affect only future deliveries.
+The Store response window is also global and snapshotted when the claim opens: 10 minutes
+in test/staging and 60 minutes in production. Store may accept or contest; timeout moves
+the incident to ADMIN dispute review and never authorizes a refund by silence. While the
+post-delivery claim is active, the full Store proceeds for that order are held from payout.
+Driver delivery earnings/compensation are neither held nor reversed by an item claim.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
