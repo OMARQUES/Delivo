@@ -2086,21 +2086,64 @@ functional flows are implemented and validated.
 
 ### FLOW-COMMS-01 — Order communication and operational support
 
-**Status:** `PROPOSED`
+**Status:** `IN_PROGRESS`
 **Priority:** P0 before a real multi-store pilot.
 **Objective:** let Customer, Store, and assigned Driver resolve an active-order
 problem without exposing personal contact data.
-**Scope:** order-scoped chat, role/time-bounded participants, unread indicators,
-Push/overlay events, safe attachments only if later approved, support escalation,
-and masked-call strategy. No marketing messaging.
-**Dependencies:** `SEC-UPLOAD-01` before attachments; Push catalog; order RBAC.
-**Governing decision:** the first slice may be text-only and local/staging; it
-must not depend on an owned email domain.
-**Acceptance criteria:** only current participants/support can read or send;
-history follows retention rules; cancellation/terminal orders close mutation;
-messages are rate-limited, sanitized, auditable, and covered by cross-tenant
-tests.
-**Verification evidence:** pending design and explicit implementation approval.
+**Scope:** text-only, order-scoped communication in separate
+`CUSTOMER_STORE`, `CUSTOMER_DRIVER`, and `STORE_DRIVER` channels; unread
+indicators; generic Push/foreground refresh events; explicit channel escalation
+to ADMIN support; and bounded retention. No marketing messaging.
+**Dependencies:** existing Push catalog/event-first refresh, live order RBAC,
+`SEC-UPLOAD-01` as the security prerequisite for any future attachment work.
+**Governing decisions:** the executable specification is
+[`2026-07-21-order-communication-operational-support-implementation.md`](superpowers/plans/2026-07-21-order-communication-operational-support-implementation.md).
+The first slice is plain text and requires no owned domain. Channels are separate.
+Driver reassignments create a new participation generation: the prior Driver loses
+access immediately and the replacement never sees prior Driver messages. An assigned
+Driver at terminal state retains read-only history and a 30-day escalation right;
+`STORE_DRIVER` alone remains writable while that Driver has a pending return. Regular
+channels become read-only at terminal state, but an open escalation temporarily permits
+the channel participants and ADMIN to communicate. Customer/Store channels open only
+when the order is Store-visible; Driver channels require a current assignment.
+
+ADMIN is the support role for this slice, gains access only through an explicit
+escalation, and uses a new logical `ADMIN_WEB` Push client on the existing Firebase Web
+App. Escalation is per channel, all active ADMIN users may serve it, and only one may be
+open per channel. Post-terminal escalation is available for 30 days. Message content is
+retained for 90 days after the later of terminal order or escalation closure, then
+purged while minimal audit metadata remains. The product never auto-populates personal
+contact details, displays a privacy warning, renders plain non-linkified text, and does
+not attempt unreliable regex DLP.
+
+Messages are 1–1,000 Unicode code points after trim/NFC normalization, limited to 20 per
+minute per sender/channel and 60 per minute per sender globally, and use client
+idempotency keys. Pagination defaults to 30 and caps at 50. Each user sees only their
+own unread state; read receipts are not exposed to other participants. Push text is
+generic and never includes message content, names, addresses, or contact data.
+Attachments, audio, masked calls, presence/typing, edit/delete, WebSocket, rich overlays,
+and automatic order/payment/cancellation mutations are outside this slice.
+No current-order backfill or legacy compatibility is required; the database will be
+reset before testing, while migration-from-zero remains mandatory.
+**Acceptance criteria:** only an authorized current or preserved terminal participant,
+or an ADMIN on an open escalation, can read/send according to the lifecycle above;
+cross-tenant, reassignment, terminal, return, escalation, idempotency, concurrent read,
+rate-limit, Push failure, pagination, and retention races are tested. Chat can never
+change an order, payment, dispatch, cancellation, refund, return, or compensation state.
+Stored/rendered content remains plain text; logs and Push contain no message body or PII;
+UI placeholders expose dedicated Customer, Store, Driver, and ADMIN routes with unread
+badges and event-first refresh.
+**Verification evidence:** product/security decisions approved on 2026-07-21 and
+implementation plan written. Implementation underway on `feat/order-communications`
+(isolated worktree, no subagents, no push).
+- Task 1 (shared contract + DB schema + migration) complete: `packages/shared`
+  `order-communications` suite 19/19 (full shared 227/227); API schema suite
+  `order-communications.schema.test.ts` 16/16; migration `0041_omniscient_luckman`
+  applies clean from `0000` (42 migrations) on a disposable database; `pnpm --filter
+  @delivery/api typecheck` clean; `git diff --check` clean.
+- Remaining: authorization/lifecycle/messaging service, participant + ADMIN APIs,
+  retention cron, generic Push + `ADMIN_WEB`, four UI placeholders, full gate, and
+  manual multi-role smoke.
 
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 

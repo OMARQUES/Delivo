@@ -98,6 +98,10 @@ export const orders = pgTable(
     // preference changes never rewrite these; release/reassignment obtains a new generation.
     pickupConfirmationModeSnapshot: pickupConfirmationMode('pickup_confirmation_mode_snapshot'),
     pickupAssignmentGeneration: uuid('pickup_assignment_generation'),
+    // FLOW-COMMS-01: non-null exactly while a non-terminal current assignment uses Driver
+    // communication. Set/cleared atomically with driverId in the assignment/release paths.
+    // Distinct from pickupAssignmentGeneration, which may rotate for proof reasons unrelated to chat.
+    communicationDriverGeneration: uuid('communication_driver_generation'),
     // ORDER-HANDOFF-02: set once when the first wrong receipt attempt unlocks Customer
     // self-confirmation; reason is a code-free marker (e.g. WRONG_CODE).
     customerHandoffConfirmAvailableAt: timestamp('customer_handoff_confirm_available_at', { withTimezone: true }),

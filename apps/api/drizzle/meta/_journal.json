@@ -288,6 +288,13 @@
       "when": 1784650287995,
       "tag": "0040_odd_whizzer",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1784683377348,
+      "tag": "0041_omniscient_luckman",
+      "breakpoints": true
     }
   ]
 }
