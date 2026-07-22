@@ -2695,7 +2695,10 @@ most 100 metres. Missing/imprecise/out-of-radius location fails closed: Driver m
 an audited support override but cannot independently start a no-refund failure countdown.
 Customer receives generic
 Push and the Customer–Driver chat remains available. Driver cannot fail the attempt until
-the approved 10-minute production contact window expires. If Customer sends no message in
+the contact window expires. Its global ADMIN setting defaults to 2 minutes in test/staging
+and 10 minutes in production, is configurable from 1 through 30 minutes, and is snapshotted
+when the audited arrival is accepted so later configuration changes are not retroactive.
+If Customer sends no message in
 that channel during the window, failure produces `DELIVERY_FAILED`, no automatic refund,
 and a required return; Store proceeds are released only through the corresponding
 financial/return disposition and Driver earns existing delivery/return compensation. If
