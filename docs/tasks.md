@@ -2601,7 +2601,16 @@ closes REDELIVERED, failure keeps the incident open for retry), Store-proactive 
 and delayed address change (eligibility after `lateCancellationEligibleAt`, serviceability,
 Customer-zero + promised-pay floor + Store-funded delta, one-pending/replace, Driver
 accept/refuse with generation guard) + Customer/Store/Driver routes.
-Remaining: Tasks 5–8.
+Task 5 in progress — delivery-attempt incidents (Customer-arrival geofence proof;
+CUSTOMER_UNAVAILABLE/WRONG_ADDRESS contact window that never fails early and resolves
+no-refund DELIVERY_FAILED+return on timeout; REFUSED_PAYMENT tender-gated immediate
+return with no refund; UNSAFE_DELIVERY immediate safety stop with zero compensation and a
+private narrative) and Driver-no-show (later-of clock, general-pool-only, arrival race,
+zero pay + release) with Driver/Store routes and tests. Remaining within Task 5:
+interrupted-route/cargo rescue (QR/six-digit transfer + proximity + custody generation,
+batch rescue, source-unavailable half-fee), damaged-cargo (mandatory evidence, Store
+accept/contest/timeout, waiver, no Driver debit), and removal of the generic `OTHER`
+delivery-failure path. Remaining: rest of Task 5, then Tasks 6–8.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

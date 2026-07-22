@@ -5,11 +5,15 @@ import { desc, eq } from 'drizzle-orm'
 import type { AppContext } from '../env'
 import {
   CorrectionRunCreateSchema,
+  CustomerArrivalSchema,
   DelayedAddressChangeSchema,
+  DeliveryAttemptSchema,
+  DriverNoShowSchema,
   IncidentDisputeSchema,
   ItemClaimCreateSchema,
   ProactiveCorrectionSchema,
   StoreRespondClaimSchema,
+  resolveGeofenceEnforcement,
 } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import { authMiddleware, requireRole } from '../middleware/auth'
@@ -25,6 +29,11 @@ import {
   proposeAddressChange,
   replaceAddressChange,
 } from '../services/delayed-address-change.service'
+import {
+  arriveCustomer,
+  openDeliveryAttempt,
+} from '../services/delivery-attempt-incident.service'
+import { openDriverNoShow } from '../services/driver-no-show.service'
 import { projectIncidentForCustomer } from '../services/incident-projection.service'
 import {
   IncidentEvidenceError,
@@ -201,6 +210,14 @@ incidentRoutes.post('/store/me/orders/:orderId/incidents/:incidentId/correction-
   return c.json({ runId: run.id, status: run.status, payCents: run.payCents }, 201)
 })
 
+incidentRoutes.post('/store/me/orders/:orderId/driver-no-show', async (c) => {
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const { requestId } = await parseJson(c, DriverNoShowSchema)
+  const result = await openDriverNoShow(c.get('db'), { orderId, storeUserId: c.get('auth')!.sub, requestId, appEnv: c.env.APP_ENV }).catch(mapError)
+  return c.json({ incidentId: result.incident.id, outcome: result.incident.outcome }, 200)
+})
+
 incidentRoutes.post('/store/me/orders/:orderId/proactive-correction', async (c) => {
   const orderId = c.req.param('orderId')
   if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
@@ -216,6 +233,29 @@ incidentRoutes.post('/store/me/orders/:orderId/proactive-correction', async (c) 
 // ---------------------------------------------------------------------------
 // Driver route-change decision
 // ---------------------------------------------------------------------------
+
+incidentRoutes.use('/driver/orders/*', authMiddleware, requireRole('DRIVER'))
+
+incidentRoutes.post('/driver/orders/:orderId/arrive-customer', async (c) => {
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const body = await parseJson(c, CustomerArrivalSchema)
+  const result = await arriveCustomer(c.get('db'), {
+    orderId, driverUserId: c.get('auth')!.sub, location: body.location, requestId: body.requestId,
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+  }).catch(mapError)
+  return c.json(result, 200)
+})
+
+incidentRoutes.post('/driver/orders/:orderId/incidents/delivery-attempt', async (c) => {
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const body = await parseJson(c, DeliveryAttemptSchema)
+  const { incident } = await openDeliveryAttempt(c.get('db'), {
+    orderId, driverUserId: c.get('auth')!.sub, reason: body.reason, note: body.note ?? null, requestId: body.requestId, appEnv: c.env.APP_ENV,
+  }).catch(mapError)
+  return c.json({ incidentId: incident.id, type: incident.type, state: incident.state, outcome: incident.outcome }, 201)
+})
 
 incidentRoutes.use('/driver/route-changes/*', authMiddleware, requireRole('DRIVER'))
 
