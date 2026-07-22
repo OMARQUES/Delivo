@@ -2575,7 +2575,7 @@ PSP mobile-SDK documentation. Detailed implementation planning remains unauthori
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
-**Status:** `DECISION_REQUIRED`
+**Status:** `READY`
 **Priority:** P0 before a real multi-role pilot.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
@@ -2583,9 +2583,15 @@ store delay, Driver no-show, unsafe delivery, reassignment, and required return.
 **Scope:** actor-specific reason codes, allowed transitions, evidence rules,
 timers, notifications, reassignment, refund/compensation disposition, and support
 override.
-**Dependencies:** `ORD-CAN-01`, `DSP-RET-01`, `FLOW-COMMS-01`, payment operations.
+**Dependencies:** `ORD-CAN-01`, `DSP-RET-01`, `ORDER-HANDOFF-02`,
+`FLOW-COMMS-01`, `SEC-UPLOAD-01`, Push outbox, finance settlement, and durable
+payment operations.
 **Governing decision:** existing store-risk and Driver-compensation invariants
 remain unchanged unless explicitly revised.
+**Executable plan:**
+[`docs/superpowers/plans/2026-07-22-first-class-order-delivery-incidents.md`](superpowers/plans/2026-07-22-first-class-order-delivery-incidents.md).
+The plan is the complete implementation specification and is `READY`; it does not
+authorize implementation, migration, reset, deploy, provider action, or merge.
 **Approved decisions (2026-07-22):** at most one operational incident may be active
 per order. Resolved incidents remain as immutable history and a later incident may be
 opened only after the active one reaches a terminal incident outcome. Communication
@@ -2877,12 +2883,17 @@ after durable effects use idempotent compensating operations. Every command is t
 checked, actor-linked, idempotent, and transactional with its incident/order effects.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
-an incident flow to cross tenant boundaries or double-pay/refund.
-**Verification evidence:** planning started on 2026-07-22 with an inventory of the
-existing order state machine, cancellation policy, dispatch failure reasons, return
-obligations/compensation, handoff confirmation, communication/escalation, Push, and
-payment/refund operations. Product decisions are being resolved one at a time before
-the single executable implementation plan is written; no implementation is authorized.
+an incident flow to cross tenant boundaries or double-pay/refund. All reason-specific,
+privacy, evidence, custody, geofence, compensation, payout-hold, UI, automated-gate,
+and manual-smoke criteria in the executable plan must pass before `DONE`.
+**Verification evidence:** decisions and repository inventory completed on
+2026-07-22. The inventory covered the order state machine, cancellation, dispatch/
+batch assignment, return/compensation, handoff, communications/support, Push,
+finance settlement, payment operations, centralized upload boundary, cron, and all
+role UIs. The executable plan records the approved model, exact boundaries, TDD/race
+matrix, files, gates, commits, and manual evidence. No product code, schema, database,
+provider, deployment, or runtime behavior was changed; implementation still requires
+an explicit user request.
 
 ### FIN-DRIVER-LIABILITY-01 — Audited Driver liability and recovery policy
 
