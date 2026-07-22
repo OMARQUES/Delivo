@@ -2745,6 +2745,12 @@ or made unfit during transit, the Driver submits private photo evidence through 
 central upload-security boundary. Store may accept the evidence/loss and start a corrective
 redelivery under the same commercial order, or contest it for ADMIN resolution. No client
 assertion alone settles financial liability or marks delivery/return complete.
+An intact-cargo rescue opens a general-pool offer automatically so recovery does not wait
+for Store action. Store and Customer receive generic notifications. Until a rescue Driver
+accepts, Store may atomically retarget the offer to `OWN` or `SPECIFIC`; acceptance freezes
+that assignment and invalidates competing offers. The rescue Driver's separately calculated
+pay covers the relay pickup through Customer delivery and is fully debited to Store. It
+cannot create earnings for the interrupted Driver or a second commercial Customer charge.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
