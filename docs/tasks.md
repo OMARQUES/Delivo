@@ -2552,7 +2552,7 @@ PSP mobile-SDK documentation. Detailed implementation planning remains unauthori
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
-**Status:** `PROPOSED`
+**Status:** `DECISION_REQUIRED`
 **Priority:** P0 before a real multi-role pilot.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
@@ -2566,7 +2566,11 @@ remain unchanged unless explicitly revised.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
-**Verification evidence:** pending scenario matrix and design.
+**Verification evidence:** planning started on 2026-07-22 with an inventory of the
+existing order state machine, cancellation policy, dispatch failure reasons, return
+obligations/compensation, handoff confirmation, communication/escalation, Push, and
+payment/refund operations. Product decisions are being resolved one at a time before
+the single executable implementation plan is written; no implementation is authorized.
 
 ### STORE-CAPACITY-02 — Preparation promises and temporary capacity control
 
