@@ -2592,6 +2592,9 @@ in test/staging and 60 minutes in production. Store may accept or contest; timeo
 the incident to ADMIN dispute review and never authorizes a refund by silence. While the
 post-delivery claim is active, the full Store proceeds for that order are held from payout.
 Driver delivery earnings/compensation are neither held nor reversed by an item claim.
+Platform commission also remains earned when an item claim is refunded or redelivered.
+Customer restitution, replacement goods, original delivery-fee restitution when due,
+and every corrective-leg delivery fee are charged entirely to Store proceeds/ledger.
 Item claims are expressed against the immutable order snapshot at line, quantity, and
 selected-add-on level. An accepted refund uses the exact frozen value of affected units,
 including their add-ons; arbitrary refund amounts are not entered by Store. If every
