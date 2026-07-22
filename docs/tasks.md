@@ -2567,6 +2567,10 @@ remain unchanged unless explicitly revised.
 per order. Resolved incidents remain as immutable history and a later incident may be
 opened only after the active one reaches a terminal incident outcome. Communication
 channels and ADMIN support escalations remain separate and do not consume this slot.
+Incident lifecycle is separate from `OrderStatus`: opening an incident does not invent
+a new commercial order status. While active it may block only explicitly incompatible
+commands; its authoritative resolution atomically applies an existing order/payment/
+dispatch/return transition and records the terminal incident outcome.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
