@@ -2722,6 +2722,11 @@ Store's direct operational management: Store may replace them without a no-show 
 and without platform arrival compensation. For an eligible platform Driver, a no-show
 clock cannot begin while Store is still preparing the order; it begins only once both an
 active assignment exists and the order is `READY` (the later condition controls).
+The no-show window has a global ADMIN setting that defaults to 2 minutes in test/staging
+and 10 minutes in production, accepts 1 through 30 minutes, and is snapshotted when the
+clock begins. Once it expires without valid Store arrival, Store may atomically record the
+no-show, release that assignment, invalidate its handoff/chat authority, and request a new
+Driver. The released Driver receives no compensation because no arrival was established.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
