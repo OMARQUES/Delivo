@@ -2727,6 +2727,13 @@ and 10 minutes in production, accepts 1 through 30 minutes, and is snapshotted w
 clock begins. Once it expires without valid Store arrival, Store may atomically record the
 no-show, release that assignment, invalidate its handoff/chat authority, and request a new
 Driver. The released Driver receives no compensation because no arrival was established.
+Arrival at Store for those platform Drivers requires a one-time foreground geofence proof:
+distance at most 200 metres from the Store, sample age at most 60 seconds, accuracy at most
+100 metres, and backend validation. Coordinates must never be copied into logs, free-text
+events, or Push. Invalid/missing proof fails closed, with an audited support override rather
+than a Driver-controlled bypass. A clearly named test switch may disable this geofence only
+when `APP_ENV` is local/test/staging; production must force enforcement regardless of a
+misconfigured switch. Own/closed-shift Drivers remain exempt from this no-show proof.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
