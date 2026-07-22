@@ -2647,6 +2647,17 @@ serviceability; Store chooses the target when creating the leg. That leg stores 
 immutable address snapshot, leaves the original delivery address/audit unchanged, and
 charges any corrective delivery cost to Store rather than Customer. Push/logs remain free
 of address data.
+After `lateCancellationEligibleAt`, Customer may replace the destination of a still-active
+delayed order instead of cancelling. Customer may select an owned saved address or create
+a new address in this flow; the API validates coordinates and Store serviceability.
+Customer pays no difference caused by delay and original address history remains immutable.
+Any assigned Driver, both before and during `OUT_FOR_DELIVERY`, receives a bounded new-
+route/pay proposal and may accept or refuse. Promised pay never decreases; Store bears any
+increase. Refusal or timeout releases the assignment and redispatches toward the new
+address. If Driver already has custody, the normal return obligation, compensation, and
+confirmation finish before a replacement Driver may collect. Customer retains immediate
+delayed-cancellation eligibility throughout; cancel racing proposal, return, or redispatch
+must converge without duplicate work, pay, refund, or return.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
