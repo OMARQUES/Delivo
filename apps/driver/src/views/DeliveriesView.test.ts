@@ -109,3 +109,42 @@ it('lets the assigned driver stop an unsafe pickup before taking custody', async
   }))
   wrapper.unmount()
 })
+
+it('sends the required location proof contract when confirming store arrival', async () => {
+  api.mockImplementation(async (path: string) => path === '/driver/deliveries/operations' ? {
+    active: [{
+      id: 'order-arrival', status: 'READY', paymentMethod: 'PIX', changeForCents: null,
+      totalCents: 2500, deliveryFeeCents: 500, addressText: 'Destino', addressReference: null,
+      addressLat: -23.5, addressLng: -46.6, storeName: 'Loja', storeAddressText: 'Origem',
+      storeLat: -23.5, storeLng: -46.6, storePhone: '11999999999', customerName: 'Cliente',
+      customerPhone: null, note: null, createdAt: '2026-07-22T12:00:00Z', batchId: null,
+      activeRecoveryRunId: null, driverArrivedAt: null, returnPendingAt: null, returnedAt: null,
+      driverReturnedAt: null, conversationUnreadCount: 0, incident: null, routeChangeProposal: null,
+    }],
+    returns: [],
+  } : {})
+  const previousGeolocation = Object.getOwnPropertyDescriptor(navigator, 'geolocation')
+  Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: {
+      getCurrentPosition: (success: (position: GeolocationPosition) => void) => success({
+        coords: { latitude: -23.5, longitude: -46.6, accuracy: 12 },
+        timestamp: Date.parse('2026-07-22T12:00:00Z'),
+      } as GeolocationPosition),
+    },
+  })
+
+  const wrapper = mount(DeliveriesView)
+  await flushPromises()
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+
+  expect(api).toHaveBeenCalledWith('/driver/orders/order-arrival/arrived', expect.objectContaining({
+    method: 'POST',
+    body: expect.stringMatching(/"location":\{"lat":-23\.5,"lng":-46\.6,"accuracyM":12,"sampleTimestamp":"2026-07-22T12:00:00\.000Z"\}/),
+  }))
+  expect(api.mock.calls.find(([path]) => path === '/driver/orders/order-arrival/arrived')?.[1]?.body).toEqual(expect.stringContaining('"requestId"'))
+  wrapper.unmount()
+  if (previousGeolocation) Object.defineProperty(navigator, 'geolocation', previousGeolocation)
+  else Reflect.deleteProperty(navigator, 'geolocation')
+})

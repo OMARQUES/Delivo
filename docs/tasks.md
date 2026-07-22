@@ -2641,6 +2641,11 @@ isolated worktree intentionally lacks the ignored `.env.staging` files (`VITE_AP
 missing); no values were copied or fabricated. The high-fidelity multi-role manual smoke
 in plan §6 remains required, so the task is `PARTIAL` and no merge, deploy, provider action,
 shared reset, or production financial behavior is authorized by this evidence.
+**Post-review contract correction (2026-07-22):** Driver store-arrival now sends the
+required `location` sample (`lat`, `lng`, `accuracyM`, `sampleTimestamp`) plus `requestId`
+to `POST /driver/orders/:id/arrived`; GPS failure is shown to the Driver and no invalid
+request is sent. Regression test and Driver suite pass (**61/61**); no API contract
+consumer audit found another stale incident/rescue/Store/Customer/ADMIN payload.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

@@ -215,17 +215,18 @@ async function deliver(o: Delivery) {
 
 async function arrive(o: Delivery) {
   error.value = ''
-  let body: { lat?: number; lng?: number } = {}
+  let location: Awaited<ReturnType<typeof foregroundLocation>>
   try {
-    const position = await new Promise<GeolocationPosition>((resolve, reject) =>
-      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 8_000 }),
-    )
-    body = { lat: position.coords.latitude, lng: position.coords.longitude }
+    location = await foregroundLocation()
   } catch {
-    // GPS best-effort: a chegada ainda pode ser registrada sem coordenadas.
+    error.value = 'Não foi possível obter sua localização. Permita o GPS para confirmar chegada.'
+    return
   }
   try {
-    await api(`/driver/orders/${o.id}/arrived`, { method: 'POST', body: JSON.stringify(body) })
+    await api(`/driver/orders/${o.id}/arrived`, {
+      method: 'POST',
+      body: JSON.stringify({ location, requestId: crypto.randomUUID() }),
+    })
     await refresh()
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
