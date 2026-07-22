@@ -2884,6 +2884,33 @@ obligations/compensation, handoff confirmation, communication/escalation, Push, 
 payment/refund operations. Product decisions are being resolved one at a time before
 the single executable implementation plan is written; no implementation is authorized.
 
+### FIN-DRIVER-LIABILITY-01 — Audited Driver liability and recovery policy
+
+**Status:** `PROPOSED`
+**Priority:** P2 after `OPS-EXCEPTIONS-01`, `DRIVER-ONBOARD-01`, and the Store
+cost/inventory model provide authoritative inputs.
+**Objective:** decide whether and how an ADMIN responsibility finding against a Driver
+may become a financial recovery without charging an arbitrary retail amount or weakening
+the Customer remedy.
+**Scope:** authoritative cost basis, contractual/legal prerequisites, responsibility
+appeal, bounded recovery/debt rules, payout offsets, statements, suspension thresholds,
+and accounting/audit treatment. It consumes immutable incident responsibility findings;
+it does not reopen or delay the incident outcome.
+**Dependencies:** `OPS-EXCEPTIONS-01`, `DRIVER-ONBOARD-01`, `FIN-PAYOUT-01`, future
+Store inventory/cost accounting, and legal/accounting approval.
+**Governing decisions:** `OPS-EXCEPTIONS-01` may record `STORE` or `DRIVER`
+responsibility, but must not automatically debit a Driver. Customer refund/redelivery
+and corrective freight remain provisionally funded by the Store and cannot wait for
+recovery from the Driver. Frozen retail price is not an acceptable substitute for
+authoritative loss cost.
+**Acceptance criteria:** before implementation, the plan must establish an auditable
+cost source and contract; prove that one incident cannot be recovered twice; preserve
+minimum payout/legal constraints and Driver appeal; isolate tenants; expose a clear
+statement; and cover concurrent payout, reversal, appeal, and account-suspension races.
+**Verification evidence:** future task registered while specifying
+`OPS-EXCEPTIONS-01`; no debt, payout offset, schema, contract, or Driver eligibility
+behavior was implemented.
+
 ### STORE-CAPACITY-02 — Preparation promises and temporary capacity control
 
 **Status:** `PROPOSED`
