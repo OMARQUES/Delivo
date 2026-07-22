@@ -240,6 +240,27 @@ describe('order_support_escalations', () => {
       .set({ status: 'CLOSED', closedAt: new Date(), closerAdminId: customerId, resolutionCode: 'RESOLVED', internalNote: 'nota interna de teste', closeRequestKey: crypto.randomUUID() })
       .where(sql`${orderSupportEscalations.id} = ${e.id}`)
   })
+
+  it('requires a private note until a closed escalation note is purged', async () => {
+    const c = await insertCustomerStore()
+    const e = await openEscalation(c.id)
+    const closedFields = {
+      status: 'CLOSED' as const,
+      closedAt: new Date(),
+      closerAdminId: customerId,
+      resolutionCode: 'RESOLVED' as const,
+      closeRequestKey: crypto.randomUUID(),
+    }
+    await expect(testDb.update(orderSupportEscalations).set({ ...closedFields, internalNote: null })
+      .where(sql`${orderSupportEscalations.id} = ${e.id}`)).rejects.toThrow()
+    await testDb.update(orderSupportEscalations).set({ ...closedFields, internalNote: 'nota interna' })
+      .where(sql`${orderSupportEscalations.id} = ${e.id}`)
+    await expect(testDb.update(orderSupportEscalations).set({ internalNote: null })
+      .where(sql`${orderSupportEscalations.id} = ${e.id}`)).rejects.toThrow()
+    await testDb.update(orderSupportEscalations)
+      .set({ internalNote: null, resolutionNotePurgedAt: new Date() })
+      .where(sql`${orderSupportEscalations.id} = ${e.id}`)
+  })
 })
 
 describe('privacy: no PII/HTML columns in message/escalation tables', () => {

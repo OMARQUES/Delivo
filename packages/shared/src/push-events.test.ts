@@ -101,11 +101,6 @@ describe('push event catalog', () => {
       'DRIVER_OFFER_INVALIDATED',
       'DRIVER_SLOT_OFFER_INVALIDATED',
       'SHIFT_START_AUTH_INVALIDATED',
-      // SUPPORT_ESCALATION_CLOSED silences via INVALIDATE for its four recipients.
-      'SUPPORT_ESCALATION_CLOSED',
-      'SUPPORT_ESCALATION_CLOSED',
-      'SUPPORT_ESCALATION_CLOSED',
-      'SUPPORT_ESCALATION_CLOSED',
     ])
   })
 

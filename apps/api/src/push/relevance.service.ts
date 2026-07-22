@@ -258,8 +258,11 @@ async function communicationRelevant(tx: Db | DbTransaction, row: PushOutboxRow,
     .from(orders).innerJoin(stores, eq(stores.id, orders.storeId)).where(eq(orders.id, conv.orderId)).limit(1)
   if (!parties) return false
 
-  const isCustomer = conv.kind !== 'STORE_DRIVER' && row.recipientUserId === parties.customerId
-  const isStore = conv.kind !== 'CUSTOMER_DRIVER' && row.recipientUserId === parties.storeOwnerId
+  const generationAccessible = conv.kind === 'CUSTOMER_STORE'
+    || conv.driverAccess === 'ACTIVE'
+    || conv.driverAccess === 'TERMINAL_RETAINED'
+  const isCustomer = generationAccessible && conv.kind !== 'STORE_DRIVER' && row.recipientUserId === parties.customerId
+  const isStore = generationAccessible && conv.kind !== 'CUSTOMER_DRIVER' && row.recipientUserId === parties.storeOwnerId
   const isDriver = conv.kind !== 'CUSTOMER_STORE' && row.recipientUserId === conv.driverUserId
     && (conv.driverAccess === 'ACTIVE' || conv.driverAccess === 'TERMINAL_RETAINED')
   const participant = isCustomer || isStore || isDriver

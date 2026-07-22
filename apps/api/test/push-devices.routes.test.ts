@@ -28,7 +28,7 @@ const env = {
   BUCKET: {} as R2Bucket,
 }
 
-function post(token: string, client: 'CUSTOMER_WEB' | 'STORE_WEB' | 'DRIVER_WEB', suffix: string) {
+function post(token: string, client: 'CUSTOMER_WEB' | 'STORE_WEB' | 'DRIVER_WEB' | 'ADMIN_WEB', suffix: string) {
   return app.request('/me/push-devices', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -57,10 +57,14 @@ describe('mounted /me route authorization', () => {
     const driver = await createVerifiedTestUser({
       name: 'Driver', email: 'push-role-driver@test.local', role: 'DRIVER', status: 'ACTIVE',
     })
+    const admin = await createVerifiedTestUser({
+      name: 'Admin', email: 'push-role-admin@test.local', role: 'ADMIN', status: 'ACTIVE',
+    })
     const tokens = {
       CUSTOMER: await createTestSession({ sub: customer.id, role: 'CUSTOMER', name: 'Customer' }, env.JWT_SECRET),
       STORE: await createTestSession({ sub: store.ownerUserId, role: 'STORE', name: 'Owner' }, env.JWT_SECRET),
       DRIVER: await createTestSession({ sub: driver.id, role: 'DRIVER', name: 'Driver' }, env.JWT_SECRET),
+      ADMIN: await createTestSession({ sub: admin.id, role: 'ADMIN', name: 'Admin' }, env.JWT_SECRET),
     }
     const cases = [
       ['CUSTOMER', 'CUSTOMER_WEB', 201],
@@ -68,6 +72,8 @@ describe('mounted /me route authorization', () => {
       ['CUSTOMER', 'DRIVER_WEB', 403],
       ['STORE', 'CUSTOMER_WEB', 403],
       ['DRIVER', 'CUSTOMER_WEB', 403],
+      ['ADMIN', 'ADMIN_WEB', 201],
+      ['CUSTOMER', 'ADMIN_WEB', 403],
     ] as const
     for (const [role, client, expected] of cases) {
       expect((await post(tokens[role], client, `${role}-${client}`)).status).toBe(expected)

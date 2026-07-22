@@ -11,10 +11,10 @@ import { listStoreDrivers } from './store-driver.service'
  * inside this single already-authorized request; the caller has already resolved and
  * validated the tenant, so each read is scoped to `storeId`.
  */
-export async function getStoreOperations(db: Db, storeId: string) {
+export async function getStoreOperations(db: Db, storeId: string, viewerUserId?: string) {
   const [active, returns, batches, shifts] = await Promise.all([
-    listStoreOrders(db, storeId, 'active'),
-    listStoreOrders(db, storeId, 'returns'),
+    listStoreOrders(db, storeId, 'active', viewerUserId),
+    listStoreOrders(db, storeId, 'returns', viewerUserId),
     listStoreBatches(db, storeId),
     listActiveStoreShifts(db, storeId),
   ])

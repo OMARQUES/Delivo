@@ -207,7 +207,7 @@ storeOrderRoutes.openapi(
       },
     },
   }),
-  async (c) => c.json(await getStoreOperations(c.get('db'), requireStoreId(c)), 200),
+  async (c) => c.json(await getStoreOperations(c.get('db'), requireStoreId(c), c.get('auth')!.sub), 200),
 )
 
 storeOrderRoutes.openapi(
@@ -302,7 +302,7 @@ storeOrderRoutes.openapi(
     request: { query: z.object({ scope: z.enum(['active', 'done', 'returns']).default('active') }) },
     responses: { 200: { description: 'Fila', content: { 'application/json': { schema: z.array(Out) } } } },
   }),
-  async (c) => c.json(await listStoreOrders(c.get('db'), requireStoreId(c), c.req.valid('query').scope), 200),
+  async (c) => c.json(await listStoreOrders(c.get('db'), requireStoreId(c), c.req.valid('query').scope, c.get('auth')!.sub), 200),
 )
 
 storeOrderRoutes.openapi(
@@ -313,7 +313,7 @@ storeOrderRoutes.openapi(
     responses: { 200: { description: 'Detalhe', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => {
-    const order = await getStoreOrder(c.get('db'), requireStoreId(c), c.req.valid('param').id)
+    const order = await getStoreOrder(c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub)
     if (!order) throw new HTTPException(404, { message: 'Pedido não encontrado' })
     return c.json(order, 200)
   },

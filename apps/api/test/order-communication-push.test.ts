@@ -108,4 +108,20 @@ describe('push relevance at dispatch', () => {
     void storeActor
     void and
   })
+
+  it('suppresses Customer and Store support alerts from a revoked Driver generation', async () => {
+    const { orderId } = await makeOrderWithChannel()
+    const [driverChan] = await testDb.insert(orderConversations).values({
+      orderId, kind: 'CUSTOMER_DRIVER', driverUserId: adminId,
+      driverGeneration: KEY(), driverAccess: 'REVOKED',
+      accessEndedAt: NOW, accessEndedReason: 'PARTICIPANT_REASSIGNED',
+    }).returning()
+    for (const recipientUserId of [customerId, storeOwnerId]) {
+      const row = {
+        kind: 'SUPPORT_MESSAGE_RECEIVED', referenceKind: 'CONVERSATION',
+        referenceId: driverChan!.id, recipientUserId, orderId,
+      } as unknown as PushOutboxRow
+      expect(await isPushStillRelevant(testDb, row, NOW)).toBe(false)
+    }
+  })
 })

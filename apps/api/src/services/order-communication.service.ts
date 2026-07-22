@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lt, notExists, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, lt, notExists, or, sql } from 'drizzle-orm'
 import { isTerminal, type OrderStatus } from '@delivery/shared/constants'
 import {
   normalizeMessageText,
@@ -24,6 +24,8 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000
 export const COMMS_RETENTION_DAYS = 90
 export const COMMS_ESCALATION_WINDOW_DAYS = 30
+const MESSAGE_MAX_CODE_POINTS = 1_000
+const SUPPORT_DESCRIPTION_MIN_CODE_POINTS = 10
 
 export type CommActor = {
   userId: string
@@ -127,7 +129,7 @@ async function authorizeChannel(
   orderId: string,
   kind: OrderConversationKind,
   now: Date,
-  opts: { lock?: boolean } = {},
+  opts: { lock?: boolean; adminEscalationId?: string } = {},
 ): Promise<ResolvedChannel> {
   if (!allowedKinds(actor.role).includes(kind)) notFound()
 
@@ -142,7 +144,8 @@ async function authorizeChannel(
   let conversation: ConversationRow | undefined
 
   if (actor.role === 'ADMIN') {
-    // ADMIN reaches a channel only through an open escalation on that exact conversation.
+    // ADMIN never enters by guessed order/kind. Exact open escalation id is mandatory.
+    if (!opts.adminEscalationId) notFound()
     const q = exec
       .select()
       .from(orderConversations)
@@ -150,13 +153,19 @@ async function authorizeChannel(
       .where(and(
         eq(orderConversations.orderId, orderId),
         eq(orderConversations.kind, kind),
+        eq(orderSupportEscalations.id, opts.adminEscalationId),
         eq(orderSupportEscalations.status, 'OPEN'),
       ))
       .limit(1)
     const [row] = await (lockConv ? q.for('update') : q)
     conversation = row?.order_conversations
     if (!conversation) notFound()
-    return { order, conversation, writable: true, escalationOpen: true }
+    return {
+      order,
+      conversation,
+      writable: conversation.driverAccess !== 'REVOKED',
+      escalationOpen: true,
+    }
   }
 
   if (kind === 'CUSTOMER_STORE') {
@@ -222,6 +231,7 @@ async function unreadForConversations(exec: Exec, actorUserId: string, conversat
     join order_messages m on m.conversation_id = c.id
       and m.sequence > coalesce(r.last_read_sequence, 0)
       and m.sender_user_id <> ${actorUserId}
+      and m.content_purged_at is null
     where c.id in (${sql.join(conversationIds.map((id) => sql`${id}`), sql`, `)})
     group by c.id
   `)) as unknown as Array<{ conversation_id: string; unread: number }>
@@ -252,6 +262,7 @@ export async function assertChannelAccessible(db: Db, actor: CommActor, orderId:
 }
 
 export async function listAccessibleChannels(db: Db, actor: CommActor, orderId: string, now: Date): Promise<ChannelSummary[]> {
+  if (actor.role === 'ADMIN') return []
   const resolved: ResolvedChannel[] = []
   for (const kind of allowedKinds(actor.role)) {
     try {
@@ -286,7 +297,9 @@ function decodeCursor(cursor: string): number {
     const raw = atob(cursor)
     const match = /^s:(\d+)$/.exec(raw)
     if (!match) throw new Error('bad cursor')
-    return Number(match[1])
+    const sequence = Number(match[1])
+    if (!Number.isSafeInteger(sequence) || sequence <= 0) throw new Error('bad cursor')
+    return sequence
   } catch {
     throw new OrderCommunicationError('Cursor inválido', 400)
   }
@@ -310,8 +323,9 @@ export async function getChannelHistory(
   kind: OrderConversationKind,
   query: { limit: number; cursor?: string },
   now: Date,
+  adminEscalationId?: string,
 ): Promise<{ messages: HistoryMessage[]; nextCursor: string | null }> {
-  const { conversation } = await authorizeChannel(db, actor, orderId, kind, now)
+  const { conversation } = await authorizeChannel(db, actor, orderId, kind, now, { adminEscalationId })
   const conditions = [eq(orderMessages.conversationId, conversation.id)]
   if (query.cursor) conditions.push(lt(orderMessages.sequence, decodeCursor(query.cursor)))
   const rows = await db
@@ -319,10 +333,11 @@ export async function getChannelHistory(
     .from(orderMessages)
     .where(and(...conditions))
     .orderBy(desc(orderMessages.sequence))
-    .limit(query.limit)
-  const hasMore = rows.length === query.limit
-  const nextCursor = hasMore ? encodeCursor(rows[rows.length - 1]!.sequence) : null
-  const messages = rows.reverse().map((row) => toHistoryMessage(row, actor.userId))
+    .limit(query.limit + 1)
+  const hasMore = rows.length > query.limit
+  const page = rows.slice(0, query.limit)
+  const nextCursor = hasMore ? encodeCursor(page[page.length - 1]!.sequence) : null
+  const messages = page.reverse().map((row) => toHistoryMessage(row, actor.userId))
   return { messages, nextCursor }
 }
 
@@ -333,16 +348,20 @@ export async function sendChannelMessage(
   kind: OrderConversationKind,
   input: { clientMessageId: string; text: string },
   now: Date,
+  adminEscalationId?: string,
 ): Promise<{ message: HistoryMessage; created: boolean }> {
   const normalized = normalizeMessageText(input.text)
-  if (!normalized.ok || normalized.codePoints < 1) {
+  if (!normalized.ok || normalized.codePoints < 1 || normalized.codePoints > MESSAGE_MAX_CODE_POINTS) {
     throw new OrderCommunicationError('Mensagem inválida', 400)
   }
   const text = normalized.text
 
   return db.transaction(async (tx) => {
     // Re-authorize under the order + conversation row locks.
-    const { conversation, writable, escalationOpen } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: true })
+    const { conversation, writable, escalationOpen } = await authorizeChannel(tx, actor, orderId, kind, now, {
+      lock: true,
+      adminEscalationId,
+    })
     if (!writable) throw new OrderCommunicationError('Canal somente leitura', 409)
 
     // ON CONFLICT DO NOTHING keeps the transaction valid on a duplicate key (a raised
@@ -375,7 +394,7 @@ export async function sendChannelMessage(
       eq(orderMessages.clientMessageId, input.clientMessageId),
     )).limit(1)
     if (!existing) throw new OrderCommunicationError('Falha ao registrar mensagem', 409)
-    if (existing.content != null && existing.content !== text) {
+    if (existing.content == null || existing.content !== text) {
       throw new OrderCommunicationError('clientMessageId já usado com outro conteúdo', 409)
     }
     return { message: toHistoryMessage(existing, actor.userId), created: false }
@@ -389,9 +408,10 @@ export async function markChannelRead(
   kind: OrderConversationKind,
   messageId: string,
   now: Date,
+  adminEscalationId?: string,
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: false })
+    const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, { adminEscalationId })
     const [message] = await tx
       .select({ id: orderMessages.id, sequence: orderMessages.sequence, conversationId: orderMessages.conversationId })
       .from(orderMessages)
@@ -445,6 +465,7 @@ export async function unreadCountsByOrder(
     join order_messages m on m.conversation_id = c.id
       and m.sequence > coalesce(r.last_read_sequence, 0)
       and m.sender_user_id <> ${actor.userId}
+      and m.content_purged_at is null
     where o.id in (${sql.join(orderIds.map((id) => sql`${id}`), sql`, `)})
       and ${visibility}
     group by o.id
@@ -473,12 +494,25 @@ export async function ensureCustomerStoreConversation(tx: DbTransaction, orderId
 export async function openDriverConversations(tx: DbTransaction, orderId: string, driverUserId: string, now: Date): Promise<void> {
   void now
   const [order] = await tx
-    .select({ gen: orders.communicationDriverGeneration })
+    .select({ gen: orders.communicationDriverGeneration, driverId: orders.driverId, status: orders.status })
     .from(orders)
     .where(eq(orders.id, orderId))
     .for('update')
   if (!order) throw new OrderCommunicationError('Pedido não encontrado', 404)
-  if (order.gen != null) return // assignment already recorded — retry converges
+  if (order.driverId !== driverUserId || isTerminal(order.status)) {
+    throw new OrderCommunicationError('Atribuição de entrega mudou', 409)
+  }
+  if (order.gen != null) {
+    const active = await tx.select({ driverUserId: orderConversations.driverUserId })
+      .from(orderConversations)
+      .where(and(
+        eq(orderConversations.orderId, orderId),
+        eq(orderConversations.driverGeneration, order.gen),
+        eq(orderConversations.driverAccess, 'ACTIVE'),
+      ))
+    if (active.length === 2 && active.every((row) => row.driverUserId === driverUserId)) return
+    throw new OrderCommunicationError('Atribuição de comunicação incoerente', 409)
+  }
   const generation = crypto.randomUUID()
   await tx.update(orders).set({ communicationDriverGeneration: generation }).where(eq(orders.id, orderId))
   await tx.insert(orderConversations).values([
@@ -531,6 +565,7 @@ export async function markOrderConversationsTerminal(tx: DbTransaction, orderId:
           )),
       ),
     ))
+  await tx.update(orders).set({ communicationDriverGeneration: null }).where(eq(orders.id, orderId))
 }
 
 // --- Support escalation + ADMIN queue -----------------------------------------
@@ -551,7 +586,11 @@ export async function openSupportEscalation(
   now: Date,
 ): Promise<{ escalation: SupportEscalationRow; openingMessage: HistoryMessage; created: boolean }> {
   const normalized = normalizeMessageText(input.description)
-  if (!normalized.ok) throw new OrderCommunicationError('Descrição inválida', 400)
+  if (!normalized.ok
+    || normalized.codePoints < SUPPORT_DESCRIPTION_MIN_CODE_POINTS
+    || normalized.codePoints > MESSAGE_MAX_CODE_POINTS) {
+    throw new OrderCommunicationError('Descrição inválida', 400)
+  }
   const description = normalized.text
 
   return db.transaction(async (tx) => {
@@ -571,6 +610,9 @@ export async function openSupportEscalation(
     )).limit(1)
     if (byKey) {
       const [msg] = await tx.select().from(orderMessages).where(eq(orderMessages.id, byKey.openingMessageId)).limit(1)
+      if (!msg || msg.content == null || msg.content !== description || byKey.reason !== input.reason) {
+        throw new OrderCommunicationError('clientRequestId já usado com outro conteúdo', 409)
+      }
       return { escalation: byKey, openingMessage: toHistoryMessage(msg!, actor.userId), created: false }
     }
     // Another open escalation with a different key → conflict (only one open per channel).
@@ -594,6 +636,9 @@ export async function openSupportEscalation(
         eq(orderMessages.senderUserId, actor.userId),
         eq(orderMessages.clientMessageId, input.clientRequestId),
       )).limit(1)
+    }
+    if (!openingMessage || openingMessage.content == null || openingMessage.content !== description) {
+      throw new OrderCommunicationError('clientRequestId já usado com outro conteúdo', 409)
     }
 
     const insertedEsc = await tx.insert(orderSupportEscalations).values({
@@ -639,6 +684,17 @@ async function loadEscalationChannel(exec: Exec, escalationId: string) {
   return row
 }
 
+export async function assertSupportEscalationAccessible(
+  db: Db,
+  adminActor: CommActor,
+  escalationId: string,
+  now: Date,
+): Promise<void> {
+  if (adminActor.role !== 'ADMIN') notFound()
+  const channel = await loadEscalationChannel(db, escalationId)
+  await authorizeChannel(db, adminActor, channel.orderId, channel.kind, now, { adminEscalationId: escalationId })
+}
+
 /** ADMIN closes an escalation with a resolution code and a private internal note. */
 export async function closeSupportEscalation(
   db: Db,
@@ -647,6 +703,7 @@ export async function closeSupportEscalation(
   input: CloseSupportEscalationInput,
   now: Date,
 ): Promise<{ escalation: SupportEscalationRow; created: boolean }> {
+  if (adminActor.role !== 'ADMIN') notFound()
   return db.transaction(async (tx) => {
     const [esc] = await tx.select().from(orderSupportEscalations)
       .where(eq(orderSupportEscalations.id, escalationId)).for('update').limit(1)
@@ -686,6 +743,27 @@ export type SupportQueueItem = {
   status: SupportEscalationStatus
   openedAt: string
   closedAt: string | null
+  unreadCount: number
+}
+
+type SupportQueueCursor = { openedAt: Date; id: string }
+
+function encodeSupportQueueCursor(row: { openedAt: Date; id: string }): string {
+  return btoa(JSON.stringify([row.openedAt.toISOString(), row.id])).replace(/=+$/, '')
+}
+
+function decodeSupportQueueCursor(cursor: string): SupportQueueCursor {
+  try {
+    const parsed = JSON.parse(atob(cursor)) as unknown
+    if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== 'string' || typeof parsed[1] !== 'string') {
+      throw new Error('bad cursor')
+    }
+    const openedAt = new Date(parsed[0])
+    if (!Number.isFinite(openedAt.getTime()) || !/^[0-9a-f-]{36}$/i.test(parsed[1])) throw new Error('bad cursor')
+    return { openedAt, id: parsed[1] }
+  } catch {
+    throw new OrderCommunicationError('Cursor inválido', 400)
+  }
 }
 
 /** ADMIN queue: keyset by openedAt, safe metadata only (no message preview). */
@@ -697,7 +775,13 @@ export async function listSupportEscalations(
 ): Promise<{ items: SupportQueueItem[]; nextCursor: string | null }> {
   void now
   const conditions = [eq(orderSupportEscalations.status, query.status)]
-  if (query.cursor) conditions.push(lt(orderSupportEscalations.openedAt, new Date(query.cursor)))
+  if (query.cursor) {
+    const cursor = decodeSupportQueueCursor(query.cursor)
+    conditions.push(or(
+      lt(orderSupportEscalations.openedAt, cursor.openedAt),
+      and(eq(orderSupportEscalations.openedAt, cursor.openedAt), lt(orderSupportEscalations.id, cursor.id)),
+    )!)
+  }
   const rows = await db
     .select({
       id: orderSupportEscalations.id,
@@ -711,20 +795,36 @@ export async function listSupportEscalations(
     .from(orderSupportEscalations)
     .innerJoin(orderConversations, eq(orderConversations.id, orderSupportEscalations.conversationId))
     .where(and(...conditions))
-    .orderBy(desc(orderSupportEscalations.openedAt))
-    .limit(query.limit)
-  const items: SupportQueueItem[] = rows.map((r) => ({
+    .orderBy(desc(orderSupportEscalations.openedAt), desc(orderSupportEscalations.id))
+    .limit(query.limit + 1)
+  const hasMore = rows.length > query.limit
+  const page = rows.slice(0, query.limit)
+  const unreadRows = page.length === 0 ? [] : (await db.execute(sql`
+    select e.id as escalation_id, count(m.id)::int as unread
+    from order_support_escalations e
+    join order_messages m on m.conversation_id = e.conversation_id
+      and m.sender_user_id <> ${_adminActor.userId}
+      and m.content_purged_at is null
+    left join order_conversation_reads r
+      on r.conversation_id = e.conversation_id and r.user_id = ${_adminActor.userId}
+    where e.id in (${sql.join(page.map((row) => sql`${row.id}`), sql`, `)})
+      and m.sequence > coalesce(r.last_read_sequence, 0)
+    group by e.id
+  `)) as unknown as Array<{ escalation_id: string; unread: number }>
+  const unread = new Map(unreadRows.map((row) => [row.escalation_id, Number(row.unread)]))
+  const items: SupportQueueItem[] = page.map((r) => ({
     id: r.id, orderId: r.orderId, kind: r.kind, reason: r.reason, status: r.status,
     openedAt: r.openedAt.toISOString(), closedAt: r.closedAt ? r.closedAt.toISOString() : null,
+    unreadCount: unread.get(r.id) ?? 0,
   }))
-  const nextCursor = rows.length === query.limit ? rows[rows.length - 1]!.openedAt.toISOString() : null
+  const nextCursor = hasMore ? encodeSupportQueueCursor(page[page.length - 1]!) : null
   return { items, nextCursor }
 }
 
 /** ADMIN escalation detail: lifecycle metadata only. Never the internal note or message bodies. */
-export async function getSupportEscalationDetail(db: Db, escalationId: string): Promise<{
+export async function getSupportEscalationDetail(db: Db, escalationId: string, adminUserId?: string): Promise<{
   id: string; orderId: string; kind: OrderConversationKind; reason: string; status: SupportEscalationStatus
-  openerRole: string; openedAt: string; closedAt: string | null; resolutionCode: string | null
+  openerRole: string; openedAt: string; closedAt: string | null; resolutionCode: string | null; unreadCount: number
 }> {
   const [row] = await db
     .select({
@@ -743,10 +843,21 @@ export async function getSupportEscalationDetail(db: Db, escalationId: string): 
     .where(eq(orderSupportEscalations.id, escalationId))
     .limit(1)
   if (!row) notFound()
+  const unreadRows = adminUserId ? (await db.execute(sql`
+    select count(m.id)::int as unread
+    from order_messages m
+    left join order_conversation_reads r
+      on r.conversation_id = m.conversation_id and r.user_id = ${adminUserId}
+    where m.conversation_id = (select conversation_id from order_support_escalations where id = ${escalationId})
+      and m.sender_user_id <> ${adminUserId}
+      and m.content_purged_at is null
+      and m.sequence > coalesce(r.last_read_sequence, 0)
+  `)) as unknown as Array<{ unread: number }> : []
   return {
     id: row.id, orderId: row.orderId, kind: row.kind, reason: row.reason, status: row.status,
     openerRole: row.openerRole, openedAt: row.openedAt.toISOString(),
     closedAt: row.closedAt ? row.closedAt.toISOString() : null, resolutionCode: row.resolutionCode,
+    unreadCount: Number(unreadRows[0]?.unread ?? 0),
   }
 }
 
@@ -759,7 +870,7 @@ export async function getSupportEscalationMessages(
   now: Date,
 ): Promise<{ messages: HistoryMessage[]; nextCursor: string | null }> {
   const channel = await loadEscalationChannel(db, escalationId)
-  return getChannelHistory(db, adminActor, channel.orderId, channel.kind, query, now)
+  return getChannelHistory(db, adminActor, channel.orderId, channel.kind, query, now, escalationId)
 }
 
 /** ADMIN reply into the escalated channel (same normalization/idempotency/limits as participants). */
@@ -771,7 +882,7 @@ export async function sendSupportEscalationMessage(
   now: Date,
 ): Promise<{ message: HistoryMessage; created: boolean }> {
   const channel = await loadEscalationChannel(db, escalationId)
-  return sendChannelMessage(db, adminActor, channel.orderId, channel.kind, input, now)
+  return sendChannelMessage(db, adminActor, channel.orderId, channel.kind, input, now, escalationId)
 }
 
 export async function markSupportEscalationRead(
@@ -782,5 +893,5 @@ export async function markSupportEscalationRead(
   now: Date,
 ): Promise<void> {
   const channel = await loadEscalationChannel(db, escalationId)
-  await markChannelRead(db, adminActor, channel.orderId, channel.kind, messageId, now)
+  await markChannelRead(db, adminActor, channel.orderId, channel.kind, messageId, now, escalationId)
 }

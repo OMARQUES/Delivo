@@ -56,6 +56,9 @@ async function eligibility(tx: Db | DbTransaction, row: OutboxRow): Promise<Elig
   if (candidate.client === 'DRIVER_WEB') {
     return candidate.role === 'DRIVER' ? { targetId: candidate.targetId, client: candidate.client } : null
   }
+  if (candidate.client === 'ADMIN_WEB') {
+    return candidate.role === 'ADMIN' ? { targetId: candidate.targetId, client: candidate.client } : null
+  }
   return candidate.client === 'CUSTOMER_WEB' && candidate.role === 'CUSTOMER'
     ? { targetId: candidate.targetId, client: candidate.client }
     : null

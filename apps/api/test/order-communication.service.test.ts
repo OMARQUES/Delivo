@@ -14,6 +14,7 @@ import type { OrderStatus } from '@delivery/shared/constants'
 import {
   OrderCommunicationError,
   getChannelHistory,
+  getSupportEscalationMessages,
   listAccessibleChannels,
   markChannelRead,
   sendChannelMessage,
@@ -232,6 +233,20 @@ describe('messaging: idempotency, conflict, ordering, purge', () => {
     expect(hist.messages[0]!.purged).toBe(true)
   })
 
+  it('rejects an idempotency replay after purge because equality is no longer provable', async () => {
+    const orderId = await makeOrder()
+    const conv = await addCustomerStore(orderId)
+    const key = KEY()
+    await testDb.insert(orderMessages).values({
+      conversationId: conv, senderUserId: customerId, senderRole: 'CUSTOMER',
+      content: null, contentPurgedAt: NOW, clientMessageId: key,
+    })
+    await expect(sendChannelMessage(
+      testDb, customerActor, orderId, 'CUSTOMER_STORE',
+      { clientMessageId: key, text: 'texto que não pode mais ser comparado' }, NOW,
+    )).rejects.toMatchObject({ status: 409 })
+  })
+
   it('never mutates order or financial state', async () => {
     const orderId = await makeOrder()
     await addCustomerStore(orderId)
@@ -245,7 +260,8 @@ describe('messaging: idempotency, conflict, ordering, purge', () => {
 describe('escalation + ADMIN authorization', () => {
   async function openEscalationOn(orderId: string, conversationId: string) {
     const [m] = await testDb.insert(orderMessages).values({ conversationId, senderUserId: customerId, senderRole: 'CUSTOMER', content: 'preciso de ajuda com o pedido atrasado', clientMessageId: KEY() }).returning()
-    await testDb.insert(orderSupportEscalations).values({ conversationId, orderId, openerUserId: customerId, openerRole: 'CUSTOMER', reason: 'ORDER_DELAY', openingMessageId: m!.id, openingRequestKey: KEY() })
+    const [escalation] = await testDb.insert(orderSupportEscalations).values({ conversationId, orderId, openerUserId: customerId, openerRole: 'CUSTOMER', reason: 'ORDER_DELAY', openingMessageId: m!.id, openingRequestKey: KEY() }).returning()
+    return escalation!
   }
 
   it('lets participants write on a terminal channel while an escalation is open', async () => {
@@ -266,12 +282,37 @@ describe('escalation + ADMIN authorization', () => {
     expect(await listAccessibleChannels(testDb, adminActor, orderId, NOW)).toEqual([])
     await expect(getChannelHistory(testDb, adminActor, orderId, 'CUSTOMER_STORE', { limit: 30 }, NOW)).rejects.toBeInstanceOf(OrderCommunicationError)
     // With an open escalation → ADMIN reaches it and may write.
-    await openEscalationOn(orderId, conv!.id)
-    const chans = await listAccessibleChannels(testDb, adminActor, orderId, NOW)
-    expect(chans.map((c) => c.kind)).toEqual(['CUSTOMER_STORE'])
-    expect(chans[0]!.writable).toBe(true)
-    const sent = await sendChannelMessage(testDb, adminActor, orderId, 'CUSTOMER_STORE', { clientMessageId: KEY(), text: 'olá, sou do suporte' }, NOW)
-    expect(sent.created).toBe(true)
+    const escalation = await openEscalationOn(orderId, conv!.id)
+    expect(await listAccessibleChannels(testDb, adminActor, orderId, NOW)).toEqual([])
+    const history = await getSupportEscalationMessages(testDb, adminActor, escalation.id, { limit: 30 }, NOW)
+    expect(history.messages).toHaveLength(1)
+  })
+
+  it('binds ADMIN history to the exact escalated Driver generation', async () => {
+    const orderId = await makeOrder({ status: 'OUT_FOR_DELIVERY', driver: driver2Id, generation: GEN2 })
+    const old = await addDriverChannels(orderId, driverId, GEN1, 'REVOKED')
+    const current = await addDriverChannels(orderId, driver2Id, GEN2, 'ACTIVE')
+    const [oldMessage] = await testDb.insert(orderMessages).values({
+      conversationId: old.customerDriver, senderUserId: driverId, senderRole: 'DRIVER',
+      content: 'geração antiga', clientMessageId: KEY(),
+    }).returning()
+    const [newMessage] = await testDb.insert(orderMessages).values({
+      conversationId: current.customerDriver, senderUserId: driver2Id, senderRole: 'DRIVER',
+      content: 'geração atual', clientMessageId: KEY(),
+    }).returning()
+    const [oldEscalation] = await testDb.insert(orderSupportEscalations).values({
+      conversationId: old.customerDriver, orderId, openerUserId: driverId, openerRole: 'DRIVER',
+      reason: 'DRIVER_OR_DELIVERY_PROBLEM', openingMessageId: oldMessage!.id, openingRequestKey: KEY(),
+    }).returning()
+    const [newEscalation] = await testDb.insert(orderSupportEscalations).values({
+      conversationId: current.customerDriver, orderId, openerUserId: driver2Id, openerRole: 'DRIVER',
+      reason: 'DRIVER_OR_DELIVERY_PROBLEM', openingMessageId: newMessage!.id, openingRequestKey: KEY(),
+    }).returning()
+
+    const oldHistory = await getSupportEscalationMessages(testDb, adminActor, oldEscalation!.id, { limit: 30 }, NOW)
+    const newHistory = await getSupportEscalationMessages(testDb, adminActor, newEscalation!.id, { limit: 30 }, NOW)
+    expect(oldHistory.messages.map((message) => message.text)).toEqual(['geração antiga'])
+    expect(newHistory.messages.map((message) => message.text)).toEqual(['geração atual'])
   })
 })
 
@@ -301,5 +342,15 @@ describe('reads: monotonic cursor + unread counts', () => {
     await expect(
       markChannelRead(testDb, customerActor, orderId, 'CUSTOMER_STORE', foreign!.id, NOW),
     ).rejects.toBeInstanceOf(OrderCommunicationError)
+  })
+
+  it('does not keep purged messages permanently unread', async () => {
+    const orderId = await makeOrder()
+    const conv = await addCustomerStore(orderId)
+    await testDb.insert(orderMessages).values({
+      conversationId: conv, senderUserId: storeOwnerId, senderRole: 'STORE',
+      content: null, contentPurgedAt: NOW, clientMessageId: KEY(),
+    })
+    expect((await unreadCountsByOrder(testDb, customerActor, [orderId], NOW))[orderId] ?? 0).toBe(0)
   })
 })

@@ -29,7 +29,7 @@ import { ONLINE_PAYMENT_EXPIRATION_MS } from '../payments/constants'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { addEvent } from './order-events'
-import { ensureCustomerStoreConversation } from './order-communication.service'
+import { ensureCustomerStoreConversation, unreadCountsByOrder } from './order-communication.service'
 import { listReturnEvidenceDescriptors } from './return.service'
 import { enqueueStoreOrderAvailable } from '../push/enqueue.service'
 
@@ -320,7 +320,9 @@ export async function createOrder(
 }
 
 export async function listCustomerOrders(db: Db, customerId: string) {
-  return db.select().from(orders).where(eq(orders.customerId, customerId)).orderBy(desc(orders.createdAt)).limit(30)
+  const rows = await db.select().from(orders).where(eq(orders.customerId, customerId)).orderBy(desc(orders.createdAt)).limit(30)
+  const unread = await unreadCountsByOrder(db, { userId: customerId, role: 'CUSTOMER', storeId: null }, rows.map((row) => row.id), new Date())
+  return rows.map((row) => ({ ...row, conversationUnreadCount: unread[row.id] ?? 0 }))
 }
 
 export async function getCustomerOrder(
@@ -338,7 +340,7 @@ export async function getCustomerOrder(
   // After the owning order is authorized, the store, optional driver, detail,
   // payment, amendment, and handoff reads are independent — run them concurrently.
   // The latest payment operation depends on the payment and follows it.
-  const [detail, storeRow, driverRow, payment, amendment, handoff] = await Promise.all([
+  const [detail, storeRow, driverRow, payment, amendment, handoff, unread] = await Promise.all([
     withDetail(db, order),
     db.select({ name: stores.name, phone: stores.phone, slug: stores.slug })
       .from(stores).where(eq(stores.id, order.storeId)).limit(1),
@@ -350,6 +352,7 @@ export async function getCustomerOrder(
     // ORDER-HANDOFF-02: the applicable Customer code (derived, never stored). Present
     // only for the owning Customer, in visible statuses, and when the secret is set.
     handoffSecret ? resolveCustomerOrderHandoff(db, customerId, order, handoffSecret) : Promise.resolve(null),
+    unreadCountsByOrder(db, { userId: customerId, role: 'CUSTOMER', storeId: null }, [order.id], new Date()),
   ])
   const store = storeRow[0]
   const driverName = order.driverId ? (driverRow[0]?.name?.split(' ')[0] ?? null) : null
@@ -380,6 +383,7 @@ export async function getCustomerOrder(
     amendment,
     paymentResolution,
     handoff,
+    conversationUnreadCount: unread[order.id] ?? 0,
     cancellationPolicy: resolveCustomerCancellationPolicy(order),
     payment: payment && order.status === 'AWAITING_PAYMENT'
       ? {
@@ -393,7 +397,7 @@ export async function getCustomerOrder(
 
 const ACTIVE_STATUSES = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER', 'OUT_FOR_DELIVERY'] as const
 
-export async function listStoreOrders(db: Db, storeId: string, scope: 'active' | 'done' | 'returns') {
+export async function listStoreOrders(db: Db, storeId: string, scope: 'active' | 'done' | 'returns', viewerUserId?: string) {
   const rows = await db
     .select({
       order: orders,
@@ -414,7 +418,13 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
     .limit(scope === 'active' ? 100 : scope === 'done' ? 30 : 500)
 
   // SEC-MEDIA-01: só descritores seguros de evidência, em uma query (sem N+1).
-  const evidence = await listReturnEvidenceDescriptors(db, rows.map((r) => r.order.id))
+  const orderIds = rows.map((r) => r.order.id)
+  const [evidence, unread] = await Promise.all([
+    listReturnEvidenceDescriptors(db, orderIds),
+    viewerUserId
+      ? unreadCountsByOrder(db, { userId: viewerUserId, role: 'STORE', storeId }, orderIds, new Date())
+      : Promise.resolve({} as Record<string, number>),
+  ])
 
   // isFirstOrder set-wise: one bulk query for the earliest non-cancelled order per
   // customer (platform-wide, matching the prior per-row lookup). An order is the
@@ -442,11 +452,12 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
       customerPhone: r.customerPhone,
       isFirstOrder,
       returnEvidence: evidence.get(r.order.id) ?? [],
+      conversationUnreadCount: unread[r.order.id] ?? 0,
     }
   })
 }
 
-export async function getStoreOrder(db: Db, storeId: string, orderId: string) {
+export async function getStoreOrder(db: Db, storeId: string, orderId: string, viewerUserId?: string) {
   const [order] = await db
     .select()
     .from(orders)
@@ -455,13 +466,16 @@ export async function getStoreOrder(db: Db, storeId: string, orderId: string) {
   if (!order) return null
   // Customer, detail, optional driver, and amendment reads are independent once the
   // owning order is authorized — run them concurrently.
-  const [customerRow, detail, driverRow, amendment] = await Promise.all([
+  const [customerRow, detail, driverRow, amendment, unread] = await Promise.all([
     db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, order.customerId)).limit(1),
     withDetail(db, order),
     order.driverId
       ? db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, order.driverId))
       : Promise.resolve([]),
     getPendingAmendment(db, order.id),
+    viewerUserId
+      ? unreadCountsByOrder(db, { userId: viewerUserId, role: 'STORE', storeId }, [order.id], new Date())
+      : Promise.resolve({} as Record<string, number>),
   ])
   const customer = customerRow[0]
   const driver = order.driverId ? driverRow[0] : undefined
@@ -472,6 +486,7 @@ export async function getStoreOrder(db: Db, storeId: string, orderId: string) {
     driverName: driver?.name ?? null,
     driverPhone: driver?.phone ?? null,
     amendment,
+    conversationUnreadCount: unread[order.id] ?? 0,
   }
 }
 

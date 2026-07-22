@@ -12,7 +12,9 @@ import type { AppContext } from '../env'
 import { authMiddleware, requireRole } from '../middleware/auth'
 import { consumeAll } from '../security/auth-abuse'
 import { POLICIES } from '../security/rate-limit-policies'
+import { scheduleDuePush } from '../push/schedule'
 import {
+  assertSupportEscalationAccessible,
   closeSupportEscalation,
   getSupportEscalationDetail,
   getSupportEscalationMessages,
@@ -28,6 +30,10 @@ import {
 // lifecycle metadata only and never the internal note or message bodies.
 export const adminSupportRoutes = createRouter()
 adminSupportRoutes.use('/admin/support/*', authMiddleware, requireRole('ADMIN'))
+adminSupportRoutes.use('/admin/support/*', async (c, next) => {
+  await next()
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)
+})
 
 function actorOf(c: Context<AppContext>): CommActor {
   const auth = c.get('auth')!
@@ -60,7 +66,7 @@ adminSupportRoutes.openapi(createRoute({
   method: 'get', path: '/admin/support/escalations/{id}',
   request: { params: IdParam },
   responses: { 200: { description: 'Detalhe do atendimento', content: { 'application/json': { schema: Out } } } },
-}), async (c) => c.json(await getSupportEscalationDetail(c.get('db'), c.req.valid('param').id).catch(rethrow), 200))
+}), async (c) => c.json(await getSupportEscalationDetail(c.get('db'), c.req.valid('param').id, c.get('auth')!.sub).catch(rethrow), 200))
 
 adminSupportRoutes.openapi(createRoute({
   method: 'get', path: '/admin/support/escalations/{id}/messages',
@@ -80,9 +86,11 @@ adminSupportRoutes.openapi(createRoute({
   },
 }), async (c) => {
   const actor = actorOf(c)
-  await consumeAll(c, [POLICIES.orderMessageSendChannelMinute], `${actor.userId}:${c.req.valid('param').id}`)
+  const escalationId = c.req.valid('param').id
+  await assertSupportEscalationAccessible(c.get('db'), actor, escalationId, new Date()).catch(rethrow)
+  await consumeAll(c, [POLICIES.orderMessageSendChannelMinute], `${actor.userId}:${escalationId}`)
   await consumeAll(c, [POLICIES.orderMessageSendGlobalMinute], actor.userId)
-  const result = await sendSupportEscalationMessage(c.get('db'), actor, c.req.valid('param').id, c.req.valid('json'), new Date()).catch(rethrow)
+  const result = await sendSupportEscalationMessage(c.get('db'), actor, escalationId, c.req.valid('json'), new Date()).catch(rethrow)
   return c.json(result.message, result.created ? 201 : 200)
 })
 

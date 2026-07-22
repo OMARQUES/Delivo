@@ -2141,9 +2141,20 @@ implementation plan written. Implementation underway on `feat/order-communicatio
   `order-communications.schema.test.ts` 16/16; migration `0041_omniscient_luckman`
   applies clean from `0000` (42 migrations) on a disposable database; `pnpm --filter
   @delivery/api typecheck` clean; `git diff --check` clean.
-- Remaining: authorization/lifecycle/messaging service, participant + ADMIN APIs,
-  retention cron, generic Push + `ADMIN_WEB`, four UI placeholders, full gate, and
-  manual multi-role smoke.
+- Tasks 2–4 implemented and review-corrected: exact generation-bound participant
+  and escalation authorization; atomic assignment/terminal hooks; idempotent text,
+  monotonic reads, stable keyset cursors, set-based unread summaries; participant and
+  ADMIN APIs; bounded retention; generic Push plus `ADMIN_WEB`; post-commit dispatch;
+  dispatch-time relevance for revoked Driver generations. Review regressions cover
+  purged replay/unread, duplicate escalation keys, missing/terminal generations,
+  exact ADMIN escalation access, stable queue pagination, `ADMIN_WEB`, and revoked
+  Push recipients. Focused API gate: 83/83; Web Push/conversation/router: 28/28;
+  Driver conversation: 1/1; API/Web/Driver/shared typechecks and `git diff --check`
+  clean.
+- Task 5 underway: four placeholder surfaces and existing-card unread actions are
+  implemented; complete frontend/full-repository gate and migration-from-zero remain.
+- Remaining: Task 6 full gate, migration-from-zero recheck, sanitized runbook, and
+  manual multi-role smoke. No deploy/reset/provider mutation authorized or executed.
 
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 

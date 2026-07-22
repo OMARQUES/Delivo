@@ -13,6 +13,7 @@ import type { AppContext } from '../env'
 import { authMiddleware } from '../middleware/auth'
 import { consumeAll } from '../security/auth-abuse'
 import { POLICIES } from '../security/rate-limit-policies'
+import { scheduleDuePush } from '../push/schedule'
 import {
   assertChannelAccessible,
   getChannelHistory,
@@ -30,6 +31,10 @@ import {
 // avoids the Customer-only /orders/* middleware.
 export const communicationRoutes = createRouter()
 communicationRoutes.use('/order-communications/*', authMiddleware)
+communicationRoutes.use('/order-communications/*', async (c, next) => {
+  await next()
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)
+})
 
 function actorOf(c: Context<AppContext>): CommActor {
   const auth = c.get('auth')!
@@ -103,6 +108,7 @@ communicationRoutes.openapi(createRoute({
 }), async (c) => {
   const { orderId, kind } = c.req.valid('param')
   const actor = actorOf(c)
+  await assertChannelAccessible(c.get('db'), actor, orderId, kind, new Date()).catch(rethrow)
   await consumeAll(c, [POLICIES.orderEscalationOpenPrincipalHour], actor.userId)
   const result = await openSupportEscalation(c.get('db'), actor, orderId, kind, c.req.valid('json'), new Date()).catch(rethrow)
   return c.json({ escalationId: result.escalation.id, status: result.escalation.status }, result.created ? 201 : 200)

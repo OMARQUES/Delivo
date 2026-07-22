@@ -169,7 +169,11 @@ export const orderSupportEscalations = pgTable(
     ),
     check(
       'order_support_escalations_note_purge_coherent',
-      sql`${t.resolutionNotePurgedAt} is null or ${t.internalNote} is null`,
+      sql`(${t.status} = 'OPEN' and ${t.internalNote} is null and ${t.resolutionNotePurgedAt} is null)
+        or (${t.status} = 'CLOSED' and (
+          (${t.internalNote} is not null and ${t.resolutionNotePurgedAt} is null)
+          or (${t.internalNote} is null and ${t.resolutionNotePurgedAt} is not null)
+        ))`,
     ),
   ],
 )

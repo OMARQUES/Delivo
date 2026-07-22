@@ -305,10 +305,10 @@ export const PUSH_EVENT_CATALOG = {
     ADMIN_WEB: support('VISIBLE', 'QUEUE', 'Nova mensagem', 'Nova mensagem em um atendimento.'),
   }, 'CURRENT'),
   SUPPORT_ESCALATION_CLOSED: definition('SUPPORT_ESCALATION', {
-    CUSTOMER_WEB: conversation('CUSTOMER', 'INVALIDATE'),
-    STORE_WEB: conversation('STORE', 'INVALIDATE'),
-    DRIVER_WEB: conversation('DRIVER', 'INVALIDATE'),
-    ADMIN_WEB: support('INVALIDATE', 'QUEUE'),
+    CUSTOMER_WEB: conversation('CUSTOMER', 'SILENT'),
+    STORE_WEB: conversation('STORE', 'SILENT'),
+    DRIVER_WEB: conversation('DRIVER', 'SILENT'),
+    ADMIN_WEB: support('SILENT', 'QUEUE'),
   }, 'OCCURRED', ['SUPPORT_ESCALATION_OPENED']),
 } satisfies Record<PushEventKind, PushEventDefinition>
 

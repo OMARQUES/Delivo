@@ -9,7 +9,7 @@ import {
   testDb,
   truncateAll,
 } from './helpers/test-db'
-import { orderConversations, orders } from '../src/db/schema'
+import { orderConversations, orderMessages, orders } from '../src/db/schema'
 import type { OrderStatus } from '@delivery/shared/constants'
 import {
   OrderCommunicationError,
@@ -84,6 +84,20 @@ describe('openSupportEscalation', () => {
     ).rejects.toMatchObject({ status: 409 })
   })
 
+  it('rejects an escalation request key already used by a different message body', async () => {
+    const orderId = await orderWithCustomerStore()
+    const [conv] = await testDb.select().from(orderConversations).where(eq(orderConversations.orderId, orderId))
+    const key = KEY()
+    await testDb.insert(orderMessages).values({
+      conversationId: conv!.id, senderUserId: customerId, senderRole: 'CUSTOMER',
+      content: 'mensagem normal diferente', clientMessageId: key,
+    })
+    await expect(openSupportEscalation(
+      testDb, customerActor, orderId, 'CUSTOMER_STORE',
+      { clientRequestId: key, reason: 'ORDER_DELAY', description: DESC }, NOW,
+    )).rejects.toMatchObject({ status: 409 })
+  })
+
   it('rejects escalation more than 30 days after terminal state', async () => {
     const orderId = await orderWithCustomerStore('DELIVERED')
     const late = new Date(NOW.getTime() + 31 * 24 * 60 * 60 * 1000)
@@ -101,6 +115,20 @@ describe('ADMIN support queue + messaging + close', () => {
     expect(items).toHaveLength(1)
     expect(items[0]).toMatchObject({ orderId, kind: 'CUSTOMER_STORE', reason: 'ORDER_DELAY', status: 'OPEN' })
     expect(JSON.stringify(items[0])).not.toContain(DESC)
+  })
+
+  it('paginates stably when multiple escalations share the same openedAt', async () => {
+    const firstOrderId = await orderWithCustomerStore()
+    const secondOrderId = await orderWithCustomerStore()
+    await openSupportEscalation(testDb, customerActor, firstOrderId, 'CUSTOMER_STORE', { clientRequestId: KEY(), reason: 'ORDER_DELAY', description: DESC }, NOW)
+    await openSupportEscalation(testDb, customerActor, secondOrderId, 'CUSTOMER_STORE', { clientRequestId: KEY(), reason: 'OTHER', description: DESC }, NOW)
+    const first = await listSupportEscalations(testDb, adminActor, { status: 'OPEN', limit: 1 }, NOW)
+    expect(first.items).toHaveLength(1)
+    expect(first.nextCursor).toBeTruthy()
+    const second = await listSupportEscalations(testDb, adminActor, { status: 'OPEN', limit: 1, cursor: first.nextCursor! }, NOW)
+    expect(second.items).toHaveLength(1)
+    expect(second.items[0]!.id).not.toBe(first.items[0]!.id)
+    expect(second.nextCursor).toBeNull()
   })
 
   it('lets ADMIN read + reply while open, and hides content once closed', async () => {
