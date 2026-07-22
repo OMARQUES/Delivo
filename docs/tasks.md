@@ -2662,6 +2662,14 @@ Driver route-change response has its own global ADMIN setting: 2 minutes in test
 5 minutes in production, configurable from 1 through 15 minutes. The effective deadline
 is snapshotted per proposal; timeout is a refusal and follows the same release/return/
 redispatch rules. It must not reuse the unrelated item-amendment response setting.
+`CUSTOMER_UNAVAILABLE` may be opened only by the assigned Driver in `OUT_FOR_DELIVERY`
+after an explicit, idempotent “arrived at Customer address” command. GPS proximity is not
+required until `DSP-LIVE-02`; timestamp/actor/order are audited. Customer receives generic
+Push and may declare availability, closing the incident and resuming handoff. The response
+window is global ADMIN configuration: 2 minutes test/staging, 10 minutes production,
+allowed 1–30 minutes and snapshotted on open. Expiry atomically produces
+`DELIVERY_FAILED`, return obligation, payment disposition, and the existing Driver pay/
+return compensation conditional on confirmed return; no ADMIN availability is required.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
