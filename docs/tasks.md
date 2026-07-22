@@ -2815,6 +2815,13 @@ excluded. The batch remainder uses one transfer proof and one route recalculated
 pending destinations, rather than dispatching multiple rescuers to the same interruption
 point. An order whose goods are separately reported damaged/unfit leaves the rescued
 remainder and follows its own damage incident/corrective outcome.
+A rescue Driver may record arrival at the private pickup point only with the approved fresh
+geofence proof. If the interrupted Driver/cargo is unavailable, the rescuer waits the same
+snapshotted contact window (2 minutes test/staging, 10 production) and may then record
+`RESCUE_SOURCE_UNAVAILABLE`; no custody transfer or order advancement occurs. A general-
+pool rescuer receives half of the promised rescue-leg pay, while own/closed-shift receives
+no partial amount. Store is provisionally debited and the incident moves to ADMIN review
+with possible original-Driver responsibility recorded but no automatic Driver debt.
 Exact incident/geofence/rescue coordinates are purpose-limited. During active work, only
 the directly involved Driver and authorized ADMIN may read the exact rescue point; Store
 receives operational state/ETA rather than that location, and Customer never receives it.
