@@ -2670,6 +2670,10 @@ window is global ADMIN configuration: 2 minutes test/staging, 10 minutes product
 allowed 1–30 minutes and snapshotted on open. Expiry atomically produces
 `DELIVERY_FAILED`, return obligation, payment disposition, and the existing Driver pay/
 return compensation conditional on confirmed return; no ADMIN availability is required.
+`WRONG_ADDRESS` is not a route-correction negotiation. Assigned Driver may report it only
+after Customer-arrival/contact attempts in `OUT_FOR_DELIVERY`; it immediately produces
+`DELIVERY_FAILED` and the normal return obligation. The proactive delayed-address-change
+flow above is the Customer's opportunity to prevent this outcome before a failed attempt.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
