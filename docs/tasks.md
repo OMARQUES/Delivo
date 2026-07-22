@@ -2579,9 +2579,11 @@ incident may stop unsafe work immediately without waiting for ADMIN.
 order is already `DELIVERED`. Such a claim uses the incident lifecycle and never
 reopens or rewinds `OrderStatus`; it must define a bounded claim window, affected
 items/quantities, Store response, payment-specific restitution, and ADMIN dispute path.
-The post-delivery claim window is a global ADMIN setting with a 10-minute test/default
-staging value and a 60-minute production value. The effective deadline is snapshotted
-when the order becomes `DELIVERED`; later setting changes affect only future deliveries.
+The post-delivery claim window has a platform default of 10 minutes in test/staging and
+60 minutes in production, plus an ADMIN-controlled per-Store override for business types
+with different operational needs (for example food versus pharmacy). Store cannot edit
+this risk setting. The effective Store-or-default value and deadline are snapshotted when
+the order becomes `DELIVERED`; later changes affect only future deliveries.
 The Store response window is also global and snapshotted when the claim opens: 10 minutes
 in test/staging and 60 minutes in production. Store may accept or contest; timeout moves
 the incident to ADMIN dispute review and never authorizes a refund by silence. While the
@@ -2620,6 +2622,11 @@ Store may proactively initiate the same corrective-redelivery flow before a Cust
 claim when it detects a missing/wrong/damaged component or receives a complaint outside
 the platform. This creates an auditable Store-originated incident plus corrective leg;
 it does not create a customer order, charge Customer, or waive a later valid claim.
+Store may open this proactive correction only after the original order reaches
+`OUT_FOR_DELIVERY`: immediately while it remains in route, or after `DELIVERED` until the
+same snapshotted claim deadline. Before custody leaves Store, it must correct the original
+package. A corrective manifest may reference only lines/components present in the original
+order snapshot, preventing this path from becoming an off-platform delivery shortcut.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
