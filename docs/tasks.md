@@ -2793,6 +2793,13 @@ minutes in test/staging and 60 minutes in production, snapshotted when a complet
 with its required evidence is submitted. Store may accept or contest. Timeout never accepts
 loss by silence; it escalates to ADMIN review. Customer receives only a generic processing
 state and can never read the Driver's private evidence through this flow.
+The interrupted Driver must return all recoverable goods/remnants to Store for zero pay.
+After reviewing evidence, Store may explicitly waive physical return when recovery is
+impractical or unsafe (for example spill, contamination, or accident). That audited waiver
+closes physical custody without deleting evidence or a responsibility finding; if return is
+required, custody closes only on Store confirmation. Contest routes to ADMIN. Store may
+start the Customer remedy/corrective leg immediately after accepting evidence and need not
+wait for remnants to arrive.
 An intact-cargo rescue opens a general-pool offer automatically so recovery does not wait
 for Store action. Store and Customer receive generic notifications. Until a rescue Driver
 accepts, Store may atomically retarget the offer to `OWN` or `SPECIFIC`; acceptance freezes
