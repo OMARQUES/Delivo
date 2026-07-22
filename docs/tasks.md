@@ -2767,6 +2767,11 @@ or made unfit during transit, the Driver submits private photo evidence through 
 central upload-security boundary. Store may accept the evidence/loss and start a corrective
 redelivery under the same commercial order, or contest it for ADMIN resolution. No client
 assertion alone settles financial liability or marks delivery/return complete.
+For intact custody, the interrupted Driver chooses either `RETURN_TO_STORE` or
+`REQUEST_RESCUE`. A Store return pays that Driver zero and, after Store confirmation, makes
+the same order/batch eligible for fresh dispatch. Rescue follows the Driver-to-Driver flow.
+Starting the return or acceptance of the rescue offer freezes the chosen recovery path;
+transactions must reject/rationalize races so return and relay cannot both own the cargo.
 Customer resolution never waits for a new Driver-liability collection mechanism: Store
 provisionally funds replacement/refund and any corrective freight. Accepting the evidence
 records Store-assumed loss. If Store contests, ADMIN determines whether the evidence proves
