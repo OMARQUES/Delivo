@@ -1,11 +1,10 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import {
   type AppEnv,
   type ClaimComponentInput,
   type CustomerRemedyPreference,
   type ItemClaimType,
   type StoreClaimDecision,
-  resolveStoreClaimWindowMinutes,
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import {
@@ -19,7 +18,6 @@ import {
 } from '../db/schema'
 import {
   IncidentError,
-  closeIncident,
   getIncidentById,
   lockActiveIncident,
   lockOrder,

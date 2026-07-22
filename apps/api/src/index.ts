@@ -18,6 +18,8 @@ import { dispatchDuePushOutbox } from './push/outbox.service'
 import { expireDueAmendments } from './services/amendment.service'
 import { closeExpiredOffers } from './services/offer.service'
 import { runReturnEvidenceCleanup } from './services/return-evidence-cleanup.service'
+import { runIncidentDeadlines } from './services/incident-deadline.service'
+import { runIncidentRetention } from './services/incident-retention.service'
 import { purgeExpiredCommunicationContent } from './services/order-communication-retention.service'
 import { orphanSummaryHasActivity, reconcileUploadOrphans } from './uploads/orphan-reconciliation.service'
 import { resolveReturnEvidenceRetentionDays } from './services/return-evidence-config'
@@ -72,6 +74,14 @@ export default {
       if (acceptance.cancelled > 0 || acceptance.failed > 0) console.log('cron: aceite de pedidos processado', acceptance)
       const amendments = await expireDueAmendments(db, scheduledNow)
       if (amendments.expired > 0 || amendments.failed > 0) console.log('cron: alterações expiradas', amendments)
+      try {
+        // OPS-EXCEPTIONS-01: bounded incident deadline stage. Each due row is handled
+        // independently; a failure here must not block later cron stages.
+        const incidents = await runIncidentDeadlines(db, scheduledNow)
+        if (incidents.due > 0 || incidents.proposalTimeouts > 0) console.log('cron: prazos de incidentes processados', incidents)
+      } catch {
+        console.error('cron: falha nos prazos de incidentes', { failureClass: 'UNEXPECTED' })
+      }
       const offers = await closeExpiredOffers(db)
       if (offers > 0) console.log(`cron: vagas expiradas encerradas: ${offers}`)
       try {
@@ -93,6 +103,14 @@ export default {
         if (comms.conversationsPurged > 0) console.log('cron: conteúdo de conversas expirado removido', comms)
       } catch {
         console.error('cron: falha na retenção de conversas', { failureClass: 'UNEXPECTED' })
+      }
+      try {
+        const retention = await runIncidentRetention(db, env.EVIDENCE_BUCKET, now)
+        if (retention.evidenceClaimed > 0 || retention.locationsPurged > 0 || retention.auditsPurged > 0) {
+          console.log('cron: retenção de incidentes processada', retention)
+        }
+      } catch {
+        console.error('cron: falha na retenção de incidentes', { failureClass: 'UNEXPECTED' })
       }
       try {
         // SEC-UPLOAD-01: reconcilia órfãos R2 dos três prefixos v1 (uma página por escopo).

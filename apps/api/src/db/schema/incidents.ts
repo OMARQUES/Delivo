@@ -73,6 +73,9 @@ export const orderIncidents = pgTable(
     holdsStoreProceeds: boolean('holds_store_proceeds').notNull().default(false),
     /** Current active deadline (store response, contact window, admin, etc.). */
     currentDeadlineAt: timestamp('current_deadline_at', { withTimezone: true }),
+    /** Cron lease for deadline processing; expiry makes crashed work retryable. */
+    deadlineLeaseOwner: text('deadline_lease_owner'),
+    deadlineLeasedUntil: timestamp('deadline_leased_until', { withTimezone: true }),
     /** Snapshotted window minutes at open time. */
     responseWindowMinutes: integer('response_window_minutes'),
     contactWindowMinutes: integer('contact_window_minutes'),
@@ -122,8 +125,9 @@ export const orderIncidentEvents = pgTable(
   },
   (t) => [
     index('order_incident_events_incident_idx').on(t.incidentId, t.createdAt),
-    // Idempotent replay: one request key per actor per incident.
-    uniqueIndex('order_incident_events_request_key_unique').on(t.incidentId, t.actorUserId, t.requestKey),
+    // Idempotent replay: request key is global within incident, including SYSTEM rows
+    // whose actorUserId is NULL (PostgreSQL NULLs would otherwise allow duplicates).
+    uniqueIndex('order_incident_events_request_key_unique').on(t.incidentId, t.requestKey),
     check('order_incident_events_code_bounded', sql`char_length(${t.code}) <= 64`),
   ],
 )
@@ -199,6 +203,24 @@ export const incidentFulfillmentRuns = pgTable(
     index('incident_fulfillment_runs_status_idx').on(t.status),
     index('incident_fulfillment_runs_assigned_idx').on(t.assignedDriverId).where(sql`${t.assignedDriverId} is not null`),
     check('incident_fulfillment_runs_pay_valid', sql`${t.payCents} >= 0`),
+  ],
+)
+
+/** One-time source-to-rescuer transfer challenge. Token/PIN never persisted. */
+export const rescueTransferChallenges = pgTable(
+  'rescue_transfer_challenges',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id').notNull().references(() => incidentFulfillmentRuns.id, { onDelete: 'cascade' }),
+    custodyGeneration: uuid('custody_generation').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('rescue_transfer_challenge_active_unique').on(t.runId, t.custodyGeneration)
+      .where(sql`${t.consumedAt} is null`),
+    index('rescue_transfer_challenge_expiry_idx').on(t.expiresAt),
   ],
 )
 
@@ -284,6 +306,9 @@ export const incidentRouteChangeProposals = pgTable(
     generation: uuid('generation').notNull(),
     status: routeChangeProposalStatus('status').notNull().default('PENDING'),
     responseDeadlineAt: timestamp('response_deadline_at', { withTimezone: true }),
+    /** Cron lease for route-proposal timeout processing. */
+    deadlineLeaseOwner: text('deadline_lease_owner'),
+    deadlineLeasedUntil: timestamp('deadline_leased_until', { withTimezone: true }),
     responseWindowMinutes: integer('response_window_minutes'),
     requestKey: text('request_key').notNull(),
     /** Set when an audited ADMIN override permits a second completed change. */
@@ -334,6 +359,8 @@ export const deliveryLocationProofs = pgTable(
     closedAt: timestamp('closed_at', { withTimezone: true }),
     purgeAfterAt: timestamp('purge_after_at', { withTimezone: true }),
     purgedAt: timestamp('purged_at', { withTimezone: true }),
+    deleteLeaseOwner: text('delete_lease_owner'),
+    deleteLeasedUntil: timestamp('delete_leased_until', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

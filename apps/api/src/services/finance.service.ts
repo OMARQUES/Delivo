@@ -37,6 +37,10 @@ export async function recordOrderLedger(db: LedgerDb, orderId: string) {
   const [store] = await db.select({ commissionBps: stores.commissionBps }).from(stores).where(eq(stores.id, order.storeId)).limit(1)
   const commission = commissionCents(order.subtotalCents, store?.commissionBps ?? 0)
   const deliveryFee = order.deliveryFeeCents ?? 0
+  // A rescue leg is paid by finalizeRescueAfterDelivery. Suppress the ordinary
+  // delivery/shift compensation here so the canonical DELIVERED transition cannot
+  // double-credit the rescuer or double-debit the Store.
+  const recoveryActive = order.activeRecoveryRunId != null
   const [loadedShift] = order.shiftId
     ? await db.select().from(driverShifts).where(eq(driverShifts.id, order.shiftId)).limit(1)
     : []
@@ -49,7 +53,7 @@ export async function recordOrderLedger(db: LedgerDb, orderId: string) {
 
   if (order.status === 'DELIVERED') {
     if (ONLINE.has(order.paymentMethod)) {
-      const storeCredit = order.subtotalCents - commission + (order.driverId && !shift ? 0 : deliveryFee)
+      const storeCredit = order.subtotalCents - commission + (recoveryActive ? 0 : (order.driverId && !shift ? 0 : deliveryFee))
       if (storeCredit > 0) {
         entries.push({
           party: 'STORE',
@@ -73,7 +77,7 @@ export async function recordOrderLedger(db: LedgerDb, orderId: string) {
           storeId: order.storeId,
         })
       }
-      if (order.driverId && !shift && deliveryFee > 0) {
+      if (!recoveryActive && order.driverId && !shift && deliveryFee > 0) {
         entries.push({
           party: 'STORE',
           type: 'STORE_DRIVER_FEE_DEBIT',
@@ -87,7 +91,7 @@ export async function recordOrderLedger(db: LedgerDb, orderId: string) {
     }
   }
 
-  if (order.status === 'DELIVERED' && order.driverId && !shift && deliveryFee > 0) {
+  if (order.status === 'DELIVERED' && !recoveryActive && order.driverId && !shift && deliveryFee > 0) {
     entries.push({
       party: 'DRIVER',
       type: 'DRIVER_DELIVERY_CREDIT',
@@ -99,7 +103,7 @@ export async function recordOrderLedger(db: LedgerDb, orderId: string) {
     })
   }
 
-  if (order.status === 'DELIVERED' && shift && order.driverId && shift.perDeliveryCents > 0) {
+  if (order.status === 'DELIVERED' && !recoveryActive && shift && order.driverId && shift.perDeliveryCents > 0) {
     entries.push(
       {
         party: 'DRIVER',

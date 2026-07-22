@@ -1,10 +1,9 @@
 import { eq } from 'drizzle-orm'
 import { type AppEnv, type DamageCategory, type RecoveryMode } from '@delivery/shared'
 import type { Db } from '../db/client'
-import { incidentEvidence, incidentFulfillmentRuns, orders, stores } from '../db/schema'
+import { incidentEvidence, incidentFulfillmentOrders, incidentFulfillmentRuns, orders, stores } from '../db/schema'
 import { addEvent } from './order-events'
 import { markOrderConversationsTerminal } from './order-communication.service'
-import { enqueueOrderPushEvent } from '../push/enqueue.service'
 import {
   IncidentError,
   closeIncident,
@@ -16,6 +15,7 @@ import {
 } from './incident.service'
 import { computeIncidentEvidenceExpiresAt } from './incident-evidence.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
+import { evaluateLocationProof, persistLocationProof } from './incident-location.service'
 
 const PRE_PICKUP = new Set(['READY', 'AWAITING_DRIVER'])
 
@@ -39,6 +39,9 @@ export type CannotContinueInput = {
   note?: string | null
   requestId: string
   appEnv: AppEnv
+  location?: import('@delivery/shared').LocationSample
+  /** Local/staging may explicitly disable geofence for deterministic smoke; production is forced on by the route policy. */
+  enforced?: boolean
 }
 
 /**
@@ -95,13 +98,30 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
     // RESCUE: open a rescue run to the general pool automatically; the rescue path freezes
     // Store return. The pickup point is the interrupted Driver's current location, kept private
     // until acceptance. The transfer/accept lifecycle continues in the rescue commands.
+    if (!input.location) throw new IncidentError('LOCATION_REQUIRED', 'Localização atual obrigatória para resgate', 409)
+    const now = new Date()
+    const custodyGeneration = crypto.randomUUID()
     const [run] = await tx.insert(incidentFulfillmentRuns).values({
       incidentId: incident.id, kind: 'RESCUE', storeId: order.storeId, status: 'PENDING',
       dispatchTarget: 'GENERAL', recoveryMode: 'RESCUE',
+      payCents: Math.max(0, order.deliveryFeeCents ?? 0), custodyGeneration,
       businessKey: `rescue:${incident.id}:${input.requestId}`,
     }).returning()
     if (!run) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Falha ao abrir o resgate')
-    await tx.update(orders).set({ activeRecoveryRunId: run.id }).where(eq(orders.id, order.id))
+    const evaluation = evaluateLocationProof({ sample: input.location, target: null, now, enforced: input.enforced ?? true })
+    if (!evaluation.accepted) throw new IncidentError(evaluation.failCode ?? 'LOCATION_REQUIRED', 'Localização não atende à política de resgate', 422)
+    await persistLocationProof(tx, {
+      purpose: 'RESCUE_OPEN', actorUserId: input.driverUserId, orderId: order.id, incidentId: incident.id,
+      runId: run.id, sample: input.location, target: null, targetRef: 'PRIVATE_RESCUE_SOURCE', evaluation,
+    })
+    if (order.addressLat == null || order.addressLng == null) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Destino do pedido ausente', 409)
+    const [fulfillmentOrder] = await tx.insert(incidentFulfillmentOrders).values({
+      runId: run.id, orderId: order.id, incidentId: incident.id,
+      destAddressText: order.addressText, destAddressReference: order.addressReference,
+      destLat: order.addressLat, destLng: order.addressLng,
+    }).returning()
+    if (!fulfillmentOrder) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Falha ao registrar rota de resgate')
+    await tx.update(orders).set({ activeRecoveryRunId: run.id, recoveryCustodyGeneration: custodyGeneration }).where(eq(orders.id, order.id))
     await transitionIncident(tx, incident.id, { state: 'IN_CORRECTION' })
     await addEvent(tx, order.id, order.status, 'DRIVER', input.driverUserId, 'entregador não pode continuar — resgate aberto')
     return { incident, path: 'RESCUE' as const, runId: run.id }

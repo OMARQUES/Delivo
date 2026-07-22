@@ -1,5 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm'
-import { type AppEnv, type ItemClaimType, calcDeliveryFee, haversineKm } from '@delivery/shared'
+import { type ItemClaimType, calcDeliveryFee, haversineKm } from '@delivery/shared'
 import type { Db } from '../db/client'
 import {
   customerAddresses,

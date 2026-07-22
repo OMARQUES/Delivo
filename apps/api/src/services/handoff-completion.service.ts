@@ -2,12 +2,13 @@ import { and, eq } from 'drizzle-orm'
 import type { HandoffOverrideReason } from '@delivery/shared'
 import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db, DbTransaction } from '../db/client'
-import { driverShifts, handoffCodeAttempts, orderHandoffEvents, orders, users } from '../db/schema'
+import { driverShifts, handoffCodeAttempts, incidentFulfillmentRuns, orderHandoffEvents, orders, users } from '../db/schema'
 import { addEvent } from './order-events'
 import { markOrderConversationsTerminal } from './order-communication.service'
 import { recordOrderLedger } from './finance.service'
 import { deriveCustomerHandoffCode, timingSafeEqual } from '../security/handoff-crypto'
 import { enqueueOrderPushEvent } from '../push/enqueue.service'
+import { finalizeRescueAfterDelivery } from './rescue-transfer.service'
 
 // ORDER-HANDOFF-02: verified Customer receipt (delivery + Customer pickup), fallback
 // self-confirmation, and ADMIN override. One internal DELIVERED transition is reused
@@ -72,6 +73,14 @@ async function applyDelivered(
     kind: 'ORDER_DELIVERED', occurrenceId, orderId: order.id, audiences: ['CUSTOMER', 'STORE'], actorUserId: actor.userId ?? undefined,
   })
   await recordOrderLedger(tx, order.id)
+  if (delivered.activeRecoveryRunId) {
+    const [run] = await tx.select().from(incidentFulfillmentRuns)
+      .where(eq(incidentFulfillmentRuns.id, delivered.activeRecoveryRunId)).for('update')
+    if (!run || run.kind !== 'RESCUE' || run.status !== 'PICKED_UP' || run.assignedDriverId !== delivered.driverId) {
+      throw new HandoffCompletionError('Resgate não está pronto para finalizar', 409)
+    }
+    await finalizeRescueAfterDelivery(tx, delivered, run)
+  }
   await recordAudit(tx, order.id, 'DELIVERED', actor.role, actor.userId, reason, note)
   return delivered
 }
@@ -112,6 +121,14 @@ export async function verifyAndCompleteCustomerHandoff(
     }
     if (TERMINAL.includes(order.status)) return { result: 'ALREADY_TERMINAL' as const }
     if (order.returnPendingAt) throw new HandoffCompletionError('Pedido com devolução pendente', 409)
+    if (order.activeRecoveryRunId) {
+      if (input.purpose !== 'DELIVERY') throw new HandoffCompletionError('Pedido em transferência de recuperação', 409)
+      const [run] = await tx.select({ kind: incidentFulfillmentRuns.kind, status: incidentFulfillmentRuns.status, assignedDriverId: incidentFulfillmentRuns.assignedDriverId })
+        .from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
+      if (!run || run.kind !== 'RESCUE' || run.status !== 'PICKED_UP' || run.assignedDriverId !== input.driverUserId) {
+        throw new HandoffCompletionError('Pedido em transferência de recuperação', 409)
+      }
+    }
     const fromStatus: OrderStatus = input.purpose === 'DELIVERY' ? 'OUT_FOR_DELIVERY' : 'READY'
     if (order.status !== fromStatus) throw new HandoffCompletionError('Pedido não está pronto para confirmação', 409)
 

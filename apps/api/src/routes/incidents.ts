@@ -15,6 +15,12 @@ import {
   ItemClaimCreateSchema,
   ProactiveCorrectionSchema,
   RequestKeySchema,
+  RetargetRescueSchema,
+  RescueArriveSchema,
+  RescueDecisionSchema,
+  RescueSourceUnavailableSchema,
+  RescueTransferCodeSchema,
+  RescueTransferQrSchema,
   StoreRespondClaimSchema,
   resolveGeofenceEnforcement,
 } from '@delivery/shared'
@@ -38,6 +44,7 @@ import {
 } from '../services/delivery-attempt-incident.service'
 import { openDriverNoShow } from '../services/driver-no-show.service'
 import { cannotContinue, openDamageIncident } from '../services/cargo-recovery.service'
+import { acceptRescueRun, arriveRescue, completeRescueRun, getRescueTransferProof, retargetRescue, sourceUnavailable, transferRescue } from '../services/rescue-transfer.service'
 import { projectIncidentForCustomer } from '../services/incident-projection.service'
 import {
   IncidentEvidenceError,
@@ -51,6 +58,7 @@ import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
 import { readLimitedArrayBuffer } from '../security/request-body'
+import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 
 /** Maps a service error to a sanitized {error, code} JSON response; never leaks internals. */
 function mapError(error: unknown): never {
@@ -234,6 +242,18 @@ incidentRoutes.post('/store/me/orders/:orderId/proactive-correction', async (c) 
   return c.json({ incidentId: result.incident.id, runId: result.run.id }, 201)
 })
 
+incidentRoutes.post('/store/me/orders/:orderId/incidents/:incidentId/rescue-retarget', async (c) => {
+  const orderId = c.req.param('orderId')
+  const incidentId = c.req.param('incidentId')
+  if (!UUID.safeParse(orderId).success || !UUID.safeParse(incidentId).success) throw new HTTPException(400, { message: 'Identificador inválido' })
+  const body = await parseJson(c, RetargetRescueSchema)
+  const result = await retargetRescue(c.get('db'), {
+    orderId, incidentId, storeUserId: c.get('auth')!.sub, dispatchTarget: body.dispatchTarget,
+    requestedDriverId: body.requestedDriverId ?? null, requestId: body.requestId,
+  }).catch(mapError)
+  return c.json(result, 200)
+})
+
 // ---------------------------------------------------------------------------
 // Driver route-change decision
 // ---------------------------------------------------------------------------
@@ -267,7 +287,8 @@ incidentRoutes.post('/driver/orders/:orderId/incidents/cannot-continue', async (
   const body = await parseJson(c, CannotContinueSchema)
   const result = await cannotContinue(c.get('db'), {
     orderId, driverUserId: c.get('auth')!.sub, recoveryMode: body.recoveryMode, note: body.note ?? null,
-    requestId: body.requestId, appEnv: c.env.APP_ENV,
+      requestId: body.requestId, appEnv: c.env.APP_ENV, location: body.location,
+      enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
   }).catch(mapError)
   return c.json({ incidentId: result.incident.id, path: result.path }, 201)
 })
@@ -280,7 +301,10 @@ incidentRoutes.post('/driver/orders/:orderId/incidents/damage', async (c) => {
   const category = DamageCategorySchema.safeParse(c.req.query('category'))
   const requestId = RequestKeySchema.safeParse(c.req.query('requestId'))
   if (!category.success || !requestId.success) throw new HTTPException(400, { message: 'Categoria e requestId obrigatórios' })
-  const noteRaw = c.req.query('note')
+  // Keep the private narrative out of the URL: query strings are routinely retained
+  // by edge/access logs. It is accepted only in a bounded request header.
+  const noteRaw = c.req.header('X-Incident-Note')?.trim() || null
+  if (noteRaw && Array.from(noteRaw).length > 1000) throw new HTTPException(400, { message: 'Nota excede o limite permitido' })
   const declaredType = c.req.header('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
   if (!DECLARED_IMAGE_TYPES.includes(declaredType)) throw new HTTPException(400, { message: 'Envie uma imagem JPEG, PNG ou WebP válida (obrigatória)' })
   if (Number(c.req.header('Content-Length') ?? 0) > EVIDENCE_MAX_SIZE_BYTES) throw new HTTPException(413, { message: 'A imagem excede os limites permitidos' })
@@ -327,6 +351,72 @@ async function decideRouteChange(c: Context<AppContext>, accept: boolean) {
 
 incidentRoutes.post('/driver/route-changes/:proposalId/accept', (c) => decideRouteChange(c, true))
 incidentRoutes.post('/driver/route-changes/:proposalId/refuse', (c) => decideRouteChange(c, false))
+
+// ---------------------------------------------------------------------------
+// Rescue transfer routes. Exact source coordinates are accepted only by the
+// assigned rescuer/admin service and never returned in generic projections.
+// ---------------------------------------------------------------------------
+
+incidentRoutes.use('/driver/rescue-runs/*', authMiddleware, requireRole('DRIVER'))
+
+incidentRoutes.post('/driver/rescue-runs/:runId/accept', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Resgate inválido' })
+  const { requestId } = await parseJson(c, RescueDecisionSchema)
+  const result = await acceptRescueRun(c.get('db'), { runId, driverUserId: c.get('auth')!.sub, appEnv: c.env.APP_ENV }).catch(mapError)
+  return c.json({ runId: result.id, status: result.status, requestId }, 200)
+})
+
+incidentRoutes.get('/driver/rescue-runs/:runId/transfer-proof', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Resgate inválido' })
+  const secret = resolveHandoffCodeSecret(c.env.HANDOFF_CODE_SECRET)
+  const result = await getRescueTransferProof(c.get('db'), { runId, sourceDriverUserId: c.get('auth')!.sub, secret }).catch(mapError)
+  return c.json(result, 200)
+})
+
+incidentRoutes.post('/driver/rescue-runs/:runId/arrive', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Resgate inválido' })
+  const body = await parseJson(c, RescueArriveSchema)
+  const result = await arriveRescue(c.get('db'), {
+    runId, driverUserId: c.get('auth')!.sub, location: body.location,
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+  }).catch(mapError)
+  return c.json(result, 200)
+})
+
+incidentRoutes.post('/driver/rescue-runs/:runId/transfer', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Resgate inválido' })
+  const contentType = c.req.header('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase()
+  const body = contentType === 'application/json'
+    ? await parseJson(c, z.union([RescueTransferCodeSchema, RescueTransferQrSchema]))
+    : (() => { throw new HTTPException(415, { message: 'Content-Type deve ser application/json' }) })()
+  const secret = resolveHandoffCodeSecret(c.env.HANDOFF_CODE_SECRET)
+  const result = await transferRescue(c.get('db'), {
+    runId, driverUserId: c.get('auth')!.sub, code: 'code' in body ? body.code : undefined,
+    token: 'token' in body ? body.token : undefined, location: body.location, secret,
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT), requestId: body.requestId,
+  }).catch(mapError)
+  return c.json(result, 200)
+})
+
+incidentRoutes.post('/driver/rescue-runs/:runId/source-unavailable', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Resgate inválido' })
+  await parseJson(c, RescueSourceUnavailableSchema)
+  const result = await sourceUnavailable(c.get('db'), { runId, driverUserId: c.get('auth')!.sub }).catch(mapError)
+  return c.json(result, 200)
+})
+
+incidentRoutes.post('/driver/rescue-runs/:runId/complete', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Resgate inválido' })
+  await parseJson(c, RescueDecisionSchema)
+  const result = await completeRescueRun(c.get('db'), { runId, driverUserId: c.get('auth')!.sub }).catch(mapError)
+  return c.json(result, 200)
+})
 
 // ---------------------------------------------------------------------------
 // Audited private evidence read (auth; unauthenticated → 404 like return evidence)

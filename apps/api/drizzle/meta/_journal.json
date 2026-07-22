@@ -316,6 +316,27 @@
       "when": 1784734120389,
       "tag": "0044_long_zemo",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1784738636606,
+      "tag": "0045_demonic_mathemanic",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1784739104116,
+      "tag": "0046_watery_star_brand",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1784739779950,
+      "tag": "0047_slimy_stranger",
+      "breakpoints": true
     }
   ]
 }

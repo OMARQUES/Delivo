@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import { type AppEnv, type DeliveryAttemptReason, type LocationSample } from '@delivery/shared'
 import type { Db } from '../db/client'
 import { deliveryLocationProofs, orderIncidents, orders } from '../db/schema'
@@ -13,6 +13,7 @@ import {
   lockActiveIncident,
   lockOrder,
   openIncident,
+  recordIncidentEvent,
   transitionIncident,
 } from './incident.service'
 import { assertProofAccepted, evaluateLocationProof, persistLocationProof } from './incident-location.service'
@@ -101,7 +102,26 @@ export async function openDeliveryAttempt(db: Db, input: DeliveryAttemptInput) {
     if (order.driverId !== input.driverUserId || order.status !== 'OUT_FOR_DELIVERY') {
       throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Pedido não está em rota com você', 409)
     }
-    if (await lockActiveIncident(tx, input.orderId)) throw new IncidentError('INCIDENT_ALREADY_ACTIVE', 'Já existe um incidente ativo para este pedido')
+    const activeIncident = await lockActiveIncident(tx, input.orderId)
+
+    // If the Customer answered during the contact window, a Driver who still cannot
+    // complete delivery may return the cargo, but the disposition is now ADMIN-owned.
+    // Silence remains deterministic and is handled by the deadline stage.
+    if (activeIncident && activeIncident.state === 'OPEN'
+      && (input.reason === 'CUSTOMER_UNAVAILABLE' || input.reason === 'WRONG_ADDRESS')
+      && activeIncident.type === input.reason) {
+      const replay = await recordIncidentEvent(tx, {
+        incidentId: activeIncident.id, orderId: order.id, actorRole: 'DRIVER', actorUserId: input.driverUserId,
+        code: `RETURN_AFTER_CUSTOMER_RESPONSE_${input.reason}`, requestKey: input.requestId,
+      })
+      if (replay.replayed) return { incident: activeIncident }
+      await failWithReturn(tx, order.id, input.driverUserId, input.reason, false)
+      const updated = await transitionIncident(tx, activeIncident.id, {
+        state: 'AWAITING_ADMIN', holdsStoreProceeds: true, currentDeadlineAt: null,
+      })
+      return { incident: updated }
+    }
+    if (activeIncident) throw new IncidentError('INCIDENT_ALREADY_ACTIVE', 'Já existe um incidente ativo para este pedido')
 
     if (input.reason === 'UNSAFE_DELIVERY') {
       if (!input.note) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Narrativa de segurança obrigatória', 400)

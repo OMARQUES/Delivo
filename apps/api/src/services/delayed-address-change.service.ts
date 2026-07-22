@@ -1,5 +1,5 @@
 import { and, eq, isNull } from 'drizzle-orm'
-import { type AppEnv, calcDeliveryFee, haversineKm, resolveStoreClaimWindowMinutes } from '@delivery/shared'
+import { type AppEnv, calcDeliveryFee, haversineKm } from '@delivery/shared'
 import type { Db } from '../db/client'
 import { customerAddresses, incidentRouteChangeProposals, ledgerEntries, orders, stores } from '../db/schema'
 import { IncidentError, lockOrder, uniqueViolationConstraint } from './incident.service'

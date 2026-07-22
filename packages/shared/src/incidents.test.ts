@@ -97,7 +97,10 @@ describe('driver command schemas', () => {
 
   it('accepts optional recovery mode for cannot-continue', () => {
     expect(CannotContinueSchema.safeParse({ requestId: 'req-cc-1' }).success).toBe(true)
-    expect(CannotContinueSchema.safeParse({ requestId: 'req-cc-2', recoveryMode: 'RESCUE' }).success).toBe(true)
+    expect(CannotContinueSchema.safeParse({
+      requestId: 'req-cc-2', recoveryMode: 'RESCUE',
+      location: { lat: -23.5, lng: -46.6, accuracyM: 5, sampleTimestamp: new Date().toISOString() },
+    }).success).toBe(true)
     expect(CannotContinueSchema.safeParse({ requestId: 'req-cc-3', recoveryMode: 'NONSENSE' }).success).toBe(false)
   })
 
@@ -117,7 +120,7 @@ describe('store/admin command schemas', () => {
 
   it('requires responsibility for RESPONSIBILITY_ONLY admin command', () => {
     expect(AdminIncidentCommandInputSchema.safeParse({ command: 'RESPONSIBILITY_ONLY', requestId: 'req-admin-1' }).success).toBe(false)
-    expect(AdminIncidentCommandInputSchema.safeParse({ command: 'RESPONSIBILITY_ONLY', responsibility: 'DRIVER', requestId: 'req-admin-2' }).success).toBe(true)
+    expect(AdminIncidentCommandInputSchema.safeParse({ command: 'RESPONSIBILITY_ONLY', responsibility: 'DRIVER', note: 'Revisão concluída', requestId: 'req-admin-2' }).success).toBe(true)
     expect(AdminIncidentCommandInputSchema.safeParse({ command: 'REFUND_EXACT', requestId: 'req-admin-3' }).success).toBe(true)
   })
 })

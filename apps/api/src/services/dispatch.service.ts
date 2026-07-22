@@ -388,6 +388,7 @@ export async function failDelivery(
       await enqueueOrderPaymentDisposition(tx, orderId, now)
       return candidate
     }
+    if (candidate.activeRecoveryRunId) throw new DispatchError('Pedido em transferência de recuperação', 409)
     if (candidate.status !== 'OUT_FOR_DELIVERY') throw new DispatchError('Pedido não está em rota', 409)
     const [updated] = await tx.update(orders).set({
       status: 'DELIVERY_FAILED', failReason: input.reason,

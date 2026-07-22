@@ -12,6 +12,7 @@ import { adminStoreRoutes } from './routes/admin-stores'
 import { adminReturnRoutes } from './routes/admin-returns'
 import { adminSettingsRoutes } from './routes/admin-settings'
 import { adminHandoffRoutes } from './routes/admin-handoff'
+import { adminIncidentRoutes } from './routes/admin-incidents'
 import { authRoutes } from './routes/auth'
 import { driverRoutes } from './routes/driver'
 import { financeRoutes } from './routes/finance'
@@ -76,6 +77,7 @@ app.route('/', adminStoreRoutes)
 app.route('/', adminReturnRoutes)
 app.route('/', adminSettingsRoutes)
 app.route('/', adminHandoffRoutes)
+app.route('/', adminIncidentRoutes)
 app.route('/', storeMeRoutes)
 app.route('/', storeOrderRoutes)
 app.route('/', storeDriverRoutes)

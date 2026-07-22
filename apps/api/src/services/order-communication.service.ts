@@ -8,11 +8,12 @@ import {
   type SupportEscalationStatus,
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
-import { orderConversationReads, orderConversations, orderMessages, orderSupportEscalations, orders } from '../db/schema'
+import { orderConversationReads, orderConversations, orderIncidentEvents, orderIncidents, orderMessages, orderSupportEscalations, orders } from '../db/schema'
 import {
   enqueueConversationMessagePush,
   enqueueEscalationClosedPush,
   enqueueEscalationOpenedPush,
+  enqueueOrderPushEvent,
 } from '../push/enqueue.service'
 
 // FLOW-COMMS-01: authorization, messaging, reads, and unread counts. Authorization is
@@ -26,6 +27,31 @@ export const COMMS_RETENTION_DAYS = 90
 export const COMMS_ESCALATION_WINDOW_DAYS = 30
 const MESSAGE_MAX_CODE_POINTS = 1_000
 const SUPPORT_DESCRIPTION_MIN_CODE_POINTS = 10
+
+/** A customer message during the delivery contact window is an explicit response.
+ * It stops the automatic silence timeout; a later Driver return is escalated to ADMIN. */
+async function recordCustomerContactResponse(tx: DbTransaction, orderId: string, customerId: string, messageId: string, now: Date) {
+  const [incident] = await tx.select({ id: orderIncidents.id, state: orderIncidents.state })
+    .from(orderIncidents)
+    .where(and(
+      eq(orderIncidents.orderId, orderId),
+      eq(orderIncidents.customerId, customerId),
+      eq(orderIncidents.state, 'CONTACT_WINDOW'),
+      isNull(orderIncidents.closedAt),
+    ))
+    .for('update')
+  if (!incident) return
+  await tx.update(orderIncidents).set({ state: 'OPEN', currentDeadlineAt: null }).where(eq(orderIncidents.id, incident.id))
+  await tx.insert(orderIncidentEvents).values({
+    incidentId: incident.id, orderId, actorRole: 'CUSTOMER', actorUserId: customerId,
+    code: 'CUSTOMER_RESPONDED', requestKey: `customer-response:${messageId}`,
+    createdAt: now,
+  }).onConflictDoNothing()
+  await enqueueOrderPushEvent(tx, {
+    kind: 'INCIDENT_UPDATED', occurrenceId: `${incident.id}:customer-response:${messageId}`,
+    orderId, audiences: ['DRIVER', 'STORE'], actorUserId: customerId, reasonCode: 'CUSTOMER_RESPONDED',
+  })
+}
 
 export type CommActor = {
   userId: string
@@ -397,6 +423,9 @@ export async function sendChannelMessage(
       target: [orderMessages.conversationId, orderMessages.senderUserId, orderMessages.clientMessageId],
     }).returning()
     if (inserted.length > 0) {
+      if (actor.role === 'CUSTOMER') {
+        await recordCustomerContactResponse(tx, orderId, actor.userId, inserted[0]!.id, now)
+      }
       // Same-transaction Push outbox enqueue (FCM I/O happens later at dispatch, never here).
       await enqueueConversationMessagePush(tx, {
         conversationId: conversation.id, kind: conversation.kind, orderId,

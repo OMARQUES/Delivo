@@ -2601,25 +2601,27 @@ closes REDELIVERED, failure keeps the incident open for retry), Store-proactive 
 and delayed address change (eligibility after `lateCancellationEligibleAt`, serviceability,
 Customer-zero + promised-pay floor + Store-funded delta, one-pending/replace, Driver
 accept/refuse with generation guard) + Customer/Store/Driver routes.
-Task 5 in progress — delivery-attempt incidents (Customer-arrival geofence proof;
-CUSTOMER_UNAVAILABLE/WRONG_ADDRESS contact window that never fails early and resolves
+Task 5 backend continued — delivery-attempt incidents (arrival proof; contact window;
+customer-response stop; timeout return; response-then-return ADMIN escalation;
 no-refund DELIVERY_FAILED+return on timeout; REFUSED_PAYMENT tender-gated immediate
 return with no refund; UNSAFE_DELIVERY immediate safety stop with zero compensation and a
 private narrative) and Driver-no-show (later-of clock, general-pool-only, arrival race,
-zero pay + release) with Driver/Store routes and tests. Remaining within Task 5:
-interrupted-route/cargo rescue (QR/six-digit transfer + proximity + custody generation,
-batch rescue, source-unavailable half-fee), damaged-cargo (mandatory evidence, Store
-accept/contest/timeout, waiver, no Driver debit), and removal of the generic `OTHER`
-delivery-failure path.
-Task 5 continued — DRIVER_CANNOT_CONTINUE (pre-pickup zero-pay release; post-custody
+zero pay + release) with Driver/Store routes and tests. Rescue transfer now has private
+source proof, general/specific retarget, one accepted Driver, arrival + one-time
+QR/six-digit proof, proximity and custody-generation rotation, canonical handoff
+finalization, and source-unavailable 50% general-pool compensation (own/shift zero).
+Batch rescue remains unimplemented.
+Task 5 details — DRIVER_CANNOT_CONTINUE (pre-pickup zero-pay release; post-custody
 mutually exclusive Store-return-vs-rescue with the first path frozen; interrupted Driver
 paid zero in all modes), GOODS_DAMAGED_IN_TRANSIT (atomic open + mandatory first evidence,
 Store proceeds held, Store accept→correction / contest→ADMIN, never a Driver debit), and
 `OTHER` removed from `DELIVERY_FAIL_REASONS` (support-only Other cannot mutate the order).
-Remaining within Task 5: rescue TRANSFER lifecycle (accept/arrive, one-time QR/six-digit +
-proximity + custody-generation flip, batch rescue, source-unavailable 50% half-fee) — the
-rescue run is opened by cannot-continue; its transfer needs a small migration + reuse of the
-handoff HMAC primitives. Then Tasks 6–8.
+Batch rescue remains the only Task 5 backend gap. Task 6 backend partial — bounded
+deadline leases, retry-safe processing, incident evidence/location retention, generic
+sanitized Push updates, and ADMIN queue/detail/command/override routes are implemented;
+local focused tests cover deadline claim/retry, retention, push catalog, and private reads.
+Remaining: exhaustive ADMIN/concurrency/push relevance tests, role UIs (Task 7), and
+final security review, migration-from-zero, and manual smoke evidence (Task 8).
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

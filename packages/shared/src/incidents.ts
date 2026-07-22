@@ -470,10 +470,15 @@ export const CannotContinueSchema = z
   .object({
     /** Chosen recovery path when custody exists; ignored/omitted pre-pickup (release). */
     recoveryMode: z.enum(RECOVERY_MODES).optional(),
+    /** Required for post-custody RESCUE; exact point is private and never pushed/logged. */
+    location: LocationSampleSchema.optional(),
     requestId: RequestKeySchema,
     note: OptionalPrivateNoteSchema,
   })
   .strict()
+  .refine((input) => input.recoveryMode !== 'RESCUE' || input.location !== undefined, {
+    message: 'RESCUE requires a fresh location sample',
+  })
 
 export const RescueDecisionSchema = z.object({ requestId: RequestKeySchema }).strict()
 export const RescueArriveSchema = z.object({ location: LocationSampleSchema, requestId: RequestKeySchema }).strict()
@@ -498,8 +503,8 @@ export const AdminIncidentCommandInputSchema = z
     requestId: RequestKeySchema,
   })
   .strict()
-  .refine((cmd) => (cmd.command === 'RESPONSIBILITY_ONLY' ? cmd.responsibility !== undefined : true), {
-    message: 'RESPONSIBILITY_ONLY requires responsibility',
+  .refine((cmd) => (cmd.command === 'RESPONSIBILITY_ONLY' ? cmd.responsibility !== undefined && typeof cmd.note === 'string' && cmd.note.length > 0 : true), {
+    message: 'RESPONSIBILITY_ONLY requires responsibility and note',
   })
 
 export const AdminOverrideSchema = z

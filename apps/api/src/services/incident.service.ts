@@ -10,7 +10,8 @@ import type {
   StoreClaimDecision,
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
-import { orderIncidentEvents, orderIncidents, orders } from '../db/schema'
+import { deliveryLocationProofs, incidentEvidence, orderIncidentEvents, orderIncidents, orders } from '../db/schema'
+import { enqueueOrderPushEvent } from '../push/enqueue.service'
 
 type Tx = DbTransaction
 
@@ -133,6 +134,11 @@ export async function openIncident(tx: Tx, input: OpenIncidentInput): Promise<Op
         code: openCode,
         requestKey: input.requestKey,
       })
+      await enqueueOrderPushEvent(sp, {
+        kind: 'INCIDENT_UPDATED', occurrenceId: created.id, orderId: input.orderId,
+        audiences: ['CUSTOMER', 'STORE', 'DRIVER'], actorUserId: input.originUserId,
+        reasonCode: openCode,
+      })
       return created
     })
     return { incident, replayed: false }
@@ -171,8 +177,8 @@ export type RecordEventResult = {
 }
 
 /**
- * Append an immutable incident event. Idempotent per (incident, actor, requestKey): a replay
- * with the same code returns the stored event; the same key with a different code is a
+ * Append an immutable incident event. Idempotent per (incident, requestKey): a replay with the
+ * same actor/code returns the stored event; the same key with a different intent is a
  * REQUEST_KEY_CONFLICT. Callers use this as the idempotency guard at the start of a command.
  */
 export async function recordIncidentEvent(tx: Tx, input: RecordEventInput): Promise<RecordEventResult> {
@@ -229,6 +235,10 @@ export async function transitionIncident(tx: Tx, incidentId: string, patch: Inci
     .where(and(eq(orderIncidents.id, incidentId), isNull(orderIncidents.closedAt)))
     .returning()
   if (!row) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo')
+  await enqueueOrderPushEvent(tx, {
+    kind: 'INCIDENT_UPDATED', occurrenceId: `${incidentId}:${row.updatedAt.toISOString()}`, orderId: row.orderId,
+    audiences: ['CUSTOMER', 'STORE', 'DRIVER'], reasonCode: `STATE_${row.state}`,
+  })
   return row
 }
 
@@ -240,19 +250,31 @@ export type CloseIncidentInput = {
 
 /** Atomically resolve the incident: set terminal outcome + closedAt in the RESOLVED state. */
 export async function closeIncident(tx: Tx, incidentId: string, input: CloseIncidentInput) {
+  const closedAt = new Date()
+  const purgeAfter = new Date(closedAt.getTime() + 90 * 86_400_000)
   const [row] = await tx.update(orderIncidents)
     .set({
       state: 'RESOLVED',
       outcome: input.outcome,
       responsibility: input.responsibility ?? sql`${orderIncidents.responsibility}`,
       publicReasonCode: input.publicReasonCode ?? sql`${orderIncidents.publicReasonCode}`,
-      closedAt: new Date(),
+      closedAt,
       currentDeadlineAt: null,
       holdsStoreProceeds: false,
     })
     .where(and(eq(orderIncidents.id, incidentId), isNull(orderIncidents.closedAt)))
     .returning()
   if (!row) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo')
+  await enqueueOrderPushEvent(tx, {
+    kind: 'INCIDENT_UPDATED', occurrenceId: `${incidentId}:${closedAt.toISOString()}`, orderId: row.orderId,
+    audiences: ['CUSTOMER', 'STORE', 'DRIVER'], reasonCode: `OUTCOME_${row.outcome}`,
+  })
+  await tx.update(incidentEvidence).set({ expiresAt: purgeAfter }).where(and(
+    eq(incidentEvidence.incidentId, incidentId), isNull(incidentEvidence.deletedAt),
+  ))
+  await tx.update(deliveryLocationProofs).set({ closedAt, purgeAfterAt: purgeAfter }).where(and(
+    eq(deliveryLocationProofs.incidentId, incidentId), isNull(deliveryLocationProofs.purgedAt),
+  ))
   return row
 }
 

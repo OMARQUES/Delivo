@@ -8,12 +8,15 @@ import {
   testDb,
   truncateAll,
 } from './helpers/test-db'
-import { incidentEvidence, incidentFulfillmentRuns, ledgerEntries, orders } from '../src/db/schema'
+import { drivers, incidentEvidence, incidentFulfillmentRuns, ledgerEntries, orders } from '../src/db/schema'
 import {
   cannotContinue,
   openDamageIncident,
   storeRespondDamage,
 } from '../src/services/cargo-recovery.service'
+import { acceptRescueRun, arriveRescue, getRescueTransferProof, transferRescue } from '../src/services/rescue-transfer.service'
+import { verifyAndCompleteCustomerHandoff } from '../src/services/handoff-completion.service'
+import { deriveCustomerHandoffCode } from '../src/security/handoff-crypto'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -63,7 +66,7 @@ describe('cannotContinue', () => {
 
   it('opens a rescue run on the rescue path and marks the recovery slot', async () => {
     const f = await makeOrder('OUT_FOR_DELIVERY')
-    const result = await cannotContinue(testDb, { orderId: f.order.id, driverUserId: f.driver.id, recoveryMode: 'RESCUE', requestId: 'cc4', appEnv: 'local' })
+    const result = await cannotContinue(testDb, { orderId: f.order.id, driverUserId: f.driver.id, recoveryMode: 'RESCUE', requestId: 'cc4', appEnv: 'local', location: { lat: -23.51, lng: -46.61, accuracyM: 10, sampleTimestamp: new Date().toISOString() } })
     expect(result.path).toBe('RESCUE')
     const runs = await testDb.select().from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.incidentId, result.incident.id))
     expect(runs).toHaveLength(1)
@@ -71,6 +74,35 @@ describe('cannotContinue', () => {
     expect(runs[0]!.status).toBe('PENDING')
     const [order] = await testDb.select().from(orders).where(eq(orders.id, f.order.id))
     expect(order!.activeRecoveryRunId).toBe(runs[0]!.id)
+  })
+
+  it('transfers custody once with proximity + code, then pays rescuer and Store debit', async () => {
+    const f = await makeOrder('OUT_FOR_DELIVERY')
+    const sourceLocation = { lat: -23.51, lng: -46.61, accuracyM: 10, sampleTimestamp: new Date().toISOString() }
+    const opened = await cannotContinue(testDb, {
+      orderId: f.order.id, driverUserId: f.driver.id, recoveryMode: 'RESCUE', requestId: 'cc-rescue', appEnv: 'local', location: sourceLocation,
+    })
+    const [run] = await testDb.select().from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.incidentId, opened.incident.id))
+    expect(run).toBeTruthy()
+    const rescuer = await createVerifiedTestUser({ name: 'Resgatador', email: `r-${crypto.randomUUID()}@t.local`, role: 'DRIVER', status: 'ACTIVE' })
+    await testDb.insert(drivers).values({ userId: rescuer.id, isAvailable: true })
+    const assigned = await acceptRescueRun(testDb, { runId: run!.id, driverUserId: rescuer.id, appEnv: 'local' })
+    expect(assigned.status).toBe('ASSIGNED')
+    const proof = await getRescueTransferProof(testDb, { runId: run!.id, sourceDriverUserId: f.driver.id, secret: new Uint8Array(32).fill(7) })
+    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true })
+    const transferred = await transferRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, code: proof.code, location: sourceLocation, secret: new Uint8Array(32).fill(7), enforced: true, requestId: 'transfer-1' })
+    expect(transferred.status).toBe('PICKED_UP')
+    await expect(transferRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, code: proof.code, location: sourceLocation, secret: new Uint8Array(32).fill(7), enforced: true, requestId: 'transfer-2' })).rejects.toMatchObject({ code: 'CUSTODY_GENERATION_STALE' })
+    const handoffSecret = new Uint8Array(32).fill(9)
+    const handoffCode = await deriveCustomerHandoffCode(handoffSecret, { customerId: f.customer.id, orderId: f.order.id, mode: 'FIXED', version: 1 })
+    const delivered = await verifyAndCompleteCustomerHandoff(testDb, {
+      orderId: f.order.id, submittedCode: handoffCode, secret: handoffSecret, now: new Date(), purpose: 'DELIVERY', driverUserId: rescuer.id,
+    })
+    expect(delivered.result).toBe('COMPLETED')
+    const ledger = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, f.order.id))
+    expect(ledger.filter((entry) => entry.party === 'DRIVER' && entry.driverId === rescuer.id && entry.amountCents > 0)).toHaveLength(1)
+    expect(ledger.some((entry) => entry.type === 'DRIVER_RESCUE_DELIVERY_CREDIT' && entry.driverId === rescuer.id)).toBe(true)
+    expect(ledger.filter((entry) => entry.party === 'STORE' && entry.storeId === f.store.id && entry.amountCents < 0 && entry.type.includes('RESCUE'))).toHaveLength(1)
   })
 })
 

@@ -63,6 +63,7 @@ export const PUSH_EVENT_KINDS = [
   'SUPPORT_ESCALATION_OPENED',
   'SUPPORT_MESSAGE_RECEIVED',
   'SUPPORT_ESCALATION_CLOSED',
+  'INCIDENT_UPDATED',
 ] as const
 export type PushEventKind = typeof PUSH_EVENT_KINDS[number]
 
@@ -310,6 +311,11 @@ export const PUSH_EVENT_CATALOG = {
     DRIVER_WEB: conversation('DRIVER', 'SILENT'),
     ADMIN_WEB: support('SILENT', 'QUEUE'),
   }, 'OCCURRED', ['SUPPORT_ESCALATION_OPENED']),
+  INCIDENT_UPDATED: definition('ORDER', {
+    CUSTOMER_WEB: customer('VISIBLE', 'Atualização do pedido', 'Há uma atualização operacional no seu pedido.', 'high'),
+    STORE_WEB: storeOrder('VISIBLE', 'Atualização operacional', 'Um incidente de entrega requer atenção.', 'high'),
+    DRIVER_WEB: driverDelivery('Atualização da entrega', 'A entrega teve uma atualização operacional.', 'high'),
+  }),
 } satisfies Record<PushEventKind, PushEventDefinition>
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i

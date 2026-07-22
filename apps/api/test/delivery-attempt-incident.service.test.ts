@@ -8,12 +8,13 @@ import {
   testDb,
   truncateAll,
 } from './helpers/test-db'
-import { orderIncidents, orders } from '../src/db/schema'
+import { orderConversations, orderIncidents, orders } from '../src/db/schema'
 import {
   arriveCustomer,
   openDeliveryAttempt,
   resolveContactWindowTimeout,
 } from '../src/services/delivery-attempt-incident.service'
+import { sendChannelMessage } from '../src/services/order-communication.service'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -97,5 +98,28 @@ describe('openDeliveryAttempt', () => {
     expect(order!.status).toBe('DELIVERY_FAILED')
     expect(order!.returnPendingAt).toBeTruthy()
     void orderIncidents
+  })
+
+  it('customer response stops silence timeout; later return escalates instead of auto-refunding', async () => {
+    const f = await makeOutForDelivery()
+    await arriveCustomer(testDb, { orderId: f.order.id, driverUserId: f.driver.id, location: near, requestId: 'ar-response', enforced: false })
+    const { incident } = await openDeliveryAttempt(testDb, {
+      orderId: f.order.id, driverUserId: f.driver.id, reason: 'CUSTOMER_UNAVAILABLE', requestId: 'cu-response', appEnv: 'local',
+    })
+    await testDb.insert(orderConversations).values({ orderId: f.order.id, kind: 'CUSTOMER_STORE' })
+    await sendChannelMessage(testDb, { userId: f.customer.id, role: 'CUSTOMER', storeId: null }, f.order.id, 'CUSTOMER_STORE', {
+      clientMessageId: crypto.randomUUID(), text: 'Estou chegando, pode aguardar?'
+    }, new Date())
+    const [responded] = await testDb.select().from(orderIncidents).where(eq(orderIncidents.id, incident.id))
+    expect(responded?.state).toBe('OPEN')
+    expect(responded?.currentDeadlineAt).toBeNull()
+
+    const returned = await openDeliveryAttempt(testDb, {
+      orderId: f.order.id, driverUserId: f.driver.id, reason: 'CUSTOMER_UNAVAILABLE', requestId: 'cu-after-response', appEnv: 'local',
+    })
+    expect(returned.incident.state).toBe('AWAITING_ADMIN')
+    const [order] = await testDb.select().from(orders).where(eq(orders.id, f.order.id))
+    expect(order?.status).toBe('DELIVERY_FAILED')
+    expect(order?.returnPendingAt).toBeTruthy()
   })
 })

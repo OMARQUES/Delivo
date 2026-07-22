@@ -12,6 +12,7 @@ import type { CustomerHandoffCodeMode, DriverAssignmentMode, PickupConfirmationM
 const MIN_SECRET_BYTES = 32
 const CODE_DIGITS = 6
 const QR_PREFIX = 'hqr1'
+const RESCUE_QR_PREFIX = 'rqr1'
 const QR_MAX_LENGTH = 512
 
 /** Sanitized configuration error: never echoes the provided value. */
@@ -124,6 +125,10 @@ function qrMessage(challengeId: string, expiresUnixSeconds: number): string {
   return `delivery:handoff:v1:qr:${challengeId}:${expiresUnixSeconds}`
 }
 
+function rescueQrMessage(challengeId: string, expiresUnixSeconds: number): string {
+  return `delivery:handoff:v1:rescue-qr:${challengeId}:${expiresUnixSeconds}`
+}
+
 export async function signPickupQrToken(
   secret: Uint8Array,
   input: { challengeId: string; expiresAt: Date },
@@ -159,6 +164,47 @@ export async function verifyPickupQrToken(
   const expiresAt = new Date(expiresUnixSeconds * 1000)
   if (now.getTime() >= expiresAt.getTime()) return null
   return { challengeId, expiresAt }
+}
+
+/** Rescue transfer code uses a distinct domain from pickup/customer handoff codes. */
+export async function deriveRescueTransferCode(
+  secret: Uint8Array,
+  input: { runId: string; custodyGeneration: string },
+): Promise<string> {
+  return codeFromMac(await hmacSha256(secret, `delivery:handoff:v1:rescue-code:${input.runId}:${input.custodyGeneration}`))
+}
+
+export async function signRescueQrToken(
+  secret: Uint8Array,
+  input: { challengeId: string; expiresAt: Date },
+): Promise<string> {
+  const bytes = uuidToBytes(input.challengeId)
+  if (!bytes) throw new Error('invalid rescue challenge id')
+  const expiresUnixSeconds = Math.floor(input.expiresAt.getTime() / 1000)
+  const opaque = bytesToBase64Url(bytes)
+  const signature = bytesToBase64Url(await hmacSha256(secret, rescueQrMessage(input.challengeId, expiresUnixSeconds)))
+  return `${RESCUE_QR_PREFIX}.${opaque}.${expiresUnixSeconds}.${signature}`
+}
+
+export async function verifyRescueQrToken(
+  secret: Uint8Array,
+  token: string,
+  now: Date,
+): Promise<{ challengeId: string; expiresAt: Date } | null> {
+  if (typeof token !== 'string' || token.length === 0 || token.length > QR_MAX_LENGTH) return null
+  const parts = token.split('.')
+  if (parts.length !== 4 || parts[0] !== RESCUE_QR_PREFIX) return null
+  const [, opaque, expiresStr, signature] = parts
+  const challengeBytes = decodeCanonicalBase64Url(opaque!)
+  if (!challengeBytes || challengeBytes.byteLength !== 16 || !/^\d{1,15}$/.test(expiresStr!)) return null
+  const expiresUnixSeconds = Number(expiresStr)
+  const providedSignature = decodeCanonicalBase64Url(signature!)
+  if (!Number.isSafeInteger(expiresUnixSeconds) || !providedSignature) return null
+  const challengeId = bytesToUuid(challengeBytes)
+  const expected = await hmacSha256(secret, rescueQrMessage(challengeId, expiresUnixSeconds))
+  if (!timingSafeEqual(providedSignature, expected)) return null
+  const expiresAt = new Date(expiresUnixSeconds * 1000)
+  return now.getTime() < expiresAt.getTime() ? { challengeId, expiresAt } : null
 }
 
 /**

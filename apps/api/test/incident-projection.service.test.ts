@@ -22,6 +22,8 @@ const row: IncidentRow = {
   responsibility: 'DRIVER',
   holdsStoreProceeds: true,
   currentDeadlineAt: new Date('2026-07-22T12:30:00.000Z'),
+  deadlineLeaseOwner: null,
+  deadlineLeasedUntil: null,
   responseWindowMinutes: 10,
   contactWindowMinutes: null,
   publicReasonCode: 'SAFETY_STOP',
