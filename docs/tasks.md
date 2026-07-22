@@ -2609,6 +2609,17 @@ replacement manifest and proceed. The platform immediately notifies Customer and
 the Store decision, but external conversation is not treated as authoritative evidence;
 Store bears the operational cost/risk of dispatching without actual agreement. Customer
 retains the incident dispute path if the recorded/redelivered resolution is incorrect.
+Each corrective leg reuses the current Store dispatch choices (`GENERAL`, `OWN`, or
+`SPECIFIC`) and is a normal independent delivery from the Driver perspective, with a new
+offer/acceptance, assignment snapshot, pickup/handoff, earnings, and possible return. It
+is never auto-assigned to the original Driver, although that Driver may receive and accept
+the new work when eligible. Customer/Store continue to see one commercial order and its
+ordered sequence of original/corrective fulfillment legs.
+
+Store may proactively initiate the same corrective-redelivery flow before a Customer
+claim when it detects a missing/wrong/damaged component or receives a complaint outside
+the platform. This creates an auditable Store-originated incident plus corrective leg;
+it does not create a customer order, charge Customer, or waive a later valid claim.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
