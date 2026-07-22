@@ -2804,6 +2804,12 @@ one-time six-digit code as fallback, and the rescue Driver must prove proximity 
 Driver's authority, and activates the relay leg. A broken/unavailable original device
 requires an audited ADMIN override; no Driver can self-override production geofencing.
 The approved non-production-only geofence switch may also facilitate this smoke path.
+If `DRIVER_CANNOT_CONTINUE` affects an accepted/collected batch, one rescue transfers every
+non-terminal order still in that Driver's custody; already delivered/terminal orders are
+excluded. The batch remainder uses one transfer proof and one route recalculated across its
+pending destinations, rather than dispatching multiple rescuers to the same interruption
+point. An order whose goods are separately reported damaged/unfit leaves the rescued
+remainder and follows its own damage incident/corrective outcome.
 Exact incident/geofence/rescue coordinates are purpose-limited. During active work, only
 the directly involved Driver and authorized ADMIN may read the exact rescue point; Store
 receives operational state/ETA rather than that location, and Customer never receives it.
