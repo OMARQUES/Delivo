@@ -21,12 +21,21 @@ describe('finance constants', () => {
       'STORE_HALF_FEE_DEBIT',
       'DRIVER_RETURN_ROUTE_CREDIT',
       'STORE_RETURN_ROUTE_DEBIT',
+      'STORE_ITEM_REFUND_DEBIT',
+      'DRIVER_CORRECTION_DELIVERY_CREDIT',
+      'STORE_CORRECTION_DELIVERY_DEBIT',
+      'DRIVER_RESCUE_DELIVERY_CREDIT',
+      'STORE_RESCUE_DELIVERY_DEBIT',
+      'DRIVER_RESCUE_HALF_FEE_CREDIT',
+      'STORE_RESCUE_HALF_FEE_DEBIT',
     ])
     expect(LEDGER_ENTRY_LABELS.STORE_COMMISSION_DEBIT).toBe('Comissão da plataforma')
     expect(LEDGER_ENTRY_LABELS.DRIVER_DELIVERY_CREDIT).toBe('Frete do entregador')
     expect(LEDGER_ENTRY_LABELS.DRIVER_DAILY_RATE_CREDIT).toBe('Diária do turno')
     expect(LEDGER_ENTRY_LABELS.DRIVER_HALF_FEE_CREDIT).toBe('Meia-taxa (deslocamento)')
     expect(LEDGER_ENTRY_LABELS.DRIVER_RETURN_ROUTE_CREDIT).toBe('Rota de devolução')
+    expect(LEDGER_ENTRY_LABELS.STORE_ITEM_REFUND_DEBIT).toBe('Reembolso de item ao cliente')
+    expect(LEDGER_ENTRY_LABELS.DRIVER_RESCUE_HALF_FEE_CREDIT).toBe('Meia-taxa de resgate (deslocamento)')
   })
 
   it('exposes finance document statuses with labels', () => {

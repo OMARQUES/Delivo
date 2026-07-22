@@ -13,7 +13,7 @@ import { createResendSender } from '../email/resend-sender'
 import { authMiddleware, requireRole } from '../middleware/auth'
 import { importCsvCatalog } from '../services/catalog.service'
 import {
-  listAllStores, setStoreCommission, setStoreSecurityStatus, StoreError,
+  listAllStores, setStoreClaimWindowMinutes, setStoreCommission, setStoreSecurityStatus, StoreError,
 } from '../services/store.service'
 import { bulkSetStorePickupConfirmationMode, HandoffSettingsError } from '../services/handoff-settings.service'
 import {
@@ -193,6 +193,24 @@ adminStoreRoutes.openapi(
       requestId: c.get('requestId'),
     }).catch(rethrow)
     return c.json(result, 200)
+  },
+)
+
+adminStoreRoutes.openapi(
+  createRoute({
+    method: 'patch', path: '/admin/stores/{id}/claim-window',
+    request: {
+      params: z.object({ id: z.uuid() }),
+      // OPS-EXCEPTIONS-01: minutes in [10, 10080] or null to clear the override.
+      body: { content: { 'application/json': { schema: z.object({ minutes: z.number().int().min(10).max(10_080).nullable() }).strict() } } },
+    },
+    responses: { 200: { description: 'Janela de reclamação atualizada', content: { 'application/json': { schema: StoreOut } } } },
+  }),
+  async (c) => {
+    const { id } = c.req.valid('param')
+    const { minutes } = c.req.valid('json')
+    const store = await setStoreClaimWindowMinutes(c.get('db'), id, minutes).catch(rethrow)
+    return c.json(store, 200)
   },
 )
 

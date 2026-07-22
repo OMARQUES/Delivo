@@ -2575,8 +2575,17 @@ PSP mobile-SDK documentation. Detailed implementation planning remains unauthori
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
 **Priority:** P0 before a real multi-role pilot.
+**Implementation state (2026-07-22):** executing the READY plan on branch
+`feat/order-delivery-incidents`. Task 1 done — shared incident contracts, finance ledger
+entries, incident schema + migration `0044_long_zemo.sql`, platform-settings incident-timer
+overrides (nullable, env-resolved), per-Store ADMIN claim-window override, and minimal ADMIN
+settings UI. Small documented variation from plan §3.2: incident timers are stored as nullable
+ADMIN overrides resolved against env defaults via `resolveIncidentTimings`, rather than
+threading `APP_ENV` through every `getPlatformSettings` caller (keeps blast radius inside the
+feature; preserves reset→env-default, ADMIN-override, and Store-cannot-edit constraints).
+Remaining: Tasks 2–8.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

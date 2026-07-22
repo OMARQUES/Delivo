@@ -145,6 +145,23 @@ export async function setStoreCommission(db: Db, storeId: string, commissionBps:
   return row
 }
 
+/**
+ * OPS-EXCEPTIONS-01: ADMIN-only per-Store post-delivery claim-window override (minutes).
+ * null clears the override so the platform default applies. Store cannot edit this risk
+ * setting — it is not part of the Store self-update path.
+ */
+export async function setStoreClaimWindowMinutes(db: Db, storeId: string, minutes: number | null) {
+  if (minutes !== null && (!Number.isInteger(minutes) || minutes < 10 || minutes > 10_080)) {
+    throw new StoreError('Janela de reclamação deve estar entre 10 e 10080 minutos', 400)
+  }
+  const [row] = await db.update(stores)
+    .set({ postDeliveryClaimWindowMinutes: minutes })
+    .where(eq(stores.id, storeId))
+    .returning()
+  if (!row) throw new StoreError('Loja não encontrada', 404)
+  return row
+}
+
 /** Lista completa pro admin (inclui inativas + owner). */
 export async function listAllStores(db: Db) {
   return db.select().from(stores)

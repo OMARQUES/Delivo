@@ -9,6 +9,13 @@ export const platformSettings = pgTable('platform_settings', {
   returnRouteBonusPercent: integer('return_route_bonus_percent').notNull(),
   // ORDER-HANDOFF-02: while true, a general-pool NONE preference is raised to CLICK.
   generalPoolPickupProofRequired: boolean('general_pool_pickup_proof_required').notNull().default(true),
+  // OPS-EXCEPTIONS-01: ADMIN global incident-timer overrides in minutes. null => the
+  // environment default applies, so a freshly reset database is env-correct without backfill.
+  itemClaimWindowMinutes: integer('item_claim_window_minutes'),
+  incidentStoreResponseMinutes: integer('incident_store_response_minutes'),
+  routeChangeResponseMinutes: integer('route_change_response_minutes'),
+  deliveryContactMinutes: integer('delivery_contact_minutes'),
+  driverNoShowMinutes: integer('driver_no_show_minutes'),
   updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })

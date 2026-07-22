@@ -11,6 +11,19 @@ export const LEDGER_ENTRY_TYPES = [
   'STORE_HALF_FEE_DEBIT',
   'DRIVER_RETURN_ROUTE_CREDIT',
   'STORE_RETURN_ROUTE_DEBIT',
+  // OPS-EXCEPTIONS-01: incident restitution and recovery entries. Every positive
+  // platform→Driver credit below has a paired Store debit and a unique business key.
+  // Store-funded customer refund (exact frozen value of affected units). No Driver credit.
+  'STORE_ITEM_REFUND_DEBIT',
+  // Corrective redelivery leg: Store funds the corrective Driver fee.
+  'DRIVER_CORRECTION_DELIVERY_CREDIT',
+  'STORE_CORRECTION_DELIVERY_DEBIT',
+  // Rescue leg: Store funds the separately calculated rescue route.
+  'DRIVER_RESCUE_DELIVERY_CREDIT',
+  'STORE_RESCUE_DELIVERY_DEBIT',
+  // Rescue source-unavailable: general-pool rescuer earns 50% of rescue pay.
+  'DRIVER_RESCUE_HALF_FEE_CREDIT',
+  'STORE_RESCUE_HALF_FEE_DEBIT',
 ] as const
 export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[number]
 
@@ -27,6 +40,13 @@ export const LEDGER_ENTRY_LABELS: Record<LedgerEntryType, string> = {
   STORE_HALF_FEE_DEBIT: 'Meia-taxa do entregador (deslocamento)',
   DRIVER_RETURN_ROUTE_CREDIT: 'Rota de devolução',
   STORE_RETURN_ROUTE_DEBIT: 'Rota de devolução (loja)',
+  STORE_ITEM_REFUND_DEBIT: 'Reembolso de item ao cliente',
+  DRIVER_CORRECTION_DELIVERY_CREDIT: 'Frete de reentrega corretiva',
+  STORE_CORRECTION_DELIVERY_DEBIT: 'Frete de reentrega corretiva (loja)',
+  DRIVER_RESCUE_DELIVERY_CREDIT: 'Frete de resgate',
+  STORE_RESCUE_DELIVERY_DEBIT: 'Frete de resgate (loja)',
+  DRIVER_RESCUE_HALF_FEE_CREDIT: 'Meia-taxa de resgate (deslocamento)',
+  STORE_RESCUE_HALF_FEE_DEBIT: 'Meia-taxa de resgate (loja)',
 }
 
 export const FINANCE_DOCUMENT_STATUSES = ['OPEN', 'PAID'] as const

@@ -106,6 +106,15 @@ export const orders = pgTable(
     // self-confirmation; reason is a code-free marker (e.g. WRONG_CODE).
     customerHandoffConfirmAvailableAt: timestamp('customer_handoff_confirm_available_at', { withTimezone: true }),
     customerHandoffConfirmReason: text('customer_handoff_confirm_reason'),
+    // OPS-EXCEPTIONS-01: post-delivery item-claim window, snapshotted when the order
+    // reaches DELIVERED (effective Store-or-default value + absolute deadline).
+    postDeliveryClaimDeadlineAt: timestamp('post_delivery_claim_deadline_at', { withTimezone: true }),
+    postDeliveryClaimWindowMinutes: integer('post_delivery_claim_window_minutes'),
+    // OPS-EXCEPTIONS-01: minimal recovery references. Non-null while an incident recovery
+    // run holds/reroutes this order, so original dispatch/handoff cannot race it. Soft ref
+    // (no FK) to avoid a schema import cycle with incident_fulfillment_runs.
+    activeRecoveryRunId: uuid('active_recovery_run_id'),
+    recoveryCustodyGeneration: uuid('recovery_custody_generation'),
     idempotencyKey: text('idempotency_key').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),

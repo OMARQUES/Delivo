@@ -49,6 +49,9 @@ export const stores = pgTable(
     // mode is snapshotted at assignment; changing this never rewrites an active order.
     pickupConfirmationMode: pickupConfirmationMode('pickup_confirmation_mode').notNull().default('CLICK'),
     securityStatus: storeSecurityStatus('security_status').notNull().default('ACTIVE'),
+    // OPS-EXCEPTIONS-01: ADMIN-only per-Store post-delivery claim-window override in minutes
+    // (10 min .. 7 days). null => platform default. Store cannot edit this risk setting.
+    postDeliveryClaimWindowMinutes: integer('post_delivery_claim_window_minutes'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
@@ -67,6 +70,11 @@ export const stores = pgTable(
     check(
       'stores_logo_key_canonical',
       sql`${t.logoKey} is null or ${t.logoKey} ~ '^logos/v1/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.webp$'`,
+    ),
+    // OPS-EXCEPTIONS-01: claim-window override bounds 10 minutes .. 7 days (10080 min).
+    check(
+      'stores_claim_window_minutes_valid',
+      sql`${t.postDeliveryClaimWindowMinutes} is null or ${t.postDeliveryClaimWindowMinutes} between 10 and 10080`,
     ),
   ],
 )

@@ -59,4 +59,17 @@ describe('admin settings', () => {
     const back = await request('/admin/settings', { method: 'PATCH', body: JSON.stringify({ generalPoolPickupProofRequired: true }) }, admin)
     expect(await back.json()).toMatchObject({ generalPoolPickupProofRequired: true })
   })
+
+  it('exposes incident timers as null by default and sets/clears overrides within range', async () => {
+    const admin = await token()
+    const initial = await (await request('/admin/settings', {}, admin)).json()
+    expect(initial).toMatchObject({ itemClaimWindowMinutes: null, driverNoShowMinutes: null, routeChangeResponseMinutes: null })
+    // Out-of-range rejected (route-change global range is 1..15).
+    expect((await request('/admin/settings', { method: 'PATCH', body: JSON.stringify({ routeChangeResponseMinutes: 99 }) }, admin)).status).toBe(400)
+    const set = await request('/admin/settings', { method: 'PATCH', body: JSON.stringify({ driverNoShowMinutes: 7, itemClaimWindowMinutes: 4320 }) }, admin)
+    expect(set.status).toBe(200)
+    expect(await set.json()).toMatchObject({ driverNoShowMinutes: 7, itemClaimWindowMinutes: 4320 })
+    const cleared = await request('/admin/settings', { method: 'PATCH', body: JSON.stringify({ driverNoShowMinutes: null }) }, admin)
+    expect(await cleared.json()).toMatchObject({ driverNoShowMinutes: null })
+  })
 })

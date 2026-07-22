@@ -1,4 +1,10 @@
 import { eq } from 'drizzle-orm'
+import {
+  INCIDENT_TIMING_RANGES,
+  type AppEnv,
+  type IncidentTimingKey,
+  resolveIncidentTimings,
+} from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import { platformSettingEvents, platformSettings } from '../db/schema'
 
@@ -18,15 +24,38 @@ type NumericSettingKey =
   | 'amendmentResponseTimeoutMinutes'
   | 'returnRouteBonusPercent'
 type BooleanSettingKey = 'generalPoolPickupProofRequired'
-export type PlatformSettingsPatch = Partial<Pick<PlatformSettings, NumericSettingKey | BooleanSettingKey>>
+/** OPS-EXCEPTIONS-01: nullable ADMIN incident-timer overrides (null clears to env default). */
+type TimingSettingKey = IncidentTimingKey
+const TIMING_SETTING_KEYS: readonly TimingSettingKey[] = [
+  'itemClaimWindowMinutes',
+  'incidentStoreResponseMinutes',
+  'routeChangeResponseMinutes',
+  'deliveryContactMinutes',
+  'driverNoShowMinutes',
+]
+export type PlatformSettingsPatch = Partial<
+  Pick<PlatformSettings, NumericSettingKey | BooleanSettingKey | TimingSettingKey>
+>
 
 export class PlatformSettingsError extends Error {
   readonly status = 400
 }
 
-function validate(key: keyof PlatformSettingsPatch, value: number | boolean): void {
+function isTimingKey(key: string): key is TimingSettingKey {
+  return (TIMING_SETTING_KEYS as readonly string[]).includes(key)
+}
+
+function validate(key: keyof PlatformSettingsPatch, value: number | boolean | null): void {
   if (key === 'generalPoolPickupProofRequired') {
     if (typeof value !== 'boolean') throw new PlatformSettingsError(`${key} deve ser booleano`)
+    return
+  }
+  if (isTimingKey(key)) {
+    // null clears the override so the environment default applies again.
+    if (value === null) return
+    if (typeof value !== 'number' || !Number.isInteger(value)) throw new PlatformSettingsError(`${key} deve ser inteiro`)
+    const [lo, hi] = INCIDENT_TIMING_RANGES[key]
+    if (value < lo || value > hi) throw new PlatformSettingsError(`${key} deve estar entre ${lo} e ${hi}`)
     return
   }
   if (typeof value !== 'number' || !Number.isInteger(value)) throw new PlatformSettingsError(`${key} deve ser inteiro`)
@@ -42,6 +71,23 @@ function validate(key: keyof PlatformSettingsPatch, value: number | boolean): vo
   if (key === 'returnRouteBonusPercent' && (value < 0 || value > 100)) {
     throw new PlatformSettingsError(`${key} deve estar entre 0 e 100`)
   }
+}
+
+/**
+ * OPS-EXCEPTIONS-01: effective incident timings. Reads the ADMIN global overrides from the
+ * settings row and resolves the environment default where an override is unset (null).
+ */
+export function resolveIncidentSettings(settings: PlatformSettings, appEnv: AppEnv) {
+  return resolveIncidentTimings(
+    {
+      itemClaimWindowMinutes: settings.itemClaimWindowMinutes,
+      incidentStoreResponseMinutes: settings.incidentStoreResponseMinutes,
+      routeChangeResponseMinutes: settings.routeChangeResponseMinutes,
+      deliveryContactMinutes: settings.deliveryContactMinutes,
+      driverNoShowMinutes: settings.driverNoShowMinutes,
+    },
+    appEnv,
+  )
 }
 
 export async function getPlatformSettings(db: Db | DbTransaction): Promise<PlatformSettings> {
@@ -65,7 +111,7 @@ export async function updatePlatformSettings(
   for (const key of keys) {
     const value = patch[key]
     if (value === undefined) continue
-    validate(key, value as number | boolean)
+    validate(key, value as number | boolean | null)
   }
   return db.transaction(async (tx) => {
     let [current] = await tx.select().from(platformSettings).where(eq(platformSettings.id, PLATFORM_SETTINGS_ID)).for('update')

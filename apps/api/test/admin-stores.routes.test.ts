@@ -383,4 +383,22 @@ describe('POST /admin/stores/:id/catalog/import', () => {
     expect((await req(`/admin/stores/${crypto.randomUUID()}/catalog/import`, { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: 'X;Y;;1,00' }, await customerToken())).status).toBe(403)
     expect((await req(`/admin/stores/${crypto.randomUUID()}/catalog/import`, { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: 'X;Y;;1,00' }, await adminToken())).status).toBe(404)
   })
+
+  describe('OPS-EXCEPTIONS-01 per-store claim window (ADMIN only)', () => {
+    it('lets ADMIN set/clear the override within range and rejects Store/out-of-range', async () => {
+      const create = await req('/admin/stores', { method: 'POST', body: JSON.stringify(storeInput) }, await adminToken())
+      const { store: { id } } = (await create.json()) as ProvisionBody
+      // Store cannot edit its own risk setting — the ADMIN route rejects a STORE token.
+      expect((await req(`/admin/stores/${id}/claim-window`, { method: 'PATCH', body: JSON.stringify({ minutes: 60 }) }, await storeToken())).status).toBe(403)
+      // Below the 10-minute floor is rejected.
+      expect((await req(`/admin/stores/${id}/claim-window`, { method: 'PATCH', body: JSON.stringify({ minutes: 5 }) }, await adminToken())).status).toBe(400)
+      // ADMIN sets a valid override.
+      const set = await req(`/admin/stores/${id}/claim-window`, { method: 'PATCH', body: JSON.stringify({ minutes: 4320 }) }, await adminToken())
+      expect(set.status).toBe(200)
+      expect(await set.json()).toMatchObject({ postDeliveryClaimWindowMinutes: 4320 })
+      // null clears back to platform default.
+      const cleared = await req(`/admin/stores/${id}/claim-window`, { method: 'PATCH', body: JSON.stringify({ minutes: null }) }, await adminToken())
+      expect(await cleared.json()).toMatchObject({ postDeliveryClaimWindowMinutes: null })
+    })
+  })
 })

@@ -25,7 +25,7 @@ export const uploadOrphanScanState = pgTable(
   (t) => [
     check(
       'upload_orphan_scan_scope_valid',
-      sql`${t.scope} in ('PUBLIC_LOGOS_V1', 'PUBLIC_PRODUCTS_V1', 'PRIVATE_RETURN_EVIDENCE_V1')`,
+      sql`${t.scope} in ('PUBLIC_LOGOS_V1', 'PUBLIC_PRODUCTS_V1', 'PRIVATE_RETURN_EVIDENCE_V1', 'PRIVATE_INCIDENT_EVIDENCE_V1')`,
     ),
     check(
       'upload_orphan_scan_last_failure_bounded',

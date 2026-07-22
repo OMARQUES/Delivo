@@ -17,4 +17,25 @@ describe('AdminSettingsView handoff setting', () => {
     await toggle.setValue(false); await wrapper.get('form').trigger('submit.prevent'); await flushPromises()
     expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).generalPoolPickupProofRequired).toBe(false)
   })
+
+  it('sends incident timer overrides, defaulting empty inputs to null', async () => {
+    const withTimers = {
+      ...settings,
+      itemClaimWindowMinutes: null, incidentStoreResponseMinutes: null, routeChangeResponseMinutes: null,
+      deliveryContactMinutes: null, driverNoShowMinutes: null,
+    }
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify(withTimers)))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...withTimers, driverNoShowMinutes: 7 })))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mount(AdminSettingsView); await flushPromises()
+    // Only set one timer; the rest stay empty and must serialize as null.
+    const noShow = wrapper.findAll('input[type="number"]').at(-1)!
+    await noShow.setValue(7)
+    await wrapper.get('form').trigger('submit.prevent'); await flushPromises()
+    const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))
+    expect(body.driverNoShowMinutes).toBe(7)
+    expect(body.itemClaimWindowMinutes).toBeNull()
+    expect(body.routeChangeResponseMinutes).toBeNull()
+  })
 })

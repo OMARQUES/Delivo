@@ -39,6 +39,12 @@ export type Env = PlatformBindings & {
   PUBLIC_MEDIA_QUOTA_BYTES?: string
   /** SEC-UPLOAD-01: quota privada de evidência por Store em bytes (ausente = 5 GiB; inválido = fail closed). */
   PRIVATE_EVIDENCE_QUOTA_BYTES?: string
+  /**
+   * OPS-EXCEPTIONS-01: geofence enforcement switch for incident location proofs.
+   * Resolver semantics: absent => true; production => true regardless of value;
+   * 'false' is honored only in local/staging. Never disables enforcement in production.
+   */
+  INCIDENT_GEOFENCE_ENFORCEMENT?: string
 }
 
 export type AppContext = {
