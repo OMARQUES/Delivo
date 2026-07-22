@@ -2602,6 +2602,12 @@ incident may stop unsafe work immediately without waiting for ADMIN.
 order is already `DELIVERED`. Such a claim uses the incident lifecycle and never
 reopens or rewinds `OrderStatus`; it must define a bounded claim window, affected
 items/quantities, Store response, payment-specific restitution, and ADMIN dispute path.
+Customer item claims may attach zero through three private photos. Photos are optional for
+all three reasons because missing-item cases often have no meaningful image and the claim
+must not depend on camera access. Any attachment uses the same canonical WebP upload limits,
+private audited access, quota/race cleanup, and 90-day post-closure retention approved for
+incident evidence; only the authoring Customer, owning Store, and authorized ADMIN may read
+it. Evidence presence or absence never independently authorizes a refund.
 The post-delivery claim window has a platform default of 10 minutes in test/staging and
 60 minutes in production, plus an ADMIN-controlled per-Store override for business types
 with different operational needs (for example food versus pharmacy). Store cannot edit
