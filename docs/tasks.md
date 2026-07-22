@@ -2216,6 +2216,29 @@ the API output to `.logs/api-dev.log`; `tail -f` is optional and not part of sta
 Corrective task closed. The broader `FLOW-COMMS-01` retains its own staging/retention
 evidence boundary.
 
+### FLOW-COMMS-LOC-02 — Location sharing in order chat
+
+**Status:** `PROPOSED`
+**Priority:** P1 after `OPS-EXCEPTIONS-01` and the location contracts of `DSP-LIVE-02`.
+**Objective:** let an authorized Customer, Store, or assigned Driver share a deliberate
+current-location message in the correct order conversation to resolve address and handoff
+problems without exposing location outside that order/channel.
+**Scope:** one-time current-location sharing comparable to a map pin, explicit consent,
+precision/freshness labels, bounded retention, safe map/deep-link rendering, Push without
+coordinates, Driver-generation revocation, and Customer/Store/Driver channel authorization.
+Continuous live-location sharing, background tracking, marketing analytics, and automatic
+order/address mutation are excluded unless a later approved plan extends the task.
+**Dependencies:** `FLOW-COMMS-01`, `OPS-EXCEPTIONS-01`, `DSP-LIVE-02`, privacy/retention
+rules, and a map provider decision.
+**Governing decision:** location is user-controlled evidence/context only; it cannot by
+itself confirm arrival, handoff, delivery, address replacement, payment, or refund. API
+state and explicit authorized commands remain authoritative.
+**Acceptance criteria:** pending design. At minimum, cross-order/tenant/generation access,
+stale/spoofed/over-precise coordinates, retention purge, revoked Driver access, duplicate
+send, generic Push, and no-coordinate logging require tests.
+**Verification evidence:** future idea recorded on 2026-07-22; no implementation is
+authorized.
+
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 
 **Status:** `PROPOSED`
@@ -2662,18 +2685,21 @@ Driver route-change response has its own global ADMIN setting: 2 minutes in test
 5 minutes in production, configurable from 1 through 15 minutes. The effective deadline
 is snapshotted per proposal; timeout is a refusal and follows the same release/return/
 redispatch rules. It must not reuse the unrelated item-amendment response setting.
-`CUSTOMER_UNAVAILABLE` may be opened only by the assigned Driver in `OUT_FOR_DELIVERY`
-after an explicit, idempotent “arrived at Customer address” command. GPS proximity is not
-required until `DSP-LIVE-02`; timestamp/actor/order are audited. Customer receives generic
-Push and may declare availability, closing the incident and resuming handoff. The response
-window is global ADMIN configuration: 2 minutes test/staging, 10 minutes production,
-allowed 1–30 minutes and snapshotted on open. Expiry atomically produces
-`DELIVERY_FAILED`, return obligation, payment disposition, and the existing Driver pay/
-return compensation conditional on confirmed return; no ADMIN availability is required.
-`WRONG_ADDRESS` is not a route-correction negotiation. Assigned Driver may report it only
-after Customer-arrival/contact attempts in `OUT_FOR_DELIVERY`; it immediately produces
-`DELIVERY_FAILED` and the normal return obligation. The proactive delayed-address-change
-flow above is the Customer's opportunity to prevent this outcome before a failed attempt.
+`CUSTOMER_UNAVAILABLE` and `WRONG_ADDRESS` may be opened only by the assigned Driver in
+`OUT_FOR_DELIVERY` after an explicit, idempotent “arrived at Customer destination” command.
+This task adds a one-time foreground geofence proof against the immutable active-leg
+destination; continuous/background tracking remains in `DSP-LIVE-02`. Server audits the
+bounded location proof without placing coordinates in Push/logs. Customer receives generic
+Push and the Customer–Driver chat remains available. Driver cannot fail the attempt until
+the approved 10-minute production contact window expires. If Customer sends no message in
+that channel during the window, failure produces `DELIVERY_FAILED`, no automatic refund,
+and a required return; Store proceeds are released only through the corresponding
+financial/return disposition and Driver earns existing delivery/return compensation. If
+Customer did message during the window but Driver still returns, the system opens/escalates
+an ADMIN review with authorized conversation access and holds Store proceeds; ADMIN decides
+refund versus no refund. Message content is never interpreted automatically. If the parties
+resolve the problem, Driver closes the incident and resumes handoff. The proactive delayed-
+address-change flow above remains the Customer's opportunity to prevent a failed attempt.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
