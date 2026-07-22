@@ -2610,7 +2610,16 @@ zero pay + release) with Driver/Store routes and tests. Remaining within Task 5:
 interrupted-route/cargo rescue (QR/six-digit transfer + proximity + custody generation,
 batch rescue, source-unavailable half-fee), damaged-cargo (mandatory evidence, Store
 accept/contest/timeout, waiver, no Driver debit), and removal of the generic `OTHER`
-delivery-failure path. Remaining: rest of Task 5, then Tasks 6–8.
+delivery-failure path.
+Task 5 continued — DRIVER_CANNOT_CONTINUE (pre-pickup zero-pay release; post-custody
+mutually exclusive Store-return-vs-rescue with the first path frozen; interrupted Driver
+paid zero in all modes), GOODS_DAMAGED_IN_TRANSIT (atomic open + mandatory first evidence,
+Store proceeds held, Store accept→correction / contest→ADMIN, never a Driver debit), and
+`OTHER` removed from `DELIVERY_FAIL_REASONS` (support-only Other cannot mutate the order).
+Remaining within Task 5: rescue TRANSFER lifecycle (accept/arrive, one-time QR/six-digit +
+proximity + custody-generation flip, batch rescue, source-unavailable 50% half-fee) — the
+rescue run is opened by cannot-continue; its transfer needs a small migration + reuse of the
+handoff HMAC primitives. Then Tasks 6–8.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

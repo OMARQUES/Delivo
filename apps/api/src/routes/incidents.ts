@@ -4,14 +4,17 @@ import { z } from 'zod'
 import { desc, eq } from 'drizzle-orm'
 import type { AppContext } from '../env'
 import {
+  CannotContinueSchema,
   CorrectionRunCreateSchema,
   CustomerArrivalSchema,
+  DamageCategorySchema,
   DelayedAddressChangeSchema,
   DeliveryAttemptSchema,
   DriverNoShowSchema,
   IncidentDisputeSchema,
   ItemClaimCreateSchema,
   ProactiveCorrectionSchema,
+  RequestKeySchema,
   StoreRespondClaimSchema,
   resolveGeofenceEnforcement,
 } from '@delivery/shared'
@@ -34,6 +37,7 @@ import {
   openDeliveryAttempt,
 } from '../services/delivery-attempt-incident.service'
 import { openDriverNoShow } from '../services/driver-no-show.service'
+import { cannotContinue, openDamageIncident } from '../services/cargo-recovery.service'
 import { projectIncidentForCustomer } from '../services/incident-projection.service'
 import {
   IncidentEvidenceError,
@@ -255,6 +259,58 @@ incidentRoutes.post('/driver/orders/:orderId/incidents/delivery-attempt', async 
     orderId, driverUserId: c.get('auth')!.sub, reason: body.reason, note: body.note ?? null, requestId: body.requestId, appEnv: c.env.APP_ENV,
   }).catch(mapError)
   return c.json({ incidentId: incident.id, type: incident.type, state: incident.state, outcome: incident.outcome }, 201)
+})
+
+incidentRoutes.post('/driver/orders/:orderId/incidents/cannot-continue', async (c) => {
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const body = await parseJson(c, CannotContinueSchema)
+  const result = await cannotContinue(c.get('db'), {
+    orderId, driverUserId: c.get('auth')!.sub, recoveryMode: body.recoveryMode, note: body.note ?? null,
+    requestId: body.requestId, appEnv: c.env.APP_ENV,
+  }).catch(mapError)
+  return c.json({ incidentId: result.incident.id, path: result.path }, 201)
+})
+
+// Driver damage report — multipart: mandatory first photo (raw image body) + category +
+// requestId (query). Normalizes then atomically opens the incident with the first evidence row.
+incidentRoutes.post('/driver/orders/:orderId/incidents/damage', async (c) => {
+  const orderId = c.req.param('orderId')
+  if (!UUID.safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
+  const category = DamageCategorySchema.safeParse(c.req.query('category'))
+  const requestId = RequestKeySchema.safeParse(c.req.query('requestId'))
+  if (!category.success || !requestId.success) throw new HTTPException(400, { message: 'Categoria e requestId obrigatórios' })
+  const noteRaw = c.req.query('note')
+  const declaredType = c.req.header('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (!DECLARED_IMAGE_TYPES.includes(declaredType)) throw new HTTPException(400, { message: 'Envie uma imagem JPEG, PNG ou WebP válida (obrigatória)' })
+  if (Number(c.req.header('Content-Length') ?? 0) > EVIDENCE_MAX_SIZE_BYTES) throw new HTTPException(413, { message: 'A imagem excede os limites permitidos' })
+
+  await consumeAll(c, [POLICIES.returnUploadIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+  const bytes = await readLimitedArrayBuffer(c.req.raw, EVIDENCE_MAX_SIZE_BYTES, 'A imagem excede os limites permitidos', 413)
+  const processor = createCloudflareImageProcessor(c.env.IMAGES)
+  const normalized = await normalizeUserImage({ processor, kind: 'INCIDENT_EVIDENCE', declaredContentType: declaredType, rawBytes: bytes })
+    .catch((e: unknown) => { if (e instanceof UploadError) throw new HTTPException(e.status, { message: e.message }); throw e })
+
+  const objectKey = createUploadObjectKey('INCIDENT_EVIDENCE', crypto.randomUUID())
+  try {
+    await c.env.EVIDENCE_BUCKET.put(objectKey, normalized.bytes, { httpMetadata: { contentType: normalized.contentType } })
+  } catch {
+    throw new HTTPException(503, { message: 'Não foi possível salvar a imagem — tente novamente' })
+  }
+  try {
+    const { incident } = await openDamageIncident(c.get('db'), {
+      orderId, driverUserId: c.get('auth')!.sub, category: category.data, note: noteRaw ?? null,
+      evidenceObjectKey: objectKey, evidenceSizeBytes: normalized.sizeBytes, evidenceContentType: normalized.contentType,
+      requestId: requestId.data, appEnv: c.env.APP_ENV,
+    })
+    return c.json({ incidentId: incident.id, state: incident.state }, 201)
+  } catch (e) {
+    await deleteNewObjectIfDefinitelyUnreferenced({ db: c.get('db'), bucket: c.env.EVIDENCE_BUCKET, kind: 'INCIDENT_EVIDENCE', key: objectKey })
+    if (e instanceof IncidentError) throw new HTTPException(e.status, { message: JSON.stringify({ error: e.message, code: e.code }) })
+    if (e instanceof UploadError) throw new HTTPException(e.status, { message: e.message })
+    console.error('damage incident open failed', { errorClass: e instanceof Error ? e.name : typeof e })
+    throw new HTTPException(500, { message: 'Internal Server Error' })
+  }
 })
 
 incidentRoutes.use('/driver/route-changes/*', authMiddleware, requireRole('DRIVER'))
