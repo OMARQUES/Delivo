@@ -2745,6 +2745,14 @@ or made unfit during transit, the Driver submits private photo evidence through 
 central upload-security boundary. Store may accept the evidence/loss and start a corrective
 redelivery under the same commercial order, or contest it for ADMIN resolution. No client
 assertion alone settles financial liability or marks delivery/return complete.
+Customer resolution never waits for a new Driver-liability collection mechanism: Store
+provisionally funds replacement/refund and any corrective freight. Accepting the evidence
+records Store-assumed loss. If Store contests, ADMIN determines whether the evidence proves
+damage and records responsibility as `STORE` or `DRIVER`. A `DRIVER` finding is immutable,
+auditable input for onboarding/finance policy but creates no automatic Driver debit in this
+task because the system has neither contractual recovery rules nor an authoritative product
+cost basis; charging frozen retail price could overcompensate Store. Customer still receives
+the decided operational remedy, and the interrupted Driver continues to earn zero.
 An intact-cargo rescue opens a general-pool offer automatically so recovery does not wait
 for Store action. Store and Customer receive generic notifications. Until a rescue Driver
 accepts, Store may atomically retarget the offer to `OWN` or `SPECIFIC`; acceptance freezes
