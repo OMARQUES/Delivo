@@ -21,9 +21,11 @@ const SECRET = 'mensagem-super-secreta-que-nao-pode-vazar'
 let storeId: string
 let storeOwnerId: string
 let customerId: string
+let driverId: string
 let adminId: string
 let customerActor: CommActor
 let storeActor: CommActor
+let driverActor: CommActor
 
 beforeAll(migrateTestDb)
 beforeEach(async () => {
@@ -32,10 +34,12 @@ beforeEach(async () => {
   storeId = store.id
   storeOwnerId = store.ownerUserId
   customerId = (await createVerifiedTestUser({ name: 'Ana', email: 'ana@comms-push.test', role: 'CUSTOMER' })).id
+  driverId = (await createVerifiedTestUser({ name: 'Bob', email: 'bob@comms-push.test', role: 'DRIVER' })).id
   adminId = (await createVerifiedTestUser({ name: 'Adm', email: 'adm@comms-push.test', role: 'ADMIN' })).id
   customerActor = { userId: customerId, role: 'CUSTOMER', storeId: null }
   storeActor = { userId: storeOwnerId, role: 'STORE', storeId }
-  for (const [userId, client] of [[customerId, 'CUSTOMER_WEB'], [storeOwnerId, 'STORE_WEB'], [adminId, 'ADMIN_WEB']] as const) {
+  driverActor = { userId: driverId, role: 'DRIVER', storeId: null }
+  for (const [userId, client] of [[customerId, 'CUSTOMER_WEB'], [storeOwnerId, 'STORE_WEB'], [driverId, 'DRIVER_WEB'], [adminId, 'ADMIN_WEB']] as const) {
     await testDb.insert(pushDevices).values({ userId, client, installationId: `inst-${userId}`, targetId: `fid-${userId}` })
   }
 })
@@ -48,6 +52,20 @@ async function makeOrderWithChannel() {
   }).returning()
   const [c] = await testDb.insert(orderConversations).values({ orderId: o!.id, kind: 'CUSTOMER_STORE' }).returning()
   return { orderId: o!.id, conversationId: c!.id }
+}
+
+async function makeOrderWithDriverChannels() {
+  const generation = KEY()
+  const [o] = await testDb.insert(orders).values({
+    storeId, customerId, driverId, communicationDriverGeneration: generation,
+    status: 'PREPARING', fulfillment: 'DELIVERY', paymentMethod: 'CASH',
+    subtotalCents: 3000, deliveryFeeCents: 500, totalCents: 3500, idempotencyKey: KEY(),
+  }).returning()
+  const channels = await testDb.insert(orderConversations).values([
+    { orderId: o!.id, kind: 'CUSTOMER_DRIVER', driverUserId: driverId, driverGeneration: generation, driverAccess: 'ACTIVE' },
+    { orderId: o!.id, kind: 'STORE_DRIVER', driverUserId: driverId, driverGeneration: generation, driverAccess: 'ACTIVE' },
+  ]).returning()
+  return { orderId: o!.id, customerDriverId: channels[0]!.id, storeDriverId: channels[1]!.id }
 }
 const outboxFor = (orderId: string) => testDb.select().from(pushOutbox).where(eq(pushOutbox.orderId, orderId))
 
@@ -76,6 +94,23 @@ describe('communication push enqueue', () => {
     expect(payload.data.path).toBe(`/loja/pedidos/${orderId}/conversas`)
     expect(payload.data.tag).toBe(`store-conversation:CONVERSATION:${conversationId}`)
     expect(JSON.stringify(payload)).not.toContain(SECRET)
+  })
+
+  it('routes each Driver channel only to its other participant and identifies its conversation', async () => {
+    const { orderId, customerDriverId, storeDriverId } = await makeOrderWithDriverChannels()
+
+    await sendChannelMessage(testDb, customerActor, orderId, 'CUSTOMER_DRIVER', { clientMessageId: KEY(), text: 'mensagem para entregador' }, NOW)
+    let rows = await outboxFor(orderId)
+    expect(rows.map((row) => ({ recipient: row.recipientUserId, referenceId: row.referenceId })))
+      .toEqual([{ recipient: driverId, referenceId: customerDriverId }])
+
+    await testDb.delete(pushOutbox).where(eq(pushOutbox.orderId, orderId))
+    await sendChannelMessage(testDb, driverActor, orderId, 'STORE_DRIVER', { clientMessageId: KEY(), text: 'mensagem para loja' }, NOW)
+    rows = await outboxFor(orderId)
+    expect(rows.map((row) => ({ recipient: row.recipientUserId, referenceId: row.referenceId })))
+      .toEqual([{ recipient: storeOwnerId, referenceId: storeDriverId }])
+
+    expect(rows.every((row) => row.recipientUserId !== customerId && row.recipientUserId !== driverId)).toBe(true)
   })
 
   it('on escalation, alerts ADMIN queue and the other participant, excluding the opener', async () => {

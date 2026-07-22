@@ -19,6 +19,8 @@ const loadingOlder = ref(false)
 const sending = ref(false)
 const closing = ref(false)
 const length = computed(() => Array.from(draft.value.trim().normalize('NFC')).length)
+const noteLength = computed(() => Array.from(note.value.trim().normalize('NFC')).length)
+const noteValid = computed(() => noteLength.value >= 10 && noteLength.value <= 1_000)
 const push = webPushFor('ADMIN')
 let coordinator: AdaptiveRefreshController | undefined
 let disposeHealth: (() => void) | undefined
@@ -57,9 +59,9 @@ async function send() {
   finally { sending.value = false }
 }
 async function close() {
-  const size = Array.from(note.value.trim().normalize('NFC')).length
-  if (closing.value || size < 10 || size > 1_000) return
+  if (closing.value || !noteValid.value) return
   closing.value = true
+  error.value = ''; status.value = ''
   try { await closeEscalation(id.value, crypto.randomUUID(), resolution.value, note.value); status.value = 'Atendimento encerrado.'; await coordinator?.refresh() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao encerrar' }
   finally { closing.value = false }
@@ -90,10 +92,12 @@ onBeforeUnmount(() => { coordinator?.dispose(); disposeHealth?.(); window.remove
       <label for="support-message">Mensagem</label><textarea id="support-message" v-model="draft" class="w-full border" />
       <button type="submit" :disabled="sending || length < 1 || length > 1000">Enviar</button>
     </form>
-    <form v-if="detail?.status === 'OPEN'" class="space-y-2 border-t pt-3" @submit.prevent="close">
+    <form v-if="detail?.status === 'OPEN'" data-testid="close-support-form" class="space-y-2 border-t pt-3" @submit.prevent="close">
       <label for="support-resolution">Resolução</label><select id="support-resolution" v-model="resolution"><option v-for="code in SUPPORT_RESOLUTION_CODES" :key="code">{{ code }}</option></select>
-      <label for="support-note">Nota interna</label><textarea id="support-note" v-model="note" class="w-full border" />
-      <button type="submit" :disabled="closing">Encerrar</button>
+      <label for="support-note">Nota interna</label>
+      <textarea id="support-note" v-model="note" class="w-full border" required aria-describedby="support-note-limit" />
+      <small id="support-note-limit">Mínimo 10 caracteres · {{ noteLength }}/1000</small>
+      <button data-testid="close-support" type="submit" :disabled="closing || !noteValid">{{ closing ? 'Encerrando…' : 'Encerrar' }}</button>
     </form>
     <p aria-live="polite">{{ status }}</p>
   </main>

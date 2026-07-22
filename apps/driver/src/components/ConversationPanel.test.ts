@@ -41,3 +41,26 @@ it('clears revoked channels without retrying their message endpoint', async () =
   expect(wrapper.text()).toContain('Nenhuma mensagem')
   wrapper.unmount()
 })
+
+it('identifies Customer and Store channels and highlights the selected peer', async () => {
+  mocks.listChannels.mockResolvedValueOnce([
+    { kind: 'CUSTOMER_DRIVER', writable: true, unreadCount: 1, lastMessageAt: null, escalationOpen: false },
+    { kind: 'STORE_DRIVER', writable: true, unreadCount: 0, lastMessageAt: null, escalationOpen: false },
+  ])
+  const wrapper = mount(ConversationPanel, { props: { orderId: 'order-1' } })
+  await flushPromises()
+
+  const customer = wrapper.get('[data-testid="driver-channel-CUSTOMER_DRIVER"]')
+  const store = wrapper.get('[data-testid="driver-channel-STORE_DRIVER"]')
+  expect(customer.text()).toContain('Cliente')
+  expect(store.text()).toContain('Loja')
+  expect(wrapper.text()).toContain('Conversa com: Cliente')
+  expect(customer.classes()).toContain('bg-black')
+
+  await store.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Conversa com: Loja')
+  expect(store.classes()).toContain('bg-black')
+  expect(customer.classes()).not.toContain('bg-black')
+  wrapper.unmount()
+})

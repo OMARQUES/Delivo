@@ -94,7 +94,8 @@ async function load(ctx: RefreshRunContext): Promise<void> {
 
 function onCustomerPush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string; orderId?: string }>).detail
-  if (detail?.topic === 'customer-orders' && detail.orderId === route.params.orderId) void refresh()
+  if ((detail?.topic === 'customer-orders' || detail?.topic === 'order-conversations')
+    && detail.orderId === route.params.orderId) void refresh()
 }
 
 onMounted(() => {

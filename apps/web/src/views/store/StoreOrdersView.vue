@@ -217,7 +217,7 @@ function onHistoryToggle(event: Event) {
 
 function onStorePush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string }>).detail
-  if (detail?.topic === 'store-orders') void refresh()
+  if (detail?.topic === 'store-orders' || detail?.topic === 'order-conversations') void refresh()
 }
 
 onMounted(() => {

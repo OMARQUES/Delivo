@@ -11,6 +11,7 @@ const draft = ref(''); const error = ref(''); const status = ref(''); const send
 const loadingOlder = ref(false); const openingEscalation = ref(false)
 const escalationText = ref(''); const escalationReason = ref<(typeof SUPPORT_ESCALATION_REASONS)[number]>('ORDER_DELAY'); const showEscalation = ref(false)
 const active = computed(() => channels.value.find((channel) => channel.kind === activeKind.value) ?? null)
+const activeLabel = computed(() => activeKind.value ? labels[activeKind.value] : '')
 const draftLength = computed(() => Array.from(draft.value.trim().normalize('NFC')).length)
 const escalationLength = computed(() => Array.from(escalationText.value.trim().normalize('NFC')).length)
 let coordinator: AdaptiveRefreshController | undefined; let disposeHealth: (() => void) | undefined
@@ -38,7 +39,8 @@ onBeforeUnmount(() => { coordinator?.dispose(); disposeHealth?.(); window.remove
 <template>
   <section class="space-y-3" aria-label="Conversas do pedido">
     <p role="note" class="rounded bg-yellow-50 p-2 text-sm">Não compartilhe telefone, e-mail, senhas, dados de pagamento ou códigos.</p>
-    <div class="flex flex-wrap gap-2" role="tablist"><button v-for="channel in channels" :key="channel.kind" type="button" role="tab" :aria-selected="channel.kind === activeKind" class="rounded border p-2" @click="select(channel.kind)">{{ labels[channel.kind] }}<span v-if="channel.unreadCount"> ({{ channel.unreadCount }})</span></button></div>
+    <div class="flex flex-wrap gap-2" role="tablist"><button v-for="channel in channels" :key="channel.kind" type="button" role="tab" :aria-selected="channel.kind === activeKind" :data-testid="`driver-channel-${channel.kind}`" class="rounded border p-2" :class="{ 'bg-black text-white': channel.kind === activeKind }" @click="select(channel.kind)">{{ labels[channel.kind] }}<span v-if="channel.unreadCount"> ({{ channel.unreadCount }})</span></button></div>
+    <h2 v-if="activeLabel" class="font-semibold" aria-live="polite">Conversa com: {{ activeLabel }}</h2>
     <p v-if="error" role="alert">{{ error }} <button type="button" class="underline" @click="refresh">Tentar novamente</button></p>
     <button v-if="nextCursor" type="button" class="underline" :disabled="loadingOlder" @click="older">Carregar mensagens anteriores</button>
     <ul class="space-y-2"><li v-for="message in messages" :key="message.id" class="rounded border p-2"><strong>{{ message.own ? 'Você' : message.senderRole }}</strong><p class="whitespace-pre-wrap break-words">{{ message.purged ? 'Conteúdo removido' : message.text }}</p></li><li v-if="messages.length === 0">Nenhuma mensagem.</li></ul>

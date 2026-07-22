@@ -33,6 +33,18 @@ pnpm --filter @delivery/api db:migrate
 
 Equivalem a `pnpm --filter @delivery/<app> dev`.
 
+`pnpm dev:api` continua exibindo a saída no terminal e também salva a execução
+atual em `.logs/api-dev.log`. Ao iniciar novamente, a execução anterior é copiada
+para `.logs/api-dev.previous.log`. Os arquivos são locais, ignorados pelo Git e
+podem ser acompanhados em outro terminal com:
+
+```bash
+tail -f .logs/api-dev.log
+```
+
+O arquivo contém a mesma saída operacional do terminal. Não o publique nem cole
+seu conteúdo integral sem antes revisar identificadores e dados de teste.
+
 ## URLs úteis (web)
 
 - Loja / cardápio: http://localhost:5173/loja/cardapio

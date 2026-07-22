@@ -13,6 +13,7 @@ describe('MyOrdersView push convergence', () => {
     mocks.api
       .mockResolvedValueOnce([])
       .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+      .mockResolvedValue([])
     const wrapper = mount(MyOrdersView, {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, CustomerPushControl: true } },
     })
@@ -26,6 +27,9 @@ describe('MyOrdersView push convergence', () => {
 
     release([])
     await flushPromises()
+    window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'order-conversations' } }))
+    await flushPromises()
+    expect(mocks.api).toHaveBeenCalledTimes(3)
     wrapper.unmount()
   })
 })

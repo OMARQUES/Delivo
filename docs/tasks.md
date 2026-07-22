@@ -2172,6 +2172,47 @@ implementation plan written. Implementation underway on `feat/order-communicatio
 - Remaining before `DONE`: manual multi-role local/staging smoke recorded without
   message content/PII. Status stays `PARTIAL` until that evidence exists.
 
+### FLOW-COMMS-COR-01 — Chat reliability and local API diagnostics
+
+**Status:** `PARTIAL`
+**Priority:** P0; blocks closure of `FLOW-COMMS-01`.
+**Objective:** correct the failed ADMIN close action, make chat Push/refresh reliable
+for Customer and Driver, identify Driver channel peers unambiguously, and persist the
+complete local API development log for reproducible diagnostics.
+**Scope:** focused fixes to the existing communication API/UI/Push wiring; explicit
+Customer/Store labels in Driver channel navigation; a Git-ignored local log written by
+the canonical `pnpm dev:api` command while preserving terminal output; focused tests and
+call-volume inspection support. No new chat capability, polling redesign, provider
+change, deploy, database reset, or message-content logging.
+**Dependencies:** `FLOW-COMMS-01`, existing event-first Push/fallback coordinator, and
+current sanitized API logging rules.
+**Governing decisions:** Push remains generic and carries no message content or PII;
+foreground state is refreshed from the authorized API; local file capture may contain
+only the same sanitized process output already shown in the terminal and must never be
+committed. The smallest correction consistent with current project patterns is required.
+**Acceptance criteria:** ADMIN can close an open escalation exactly once and sees a
+stable closed state; Customer and Driver receive the correct conversation refresh event
+without cross-tenant/channel leakage; Driver tabs say whether the peer is Customer or
+Store; stale async refresh cannot overwrite a newer channel; `pnpm dev:api` writes and
+rotates/truncates a predictable ignored log while still streaming output to the terminal
+and propagating the child exit status; automated regressions cover each root cause.
+**Verification evidence (2026-07-22):** root causes were: the ADMIN close form silently
+ignored an internal note below the existing 10-code-point backend minimum; Customer
+Push ownership ended when the order screen unmounted before entering chat; operational
+Customer/Store/Driver views ignored the existing `order-conversations` refresh topic;
+and Driver channel selection had no visible selected-peer state. The focused correction
+adds explicit close validation/status, keeps Customer Push active on the chat route,
+converges the existing conversation event into operational refresh coordinators, and
+labels/highlights Driver peer channels without changing backend authorization or message
+content. Backend regression proves exact Customer–Driver and Store–Driver Push recipients
+and conversation references. `pnpm dev:api` now tees stdout/stderr to the private,
+Git-ignored `.logs/api-dev.log`, preserves one prior run, and propagates child failures.
+Focused gates: API 7/7, Web 17/17, Driver 7/7, log capture and mode `0600` PASS. Full
+gate: Shared 228/228, API 1404/1404, Web 142/142, Driver 59/59; typecheck, lint, build,
+and `git diff --check` PASS. No deploy, provider mutation, or database reset occurred.
+Status remains `PARTIAL` until the user repeats the multi-role ADMIN/Customer/Store/Driver
+manual chat and Push smoke.
+
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 
 **Status:** `PROPOSED`

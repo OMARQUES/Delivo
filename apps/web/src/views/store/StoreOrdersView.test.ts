@@ -65,6 +65,9 @@ it('renders from one operational snapshot and coalesces a push burst into one ac
   window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'store-drivers' } }))
   await flushPromises()
   expect(api).toHaveBeenCalledTimes(3)
+  window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'order-conversations' } }))
+  await flushPromises()
+  expect(api).toHaveBeenCalledTimes(4)
   wrapper.unmount()
 })
 

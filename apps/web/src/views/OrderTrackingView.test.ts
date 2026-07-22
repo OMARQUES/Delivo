@@ -82,6 +82,13 @@ describe('OrderTrackingView online cancellation', () => {
     expect(mocks.api).toHaveBeenCalledTimes(2)
     release(baseOrder)
     await flushPromises()
+    window.dispatchEvent(new CustomEvent('delivery:push', {
+      detail: { topic: 'order-conversations', orderId: 'order-1' },
+    }))
+    await flushPromises()
+    // The earlier burst drains one trailing authoritative refresh, then the
+    // conversation event adds one more refresh.
+    expect(mocks.api).toHaveBeenCalledTimes(4)
     wrapper.unmount()
   })
 

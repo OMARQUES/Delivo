@@ -152,7 +152,7 @@ function onHistoryToggle(event: Event) {
 
 function onPush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string }>).detail
-  if (detail?.topic === 'driver-deliveries') void refresh()
+  if (detail?.topic === 'driver-deliveries' || detail?.topic === 'order-conversations') void refresh()
 }
 
 onMounted(() => {

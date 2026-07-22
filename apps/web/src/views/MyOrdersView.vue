@@ -26,7 +26,7 @@ function load(): Promise<void> {
 
 function onPush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string }>).detail
-  if (detail?.topic === 'customer-orders') void load()
+  if (detail?.topic === 'customer-orders' || detail?.topic === 'order-conversations') void load()
 }
 
 onMounted(() => {

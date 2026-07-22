@@ -14,14 +14,16 @@ beforeEach(() => {
   apiBlob.mockResolvedValue(new Blob(['evidence'], { type: 'image/jpeg' }))
   vi.stubEnv('VITE_DISABLE_POLLING', 'true')
 })
-it('loads hot active+returns once and refreshes only for driver-deliveries', async () => {
+it('loads hot active+returns once and refreshes for deliveries and conversation badges', async () => {
   const wrapper = mount(DeliveriesView); await flushPromises(); expect(api).toHaveBeenCalledTimes(1)
   expect(api).toHaveBeenCalledWith('/driver/deliveries/operations')
   expect(api.mock.calls.some(([path]) => path.includes('scope=done'))).toBe(false)
   window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'driver-deliveries' } })); await flushPromises()
   expect(api).toHaveBeenCalledTimes(2)
   window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'driver-offers' } })); await flushPromises()
-  expect(api).toHaveBeenCalledTimes(2); wrapper.unmount()
+  expect(api).toHaveBeenCalledTimes(2)
+  window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'order-conversations' } })); await flushPromises()
+  expect(api).toHaveBeenCalledTimes(3); wrapper.unmount()
 })
 
 it('loads completed history lazily only when its disclosure opens', async () => {
