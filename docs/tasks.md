@@ -2658,6 +2658,10 @@ address. If Driver already has custody, the normal return obligation, compensati
 confirmation finish before a replacement Driver may collect. Customer retains immediate
 delayed-cancellation eligibility throughout; cancel racing proposal, return, or redispatch
 must converge without duplicate work, pay, refund, or return.
+Driver route-change response has its own global ADMIN setting: 2 minutes in test/staging,
+5 minutes in production, configurable from 1 through 15 minutes. The effective deadline
+is snapshotted per proposal; timeout is a refusal and follows the same release/return/
+redispatch rules. It must not reuse the unrelated item-amendment response setting.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
