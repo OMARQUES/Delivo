@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { SUPPORT_RESOLUTION_CODES } from '@delivery/shared'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { createAdaptiveRefresh, operationalPollingEnabled, operationalPollingIntervalMs, SUPPORT_RESOLUTION_CODES, type AdaptiveRefreshController, type RefreshRunContext } from '@delivery/shared'
 import { useRoute } from 'vue-router'
 import { closeEscalation, getEscalation, getEscalationMessages, markEscalationRead, replyEscalation, type ConversationMessage, type SupportQueueItem } from '../../lib/conversations'
+import { webPushFor } from '../../lib/push'
 
 const route = useRoute()
 const id = computed(() => String(route.params.escalationId))
@@ -14,29 +15,39 @@ const resolution = ref<(typeof SUPPORT_RESOLUTION_CODES)[number]>('RESOLVED')
 const error = ref('')
 const status = ref('')
 const length = computed(() => Array.from(draft.value.trim().normalize('NFC')).length)
+const push = webPushFor('ADMIN')
+let coordinator: AdaptiveRefreshController | undefined
+let disposeHealth: (() => void) | undefined
 
-async function load() {
+async function load(ctx?: RefreshRunContext) {
   try {
     const nextDetail = await getEscalation(id.value)
+    if (ctx?.isStale()) return
     detail.value = nextDetail; error.value = ''
     if (nextDetail.status !== 'OPEN') { messages.value = []; return }
     const page = await getEscalationMessages(id.value)
+    if (ctx?.isStale()) return
     messages.value = page.messages
     if (document.visibilityState === 'visible' && page.messages.at(-1)) await markEscalationRead(id.value, page.messages.at(-1)!.id)
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Erro ao carregar atendimento' }
 }
 async function send() {
   if (length.value < 1 || length.value > 1_000) return
-  try { await replyEscalation(id.value, crypto.randomUUID(), draft.value); draft.value = ''; status.value = 'Mensagem enviada.'; await load() }
+  try { await replyEscalation(id.value, crypto.randomUUID(), draft.value); draft.value = ''; status.value = 'Mensagem enviada.'; await coordinator?.refresh() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao enviar' }
 }
 async function close() {
   const size = Array.from(note.value.trim().normalize('NFC')).length
   if (size < 10 || size > 1_000) return
-  try { await closeEscalation(id.value, crypto.randomUUID(), resolution.value, note.value); status.value = 'Atendimento encerrado.'; await load() }
+  try { await closeEscalation(id.value, crypto.randomUUID(), resolution.value, note.value); status.value = 'Atendimento encerrado.'; await coordinator?.refresh() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao encerrar' }
 }
-onMounted(() => { void load() })
+function onPush(event: Event) { const detail = (event as CustomEvent<{ topic?: string }>).detail; if (detail?.topic === 'support-queue') void coordinator?.refresh() }
+onMounted(() => {
+  coordinator = createAdaptiveRefresh({ load: (ctx) => load(ctx), intervalMs: operationalPollingIntervalMs(import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS), pollingEnabled: operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING), pushHealth: () => push.health() })
+  void coordinator.start(); disposeHealth = push.subscribeHealth(() => coordinator?.syncHealth()); window.addEventListener('delivery:push', onPush)
+})
+onBeforeUnmount(() => { coordinator?.dispose(); disposeHealth?.(); window.removeEventListener('delivery:push', onPush) })
 </script>
 
 <template>

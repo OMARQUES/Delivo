@@ -2086,7 +2086,7 @@ functional flows are implemented and validated.
 
 ### FLOW-COMMS-01 — Order communication and operational support
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P0 before a real multi-store pilot.
 **Objective:** let Customer, Store, and assigned Driver resolve an active-order
 problem without exposing personal contact data.
@@ -2156,8 +2156,14 @@ implementation plan written. Implementation underway on `feat/order-communicatio
   inert text/XSS regressions; event-first refresh with no new timer; set-based unread
   badges on hot/cold order surfaces. Focused UI/guard/Push tests 29/29; API lifecycle/
   dispatch/support 41/41; API/Web/Driver/shared typechecks and diff check clean.
-- Remaining: Task 6 full gate, migration-from-zero recheck, sanitized runbook, and
-  manual multi-role smoke. No deploy/reset/provider mutation authorized or executed.
+- Task 6 local gate complete: Shared 228/228, API 1395/1395, Web 139/139,
+  Driver 57/57; `pnpm typecheck`, `pnpm lint`, `pnpm build`, staging Web/Driver
+  builds, three Wrangler dry-runs, and `git diff --check` pass. A disposable DB
+  applied all 44 migrations from zero and exposed all four communication tables plus
+  `orders.communication_driver_generation`; it was deleted afterward. Sanitized
+  smoke runbook added. No deploy/provider mutation executed.
+- Remaining before `DONE`: manual multi-role local/staging smoke recorded without
+  message content/PII. Status stays `PARTIAL` until that evidence exists.
 
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 

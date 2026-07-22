@@ -5,6 +5,7 @@ import { listEscalations, type SupportQueueItem } from '../../lib/conversations'
 import { webPushFor } from '../../lib/push'
 
 const items = ref<SupportQueueItem[]>([])
+const nextCursor = ref<string | null>(null)
 const statusFilter = ref<'OPEN' | 'CLOSED'>('OPEN')
 const error = ref('')
 const pushStatus = ref('')
@@ -15,10 +16,15 @@ let disposeHealth: (() => void) | undefined
 async function load(ctx: RefreshRunContext) {
   try {
     const page = await listEscalations(statusFilter.value)
-    if (!ctx.isStale()) { items.value = page.items; error.value = '' }
+    if (!ctx.isStale()) { items.value = page.items; nextCursor.value = page.nextCursor; error.value = '' }
   } catch (cause) { if (!ctx.isStale()) error.value = cause instanceof Error ? cause.message : 'Erro ao carregar atendimentos' }
 }
 function refresh() { return coordinator?.refresh() ?? Promise.resolve() }
+async function loadOlder() {
+  if (!nextCursor.value) return
+  try { const page = await listEscalations(statusFilter.value, nextCursor.value); items.value.push(...page.items); nextCursor.value = page.nextCursor }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Erro ao carregar mais atendimentos' }
+}
 async function enableAlerts() {
   const result = await push.enable().catch(() => 'registration-failed' as const)
   pushStatus.value = result === 'ok' ? 'Alertas ativados.' : 'Não foi possível ativar alertas.'
@@ -59,5 +65,6 @@ onBeforeUnmount(() => { coordinator?.dispose(); disposeHealth?.(); window.remove
       </li>
       <li v-if="items.length === 0">Nenhum atendimento.</li>
     </ul>
+    <button v-if="nextCursor" type="button" class="underline" @click="loadOlder">Carregar mais</button>
   </main>
 </template>
