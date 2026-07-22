@@ -2689,7 +2689,11 @@ redispatch rules. It must not reuse the unrelated item-amendment response settin
 `OUT_FOR_DELIVERY` after an explicit, idempotent “arrived at Customer destination” command.
 This task adds a one-time foreground geofence proof against the immutable active-leg
 destination; continuous/background tracking remains in `DSP-LIVE-02`. Server audits the
-bounded location proof without placing coordinates in Push/logs. Customer receives generic
+bounded location proof without placing coordinates in Push/logs. Arrival requires distance
+at most 200 metres, a location sample no older than 60 seconds, and reported accuracy at
+most 100 metres. Missing/imprecise/out-of-radius location fails closed: Driver may request
+an audited support override but cannot independently start a no-refund failure countdown.
+Customer receives generic
 Push and the Customer–Driver chat remains available. Driver cannot fail the attempt until
 the approved 10-minute production contact window expires. If Customer sends no message in
 that channel during the window, failure produces `DELIVERY_FAILED`, no automatic refund,
