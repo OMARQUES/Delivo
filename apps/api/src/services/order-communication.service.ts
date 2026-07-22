@@ -1,0 +1,506 @@
+import { and, desc, eq, inArray, isNull, lt, notExists, sql } from 'drizzle-orm'
+import { isTerminal, type OrderStatus } from '@delivery/shared/constants'
+import { normalizeMessageText, type OrderConversationKind } from '@delivery/shared'
+import type { Db, DbTransaction } from '../db/client'
+import { orderConversationReads, orderConversations, orderMessages, orderSupportEscalations, orders } from '../db/schema'
+
+// FLOW-COMMS-01: authorization, messaging, reads, and unread counts. Authorization is
+// resolved purely from database state and rechecked under row locks inside every write.
+// Unknown, revoked, cross-tenant, wrong-generation, and guessed combinations all fail with
+// the same NotFound so the API never reveals that another channel exists. This service never
+// calls order/payment/dispatch services and never mutates order or financial rows.
+
+const DAY_MS = 24 * 60 * 60 * 1000
+export const COMMS_RETENTION_DAYS = 90
+export const COMMS_ESCALATION_WINDOW_DAYS = 30
+
+export type CommActor = {
+  userId: string
+  role: 'CUSTOMER' | 'STORE' | 'DRIVER' | 'ADMIN'
+  storeId: string | null
+}
+
+export class OrderCommunicationError extends Error {
+  constructor(
+    message: string,
+    public status: 400 | 403 | 404 | 409 = 404,
+  ) {
+    super(message)
+    this.name = 'OrderCommunicationError'
+  }
+}
+
+function notFound(): never {
+  // Uniform response for every unauthorized / non-existent / hidden combination.
+  throw new OrderCommunicationError('Conversa não encontrada', 404)
+}
+
+export type ChannelSummary = {
+  kind: OrderConversationKind
+  writable: boolean
+  unreadCount: number
+  lastMessageAt: string | null
+  escalationOpen: boolean
+}
+
+export type HistoryMessage = {
+  id: string
+  senderRole: string
+  own: boolean
+  text: string | null
+  purged: boolean
+  createdAt: string
+}
+
+type Exec = Db | DbTransaction
+
+type OrderRow = {
+  id: string
+  storeId: string
+  customerId: string
+  status: OrderStatus
+  returnPendingAt: Date | null
+  returnConfirmedBy: string | null
+}
+
+type ConversationRow = typeof orderConversations.$inferSelect
+
+type ResolvedChannel = {
+  order: OrderRow
+  conversation: ConversationRow
+  writable: boolean
+  escalationOpen: boolean
+}
+
+const CUSTOMER_KINDS: OrderConversationKind[] = ['CUSTOMER_STORE', 'CUSTOMER_DRIVER']
+const STORE_KINDS: OrderConversationKind[] = ['CUSTOMER_STORE', 'STORE_DRIVER']
+const DRIVER_KINDS: OrderConversationKind[] = ['CUSTOMER_DRIVER', 'STORE_DRIVER']
+
+function allowedKinds(role: CommActor['role']): OrderConversationKind[] {
+  if (role === 'CUSTOMER') return CUSTOMER_KINDS
+  if (role === 'STORE') return STORE_KINDS
+  if (role === 'DRIVER') return DRIVER_KINDS
+  return ['CUSTOMER_STORE', 'CUSTOMER_DRIVER', 'STORE_DRIVER'] // ADMIN gated by open escalation
+}
+
+async function loadOrder(exec: Exec, orderId: string, lock: boolean): Promise<OrderRow | null> {
+  const base = exec
+    .select({
+      id: orders.id,
+      storeId: orders.storeId,
+      customerId: orders.customerId,
+      status: orders.status,
+      returnPendingAt: orders.returnPendingAt,
+      returnConfirmedBy: orders.returnConfirmedBy,
+    })
+    .from(orders)
+    .where(eq(orders.id, orderId))
+    .limit(1)
+  const [row] = await (lock ? base.for('update') : base)
+  return (row as OrderRow) ?? null
+}
+
+async function escalationOpenFor(exec: Exec, conversationId: string): Promise<boolean> {
+  const [row] = await exec
+    .select({ one: sql`1` })
+    .from(orderSupportEscalations)
+    .where(and(eq(orderSupportEscalations.conversationId, conversationId), eq(orderSupportEscalations.status, 'OPEN')))
+    .limit(1)
+  return Boolean(row)
+}
+
+/** Resolve one channel for an actor from DB state, or fail with a uniform NotFound. */
+async function authorizeChannel(
+  exec: Exec,
+  actor: CommActor,
+  orderId: string,
+  kind: OrderConversationKind,
+  now: Date,
+  opts: { lock?: boolean } = {},
+): Promise<ResolvedChannel> {
+  if (!allowedKinds(actor.role).includes(kind)) notFound()
+
+  const order = await loadOrder(exec, orderId, opts.lock ?? false)
+  if (!order) notFound()
+
+  // Tenant gate for participants (ADMIN is gated by an open escalation instead).
+  if (actor.role === 'CUSTOMER' && actor.userId !== order.customerId) notFound()
+  if (actor.role === 'STORE' && (!actor.storeId || actor.storeId !== order.storeId)) notFound()
+
+  const lockConv = opts.lock ?? false
+  let conversation: ConversationRow | undefined
+
+  if (actor.role === 'ADMIN') {
+    // ADMIN reaches a channel only through an open escalation on that exact conversation.
+    const q = exec
+      .select()
+      .from(orderConversations)
+      .innerJoin(orderSupportEscalations, eq(orderSupportEscalations.conversationId, orderConversations.id))
+      .where(and(
+        eq(orderConversations.orderId, orderId),
+        eq(orderConversations.kind, kind),
+        eq(orderSupportEscalations.status, 'OPEN'),
+      ))
+      .limit(1)
+    const [row] = await (lockConv ? q.for('update') : q)
+    conversation = row?.order_conversations
+    if (!conversation) notFound()
+    return { order, conversation, writable: true, escalationOpen: true }
+  }
+
+  if (kind === 'CUSTOMER_STORE') {
+    const q = exec.select().from(orderConversations)
+      .where(and(eq(orderConversations.orderId, orderId), eq(orderConversations.kind, kind)))
+      .limit(1)
+    const [row] = await (lockConv ? q.for('update') : q)
+    conversation = row
+  } else {
+    // Driver channel accessible to a participant: the current ACTIVE or the retained one.
+    const q = exec.select().from(orderConversations)
+      .where(and(
+        eq(orderConversations.orderId, orderId),
+        eq(orderConversations.kind, kind),
+        inArray(orderConversations.driverAccess, ['ACTIVE', 'TERMINAL_RETAINED']),
+      ))
+      .limit(1)
+    const [row] = await (lockConv ? q.for('update') : q)
+    conversation = row
+  }
+  if (!conversation) notFound()
+
+  // Driver identity binds to the specific generation's participant.
+  if (actor.role === 'DRIVER' && conversation.driverUserId !== actor.userId) notFound()
+
+  // A retained Driver channel is readable only within the 90-day retention window.
+  if (
+    conversation.driverAccess === 'TERMINAL_RETAINED'
+    && conversation.terminalAt
+    && now.getTime() - conversation.terminalAt.getTime() > COMMS_RETENTION_DAYS * DAY_MS
+  ) {
+    notFound()
+  }
+
+  const escalationOpen = await escalationOpenFor(exec, conversation.id)
+  const terminal = conversation.terminalAt != null || isTerminal(order.status)
+
+  let writable: boolean
+  if (escalationOpen) {
+    writable = true
+  } else if (!terminal) {
+    writable = true
+  } else if (
+    kind === 'STORE_DRIVER'
+    && order.returnPendingAt != null
+    && order.returnConfirmedBy == null
+  ) {
+    writable = true // pending-return exception keeps only STORE_DRIVER writable
+  } else {
+    writable = false
+  }
+
+  return { order, conversation, writable, escalationOpen }
+}
+
+async function unreadForConversations(exec: Exec, actorUserId: string, conversationIds: string[]): Promise<Map<string, number>> {
+  const map = new Map<string, number>()
+  if (conversationIds.length === 0) return map
+  const rows = (await exec.execute(sql`
+    select c.id as conversation_id, count(m.id)::int as unread
+    from order_conversations c
+    left join order_conversation_reads r on r.conversation_id = c.id and r.user_id = ${actorUserId}
+    join order_messages m on m.conversation_id = c.id
+      and m.sequence > coalesce(r.last_read_sequence, 0)
+      and m.sender_user_id <> ${actorUserId}
+    where c.id in (${sql.join(conversationIds.map((id) => sql`${id}`), sql`, `)})
+    group by c.id
+  `)) as unknown as Array<{ conversation_id: string; unread: number }>
+  for (const row of rows) map.set(row.conversation_id, Number(row.unread))
+  return map
+}
+
+async function lastMessageAtFor(exec: Exec, conversationIds: string[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>()
+  if (conversationIds.length === 0) return map
+  const rows = (await exec.execute(sql`
+    select conversation_id, max(created_at) as last_at
+    from order_messages
+    where conversation_id in (${sql.join(conversationIds.map((id) => sql`${id}`), sql`, `)})
+    group by conversation_id
+  `)) as unknown as Array<{ conversation_id: string; last_at: string | Date }>
+  for (const row of rows) map.set(row.conversation_id, new Date(row.last_at).toISOString())
+  return map
+}
+
+export async function listAccessibleChannels(db: Db, actor: CommActor, orderId: string, now: Date): Promise<ChannelSummary[]> {
+  const resolved: ResolvedChannel[] = []
+  for (const kind of allowedKinds(actor.role)) {
+    try {
+      resolved.push(await authorizeChannel(db, actor, orderId, kind, now))
+    } catch (error) {
+      if (error instanceof OrderCommunicationError && error.status === 404) continue
+      throw error
+    }
+  }
+  if (resolved.length === 0) return []
+  const ids = resolved.map((r) => r.conversation.id)
+  const [unread, lastAt] = await Promise.all([
+    unreadForConversations(db, actor.userId, ids),
+    lastMessageAtFor(db, ids),
+  ])
+  return resolved.map((r) => ({
+    kind: r.conversation.kind,
+    writable: r.writable,
+    unreadCount: unread.get(r.conversation.id) ?? 0,
+    lastMessageAt: lastAt.get(r.conversation.id) ?? null,
+    escalationOpen: r.escalationOpen,
+  }))
+}
+
+// --- Opaque keyset cursor over the monotonic sequence ---
+
+function encodeCursor(sequence: number): string {
+  return btoa(`s:${sequence}`).replace(/=+$/, '')
+}
+function decodeCursor(cursor: string): number {
+  try {
+    const raw = atob(cursor)
+    const match = /^s:(\d+)$/.exec(raw)
+    if (!match) throw new Error('bad cursor')
+    return Number(match[1])
+  } catch {
+    throw new OrderCommunicationError('Cursor inválido', 400)
+  }
+}
+
+function toHistoryMessage(row: typeof orderMessages.$inferSelect, actorUserId: string): HistoryMessage {
+  return {
+    id: row.id,
+    senderRole: row.senderRole,
+    own: row.senderUserId === actorUserId,
+    text: row.content,
+    purged: row.contentPurgedAt != null,
+    createdAt: row.createdAt.toISOString(),
+  }
+}
+
+export async function getChannelHistory(
+  db: Db,
+  actor: CommActor,
+  orderId: string,
+  kind: OrderConversationKind,
+  query: { limit: number; cursor?: string },
+  now: Date,
+): Promise<{ messages: HistoryMessage[]; nextCursor: string | null }> {
+  const { conversation } = await authorizeChannel(db, actor, orderId, kind, now)
+  const conditions = [eq(orderMessages.conversationId, conversation.id)]
+  if (query.cursor) conditions.push(lt(orderMessages.sequence, decodeCursor(query.cursor)))
+  const rows = await db
+    .select()
+    .from(orderMessages)
+    .where(and(...conditions))
+    .orderBy(desc(orderMessages.sequence))
+    .limit(query.limit)
+  const hasMore = rows.length === query.limit
+  const nextCursor = hasMore ? encodeCursor(rows[rows.length - 1]!.sequence) : null
+  const messages = rows.reverse().map((row) => toHistoryMessage(row, actor.userId))
+  return { messages, nextCursor }
+}
+
+export async function sendChannelMessage(
+  db: Db,
+  actor: CommActor,
+  orderId: string,
+  kind: OrderConversationKind,
+  input: { clientMessageId: string; text: string },
+  now: Date,
+): Promise<{ message: HistoryMessage; created: boolean }> {
+  const normalized = normalizeMessageText(input.text)
+  if (!normalized.ok || normalized.codePoints < 1) {
+    throw new OrderCommunicationError('Mensagem inválida', 400)
+  }
+  const text = normalized.text
+
+  return db.transaction(async (tx) => {
+    // Re-authorize under the order + conversation row locks.
+    const { conversation, writable } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: true })
+    if (!writable) throw new OrderCommunicationError('Canal somente leitura', 409)
+
+    // ON CONFLICT DO NOTHING keeps the transaction valid on a duplicate key (a raised
+    // unique violation would poison the surrounding transaction). A concurrent duplicate
+    // blocks on the conflicting key until the winner commits, then converges here.
+    const inserted = await tx.insert(orderMessages).values({
+      conversationId: conversation.id,
+      senderUserId: actor.userId,
+      senderRole: actor.role,
+      content: text,
+      clientMessageId: input.clientMessageId,
+    }).onConflictDoNothing({
+      target: [orderMessages.conversationId, orderMessages.senderUserId, orderMessages.clientMessageId],
+    }).returning()
+    if (inserted.length > 0) return { message: toHistoryMessage(inserted[0]!, actor.userId), created: true }
+
+    // Idempotent replay: same key. Exact same normalized text (or already purged) converges;
+    // a different body is a conflict.
+    const [existing] = await tx.select().from(orderMessages).where(and(
+      eq(orderMessages.conversationId, conversation.id),
+      eq(orderMessages.senderUserId, actor.userId),
+      eq(orderMessages.clientMessageId, input.clientMessageId),
+    )).limit(1)
+    if (!existing) throw new OrderCommunicationError('Falha ao registrar mensagem', 409)
+    if (existing.content != null && existing.content !== text) {
+      throw new OrderCommunicationError('clientMessageId já usado com outro conteúdo', 409)
+    }
+    return { message: toHistoryMessage(existing, actor.userId), created: false }
+  })
+}
+
+export async function markChannelRead(
+  db: Db,
+  actor: CommActor,
+  orderId: string,
+  kind: OrderConversationKind,
+  messageId: string,
+  now: Date,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: false })
+    const [message] = await tx
+      .select({ id: orderMessages.id, sequence: orderMessages.sequence, conversationId: orderMessages.conversationId })
+      .from(orderMessages)
+      .where(eq(orderMessages.id, messageId))
+      .limit(1)
+    // The message must belong to the resolved channel; otherwise nothing is revealed.
+    if (!message || message.conversationId !== conversation.id) notFound()
+
+    await tx
+      .insert(orderConversationReads)
+      .values({ conversationId: conversation.id, userId: actor.userId, lastReadSequence: message.sequence, updatedAt: now })
+      .onConflictDoUpdate({
+        target: [orderConversationReads.conversationId, orderConversationReads.userId],
+        set: {
+          lastReadSequence: sql`greatest(${orderConversationReads.lastReadSequence}, excluded.last_read_sequence)`,
+          updatedAt: now,
+        },
+      })
+  })
+}
+
+/**
+ * Set-based unread counts per order for the actor's accessible, non-revoked channels.
+ * One grouped query — never a correlated query per order. ADMIN unread is served by the
+ * support-queue path, not here.
+ */
+export async function unreadCountsByOrder(
+  db: Db,
+  actor: CommActor,
+  orderIds: string[],
+  now: Date,
+): Promise<Record<string, number>> {
+  void now
+  if (orderIds.length === 0 || actor.role === 'ADMIN') return {}
+
+  let visibility
+  if (actor.role === 'CUSTOMER') {
+    visibility = sql`o.customer_id = ${actor.userId} and c.kind in ('CUSTOMER_STORE','CUSTOMER_DRIVER') and (c.driver_access is null or c.driver_access <> 'REVOKED')`
+  } else if (actor.role === 'STORE') {
+    if (!actor.storeId) return {}
+    visibility = sql`o.store_id = ${actor.storeId} and c.kind in ('CUSTOMER_STORE','STORE_DRIVER') and (c.driver_access is null or c.driver_access <> 'REVOKED')`
+  } else {
+    visibility = sql`c.driver_user_id = ${actor.userId} and c.kind in ('CUSTOMER_DRIVER','STORE_DRIVER') and c.driver_access <> 'REVOKED'`
+  }
+
+  const rows = (await db.execute(sql`
+    select o.id as order_id, count(m.id)::int as unread
+    from orders o
+    join order_conversations c on c.order_id = o.id
+    left join order_conversation_reads r on r.conversation_id = c.id and r.user_id = ${actor.userId}
+    join order_messages m on m.conversation_id = c.id
+      and m.sequence > coalesce(r.last_read_sequence, 0)
+      and m.sender_user_id <> ${actor.userId}
+    where o.id in (${sql.join(orderIds.map((id) => sql`${id}`), sql`, `)})
+      and ${visibility}
+    group by o.id
+  `)) as unknown as Array<{ order_id: string; unread: number }>
+
+  const result: Record<string, number> = {}
+  for (const row of rows) result[row.order_id] = Number(row.unread)
+  return result
+}
+
+// --- Lifecycle hooks: called inside the order lifecycle transactions ---------
+// These create, revoke, and retire channels atomically with the order/assignment
+// mutation that causes them. They never perform Push or external I/O.
+
+/** Idempotently open the CUSTOMER_STORE channel when the order first becomes Store-visible. */
+export async function ensureCustomerStoreConversation(tx: DbTransaction, orderId: string): Promise<void> {
+  await tx.insert(orderConversations).values({ orderId, kind: 'CUSTOMER_STORE' }).onConflictDoNothing()
+}
+
+/**
+ * Open both Driver channels for a new assignment with a fresh communication generation,
+ * set atomically on the order. A retry (generation already set) converges without minting
+ * a new generation or duplicating channels. The order row is locked to serialize concurrent
+ * assignment attempts.
+ */
+export async function openDriverConversations(tx: DbTransaction, orderId: string, driverUserId: string, now: Date): Promise<void> {
+  void now
+  const [order] = await tx
+    .select({ gen: orders.communicationDriverGeneration })
+    .from(orders)
+    .where(eq(orders.id, orderId))
+    .for('update')
+  if (!order) throw new OrderCommunicationError('Pedido não encontrado', 404)
+  if (order.gen != null) return // assignment already recorded — retry converges
+  const generation = crypto.randomUUID()
+  await tx.update(orders).set({ communicationDriverGeneration: generation }).where(eq(orders.id, orderId))
+  await tx.insert(orderConversations).values([
+    { orderId, kind: 'CUSTOMER_DRIVER', driverUserId, driverGeneration: generation, driverAccess: 'ACTIVE' },
+    { orderId, kind: 'STORE_DRIVER', driverUserId, driverGeneration: generation, driverAccess: 'ACTIVE' },
+  ]).onConflictDoNothing()
+}
+
+/**
+ * Ordinary pre-terminal release/reassignment: revoke the current Driver channels and clear
+ * the order generation atomically. Any open escalation is intentionally left OPEN so ADMIN
+ * retains audit access; no participant can reopen a REVOKED channel.
+ */
+export async function revokeDriverConversations(tx: DbTransaction, orderId: string, reason: string, now: Date): Promise<void> {
+  await tx
+    .update(orderConversations)
+    .set({ driverAccess: 'REVOKED', accessEndedAt: now, accessEndedReason: reason })
+    .where(and(eq(orderConversations.orderId, orderId), eq(orderConversations.driverAccess, 'ACTIVE')))
+  await tx.update(orders).set({ communicationDriverGeneration: null }).where(eq(orders.id, orderId))
+}
+
+/**
+ * Terminal transition: retain the final assigned Driver's channels read-only, mark every
+ * channel terminal, and set the 90-day purge anchor — except channels with an OPEN escalation,
+ * whose expiry stays paused until the escalation closes and recomputes it.
+ */
+export async function markOrderConversationsTerminal(tx: DbTransaction, orderId: string, now: Date): Promise<void> {
+  await tx
+    .update(orderConversations)
+    .set({ driverAccess: 'TERMINAL_RETAINED' })
+    .where(and(eq(orderConversations.orderId, orderId), eq(orderConversations.driverAccess, 'ACTIVE')))
+  await tx
+    .update(orderConversations)
+    .set({ terminalAt: now })
+    .where(and(eq(orderConversations.orderId, orderId), isNull(orderConversations.terminalAt)))
+  const purgeAfter = new Date(now.getTime() + COMMS_RETENTION_DAYS * DAY_MS)
+  await tx
+    .update(orderConversations)
+    .set({ purgeAfter })
+    .where(and(
+      eq(orderConversations.orderId, orderId),
+      isNull(orderConversations.purgeAfter),
+      notExists(
+        tx
+          .select({ one: sql`1` })
+          .from(orderSupportEscalations)
+          .where(and(
+            eq(orderSupportEscalations.conversationId, orderConversations.id),
+            eq(orderSupportEscalations.status, 'OPEN'),
+          )),
+      ),
+    ))
+}

@@ -13,6 +13,7 @@ import {
   invalidatePickupAssignment,
   snapshotOrderPickupAssignment,
 } from './pickup-handoff.service'
+import { markOrderConversationsTerminal, openDriverConversations, revokeDriverConversations } from './order-communication.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class DispatchError extends Error {
@@ -151,6 +152,7 @@ export async function acceptDelivery(db: Db, driverUserId: string, orderId: stri
     )).returning({ id: orders.id, status: orders.status })
     if (!accepted) throw new DispatchError('Pedido já foi pego ou não está disponível', 409)
     await snapshotOrderPickupAssignment(tx, orderId, 'GENERAL_POOL', new Date())
+    await openDriverConversations(tx, orderId, driverUserId, new Date())
     const occurrenceId = await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador aceitou a entrega')
     await enqueueOrderPushEvent(tx, {
       kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
@@ -176,6 +178,7 @@ export async function releaseDelivery(db: Db, driverUserId: string, orderId: str
       .returning({ id: orders.id, status: orders.status })
     if (rows.length === 0) throw new DispatchError('Não é possível liberar esta entrega', 409)
     await invalidatePickupAssignment(tx, { orderId }, new Date())
+    await revokeDriverConversations(tx, orderId, 'DRIVER_RELEASED', new Date())
     const occurrenceId = await addEvent(tx, orderId, rows[0]!.status, 'DRIVER', driverUserId, 'entregador liberou a entrega')
     await enqueueOrderPushEvent(tx, {
       kind: 'DRIVER_RELEASED_ASSIGNMENT', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
@@ -251,6 +254,7 @@ export async function acceptShiftDelivery(db: Db, driverUserId: string, orderId:
     )).returning({ id: orders.id, status: orders.status })
     if (!accepted) throw new DispatchError('Pedido já foi pego ou não está disponível para este turno', 409)
     await snapshotOrderPickupAssignment(tx, orderId, 'SHIFT', new Date())
+    await openDriverConversations(tx, orderId, driverUserId, new Date())
     const occurrenceId = await addEvent(tx, orderId, accepted.status, 'DRIVER', driverUserId, 'entregador próprio aceitou a entrega')
     await enqueueOrderPushEvent(tx, {
       kind: 'DRIVER_ASSIGNED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,
@@ -333,6 +337,7 @@ export async function storeReleaseDriver(db: Db, storeId: string, orderId: strin
     )).returning()
     if (!released) throw new DispatchError('Pedido mudou — recarregue', 409)
     await invalidatePickupAssignment(tx, { orderId }, new Date())
+    await revokeDriverConversations(tx, orderId, 'PARTICIPANT_REASSIGNED', new Date())
     await recordHalfFee(tx, { orderId, storeId, driverUserId: releasedDriverId, amountCents: halfFee })
     const occurrenceId = await addEvent(
       tx, orderId, nextStatus, 'STORE', actorId,
@@ -370,6 +375,7 @@ export async function failDelivery(
     )).returning()
     if (!updated) throw new DispatchError('Pedido não está em rota', 409)
     await createReturnObligation(tx, { order: updated, reason: 'DELIVERY_FAILED', now })
+    await markOrderConversationsTerminal(tx, orderId, now)
     const occurrenceId = await addEvent(tx, orderId, 'DELIVERY_FAILED', 'DRIVER', driverUserId, input.note ?? input.reason)
     await enqueueOrderPushEvent(tx, {
       kind: 'DELIVERY_FAILED', occurrenceId, orderId, audiences: ['CUSTOMER', 'STORE'], actorUserId: driverUserId,

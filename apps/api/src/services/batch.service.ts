@@ -6,6 +6,7 @@ import { ensureDriverProfile, getDriverProfile } from './dispatch.service'
 import { getActiveShift } from './shift.service'
 import { addEvent } from './order-events'
 import { invalidatePickupAssignment, snapshotBatchPickupAssignment } from './pickup-handoff.service'
+import { openDriverConversations, revokeDriverConversations } from './order-communication.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverOfferPush, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class BatchError extends Error {
@@ -306,6 +307,7 @@ export async function acceptBatch(db: Db, driverUserId: string, batchId: string)
     if (assigned.length === 0) throw new BatchError('Pacote sem pedidos ativos', 409)
     await snapshotBatchPickupAssignment(tx, batchId, activeShift ? 'SHIFT' : 'GENERAL_POOL', now)
     for (const order of assigned) {
+      await openDriverConversations(tx, order.id, driverUserId, now)
       const occurrenceId = await addEvent(tx, order.id, order.status, 'DRIVER', driverUserId, 'entregador aceitou o pacote')
       await enqueueOrderPushEvent(tx, {
         kind: 'DRIVER_ASSIGNED', occurrenceId, orderId: order.id,
@@ -341,7 +343,9 @@ export async function releaseBatch(db: Db, driverUserId: string, batchId: string
       .returning()
     if (!updated) throw new BatchError('Pacote mudou — recarregue', 409)
     await invalidatePickupAssignment(tx, { batchId }, new Date())
+    const releaseNow = new Date()
     for (const order of released) {
+      await revokeDriverConversations(tx, order.id, 'DRIVER_RELEASED', releaseNow)
       const occurrenceId = await addEvent(tx, order.id, order.status, 'DRIVER', driverUserId, 'entregador liberou o pacote')
       await enqueueOrderPushEvent(tx, {
         kind: 'DRIVER_RELEASED_ASSIGNMENT', occurrenceId, orderId: order.id,

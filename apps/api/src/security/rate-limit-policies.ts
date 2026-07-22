@@ -77,6 +77,12 @@ export const POLICIES = Object.freeze({
   returnUploadDriverDay: policy({ scope: 'return-upload-driver-day', subjectKind: 'opaque', limit: 30, windowMs: DAY, retentionMs: 2 * DAY }),
   returnUploadIpHour: policy({ scope: 'return-upload-ip-hour', subjectKind: 'opaque', limit: 50, windowMs: HOUR, retentionMs: DAY }),
 
+  // FLOW-COMMS-01: per-sender message limits. Subjects stay opaque (never message content).
+  // The channel subject is consumed only after the channel is resolved and authorized.
+  orderMessageSendChannelMinute: policy({ scope: 'order-message-send-channel-minute', subjectKind: 'opaque', limit: 20, windowMs: MINUTE, retentionMs: HOUR }),
+  orderMessageSendGlobalMinute: policy({ scope: 'order-message-send-global-minute', subjectKind: 'opaque', limit: 60, windowMs: MINUTE, retentionMs: HOUR }),
+  orderEscalationOpenPrincipalHour: policy({ scope: 'order-escalation-open-principal-hour', subjectKind: 'opaque', limit: 20, windowMs: HOUR, retentionMs: DAY }),
+
   // ORDER-HANDOFF-02: handoff endpoints. Subjects stay opaque (never a code/token/PIN).
   handoffProfileChangePrincipalHour: policy({ scope: 'handoff-profile-change-principal-hour', subjectKind: 'opaque', limit: 10, windowMs: HOUR, retentionMs: DAY }),
   handoffProfileChangeIpHour: policy({ scope: 'handoff-profile-change-ip-hour', subjectKind: 'opaque', limit: 30, windowMs: HOUR, retentionMs: DAY }),

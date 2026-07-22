@@ -101,6 +101,9 @@ describe('rate limit policies', () => {
       handoffCodeSubmitIpMinute: { scope: 'handoff-code-submit-ip-minute', limit: 120, windowMs: 60_000, retentionMs: 3_600_000 },
       handoffCustomerConfirmPrincipalHour: { scope: 'handoff-customer-confirm-principal-hour', limit: 20, windowMs: 3_600_000, retentionMs: 86_400_000 },
       handoffAdminOverridePrincipalHour: { scope: 'handoff-admin-override-principal-hour', limit: 20, windowMs: 3_600_000, retentionMs: 86_400_000 },
+      orderMessageSendChannelMinute: { scope: 'order-message-send-channel-minute', limit: 20, windowMs: 60_000, retentionMs: 3_600_000 },
+      orderMessageSendGlobalMinute: { scope: 'order-message-send-global-minute', limit: 60, windowMs: 60_000, retentionMs: 3_600_000 },
+      orderEscalationOpenPrincipalHour: { scope: 'order-escalation-open-principal-hour', limit: 20, windowMs: 3_600_000, retentionMs: 86_400_000 },
     })
 
     expect(Object.entries(POLICIES)
@@ -114,7 +117,7 @@ describe('rate limit policies', () => {
         'loginFailureIdentity15Minutes',
         'loginFailureIdentityHour',
       ])
-    expect(Object.values(POLICIES).filter((value) => value.subjectKind === 'opaque')).toHaveLength(36)
+    expect(Object.values(POLICIES).filter((value) => value.subjectKind === 'opaque')).toHaveLength(39)
 
     expect(Object.isFrozen(POLICIES)).toBe(true)
     for (const policy of Object.values(POLICIES)) {

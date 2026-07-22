@@ -4,6 +4,7 @@ import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db, DbTransaction } from '../db/client'
 import { driverShifts, handoffCodeAttempts, orderHandoffEvents, orders, users } from '../db/schema'
 import { addEvent } from './order-events'
+import { markOrderConversationsTerminal } from './order-communication.service'
 import { recordOrderLedger } from './finance.service'
 import { deriveCustomerHandoffCode, timingSafeEqual } from '../security/handoff-crypto'
 import { enqueueOrderPushEvent } from '../push/enqueue.service'
@@ -64,6 +65,8 @@ async function applyDelivered(
     .where(and(eq(orders.id, order.id), eq(orders.status, fromStatus)))
     .returning()
   if (!delivered) throw new HandoffCompletionError('Pedido não está no estado esperado — recarregue', 409)
+  // FLOW-COMMS-01: delivery is terminal — retain the final Driver read-only, freeze channels.
+  await markOrderConversationsTerminal(tx, order.id, new Date())
   const occurrenceId = await addEvent(tx, order.id, 'DELIVERED', actor.role, actor.userId)
   await enqueueOrderPushEvent(tx, {
     kind: 'ORDER_DELIVERED', occurrenceId, orderId: order.id, audiences: ['CUSTOMER', 'STORE'], actorUserId: actor.userId ?? undefined,

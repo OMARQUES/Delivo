@@ -9,6 +9,7 @@ import { enqueueOrderPaymentDisposition } from './payment.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { resolveCancelledDriverDisposition } from './driver-cancellation-disposition.service'
 import { invalidatePickupAssignment, rotateBatchPickupGeneration } from './pickup-handoff.service'
+import { markOrderConversationsTerminal } from './order-communication.service'
 import { enqueueDriverOfferInvalidation, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export type CancellationActor =
@@ -118,6 +119,8 @@ async function cancelWithCanonicalLocks(
   // ORDER-HANDOFF-02: a cancelled order's pickup proof is invalidated. If it left an
   // accepted batch with members remaining, rotate the batch generation and kill its QR.
   await invalidatePickupAssignment(tx, { orderId: order.id }, input.now)
+  // FLOW-COMMS-01: cancellation is terminal — retain the final Driver read-only, freeze channels.
+  await markOrderConversationsTerminal(tx, order.id, input.now)
   if (expectedBatchId) {
     const [remaining] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.batchId, expectedBatchId)).limit(1)
     if (!remaining) {

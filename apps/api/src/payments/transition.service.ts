@@ -7,6 +7,7 @@ import { ensureCancelledOrderPaymentDisposition } from '../services/payment.serv
 import { getPlatformSettings } from '../services/platform-settings.service'
 import { cancelLockedOrder } from '../services/order-cancellation.service'
 import { addEvent } from '../services/order-events'
+import { ensureCustomerStoreConversation } from '../services/order-communication.service'
 import { enqueueOrderPushEvent, enqueueStoreOrderAvailable } from '../push/enqueue.service'
 
 type DbTransaction = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -120,6 +121,8 @@ export async function applyProviderSnapshotInTransaction(tx: DbTransaction, paym
           storeAcceptanceDeadlineAt: new Date(now.getTime() + settings.storeAcceptanceTimeoutMinutes * 60_000),
           updatedAt: now,
         }).where(and(eq(orders.id, order.id), eq(orders.status, 'AWAITING_PAYMENT')))
+        // Online order becomes Store-visible on payment release → open the Customer↔Store channel.
+        await ensureCustomerStoreConversation(tx, order.id)
         occurrenceId = await event(tx, order.id, 'PENDING', 'pagamento confirmado')
         await enqueueStoreOrderAvailable(tx, {
           occurrenceId, orderId: order.id, visibleAt: now,

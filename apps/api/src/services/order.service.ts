@@ -29,6 +29,7 @@ import { ONLINE_PAYMENT_EXPIRATION_MS } from '../payments/constants'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { addEvent } from './order-events'
+import { ensureCustomerStoreConversation } from './order-communication.service'
 import { listReturnEvidenceDescriptors } from './return.service'
 import { enqueueStoreOrderAvailable } from '../push/enqueue.service'
 
@@ -268,6 +269,10 @@ export async function createOrder(
       }
 
       const occurrenceId = await addEvent(tx, order.id, initialStatus, 'CUSTOMER', customerId)
+      if (!isOnline) {
+        // Offline orders are Store-visible on creation → open the Customer↔Store channel atomically.
+        await ensureCustomerStoreConversation(tx, order.id)
+      }
       if (!isOnline && order.storeAcceptanceDeadlineAt) {
         await enqueueStoreOrderAvailable(tx, {
           orderId: order.id, occurrenceId, visibleAt: now, deadlineAt: order.storeAcceptanceDeadlineAt,
