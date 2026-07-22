@@ -2753,6 +2753,14 @@ auditable input for onboarding/finance policy but creates no automatic Driver de
 task because the system has neither contractual recovery rules nor an authoritative product
 cost basis; charging frozen retail price could overcompensate Store. Customer still receives
 the decided operational remedy, and the interrupted Driver continues to earn zero.
+Destroyed/damaged-goods evidence requires 1 through 3 immutable photos per incident plus a
+structured damage category and an optional bounded note. Each photo accepts only real JPEG,
+PNG, or WebP input up to 5 MiB raw/final and must pass the centralized decode, normalization,
+quota, race-safe persistence, compensation, and orphan-cleanup boundary before becoming a
+private canonical WebP. Only the authoring Driver, owning Store, and an authorized ADMIN may
+read it through audited private endpoints; Customer and unrelated actors receive generic
+denial. Evidence expires 90 days after incident closure. No public media path, raw object
+key, filename trust, client-only validation, replacement, or user deletion is permitted.
 An intact-cargo rescue opens a general-pool offer automatically so recovery does not wait
 for Store action. Store and Customer receive generic notifications. Until a rescue Driver
 accepts, Store may atomically retarget the offer to `OWN` or `SPECIFIC`; acceptance freezes
