@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, ne } from 'drizzle-orm'
 import type { AppEnv, LocationSample } from '@delivery/shared'
 import { RESCUE_PROXIMITY_MAX_M } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
@@ -32,16 +32,23 @@ import { openDriverConversations, revokeDriverConversations } from './order-comm
 const CHALLENGE_TTL_MS = 5 * 60_000
 type Tx = DbTransaction
 
-async function runWithOrderLock(tx: Tx, runId: string) {
-  const [identity] = await tx.select({ orderId: incidentFulfillmentOrders.orderId })
-    .from(incidentFulfillmentOrders).where(eq(incidentFulfillmentOrders.runId, runId)).limit(1)
-  if (!identity) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Resgate sem pedido associado')
-  const order = await lockOrder(tx, identity.orderId)
+async function runWithOrderLocks(tx: Tx, runId: string) {
+  const memberships = await tx.select().from(incidentFulfillmentOrders)
+    .where(eq(incidentFulfillmentOrders.runId, runId))
+    .orderBy(asc(incidentFulfillmentOrders.routeSequence), asc(incidentFulfillmentOrders.orderId))
+  if (memberships.length === 0) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Resgate sem pedido associado')
+  const lockedById = new Map<string, typeof orders.$inferSelect>()
+  for (const membership of [...memberships].sort((a, b) => a.orderId.localeCompare(b.orderId))) {
+    lockedById.set(membership.orderId, await lockOrder(tx, membership.orderId))
+  }
+  const lockedOrders = memberships.map((membership) => lockedById.get(membership.orderId)!)
   const [run] = await tx.select().from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, runId)).for('update')
-  if (!run || run.kind !== 'RESCUE' || order.activeRecoveryRunId !== run.id) {
+  const activeMembers = lockedOrders.filter((order) => order.activeRecoveryRunId === runId)
+  if (!run || run.kind !== 'RESCUE' || (run.status !== 'COMPLETED' && activeMembers.length === 0)) {
     throw new IncidentError('RECOVERY_PATH_FROZEN', 'Resgate não está mais ativo', 409)
   }
-  return { order, run }
+  // routeSequence 0 is the initiating/primary order and matches run.incidentId.
+  return { order: lockedOrders[0]!, ordersInRun: lockedOrders, memberships, run }
 }
 
 async function assertEligibleDriver(tx: Tx, order: typeof orders.$inferSelect, driverId: string) {
@@ -65,7 +72,11 @@ export async function retargetRescue(db: Db, input: {
     if (!store || store.ownerUserId !== input.storeUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Loja não é dona deste pedido', 403)
     if (!order.activeRecoveryRunId) throw new IncidentError('RECOVERY_PATH_FROZEN', 'Resgate não está mais ativo', 409)
     const [run] = await tx.select().from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).for('update')
-    if (!run || run.incidentId !== input.incidentId || run.kind !== 'RESCUE' || !['PENDING', 'OFFERED'].includes(run.status)) {
+    const [membership] = await tx.select({ id: incidentFulfillmentOrders.id }).from(incidentFulfillmentOrders).where(and(
+      eq(incidentFulfillmentOrders.runId, order.activeRecoveryRunId), eq(incidentFulfillmentOrders.orderId, order.id),
+      eq(incidentFulfillmentOrders.incidentId, input.incidentId),
+    )).limit(1)
+    if (!run || !membership || run.kind !== 'RESCUE' || !['PENDING', 'OFFERED'].includes(run.status)) {
       throw new IncidentError('RECOVERY_PATH_FROZEN', 'Resgate não pode ser redirecionado', 409)
     }
     if (input.dispatchTarget === 'SPECIFIC' && !input.requestedDriverId) {
@@ -82,7 +93,7 @@ export async function retargetRescue(db: Db, input: {
 
 export async function acceptRescueRun(db: Db, input: { runId: string; driverUserId: string; appEnv: AppEnv }) {
   return db.transaction(async (tx) => {
-    const { order, run } = await runWithOrderLock(tx, input.runId)
+    const { order, run } = await runWithOrderLocks(tx, input.runId)
     if (!['PENDING', 'OFFERED'].includes(run.status)) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Resgate não está disponível', 409)
     await assertEligibleDriver(tx, order, input.driverUserId)
     if (run.dispatchTarget === 'SPECIFIC' && run.requestedDriverId !== input.driverUserId) {
@@ -118,8 +129,8 @@ async function sourcePoint(tx: Tx, runId: string) {
 
 export async function getRescueTransferProof(db: Db, input: { runId: string; sourceDriverUserId: string; secret: Uint8Array; now?: Date }) {
   return db.transaction(async (tx) => {
-    const { order, run } = await runWithOrderLock(tx, input.runId)
-    if (order.driverId !== input.sourceDriverUserId || run.status !== 'ASSIGNED' || !run.custodyGeneration) {
+    const { ordersInRun, run } = await runWithOrderLocks(tx, input.runId)
+    if (ordersInRun.some((member) => member.driverId !== input.sourceDriverUserId) || run.status !== 'ASSIGNED' || !run.custodyGeneration) {
       throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Somente o entregador original pode liberar o resgate', 403)
     }
     const now = input.now ?? new Date()
@@ -147,7 +158,7 @@ export async function getRescueTransferProof(db: Db, input: { runId: string; sou
 
 export async function arriveRescue(db: Db, input: { runId: string; driverUserId: string; location: LocationSample; enforced: boolean }) {
   return db.transaction(async (tx) => {
-    const { order, run } = await runWithOrderLock(tx, input.runId)
+    const { order, run } = await runWithOrderLocks(tx, input.runId)
     if (run.status !== 'ASSIGNED' || run.assignedDriverId !== input.driverUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Resgate não atribuído a você', 403)
     const target = await sourcePoint(tx, run.id)
     const evaluation = evaluateLocationProof({ sample: input.location, target, now: new Date(), enforced: input.enforced, maxDistanceM: RESCUE_PROXIMITY_MAX_M })
@@ -159,7 +170,7 @@ export async function arriveRescue(db: Db, input: { runId: string; driverUserId:
 
 export async function transferRescue(db: Db, input: { runId: string; driverUserId: string; code?: string; token?: string; location: LocationSample; secret: Uint8Array; enforced: boolean; requestId: string }) {
   return db.transaction(async (tx) => {
-    const { order, run } = await runWithOrderLock(tx, input.runId)
+    const { order, ordersInRun, run } = await runWithOrderLocks(tx, input.runId)
     if (run.status !== 'ASSIGNED' || run.assignedDriverId !== input.driverUserId || !run.custodyGeneration) throw new IncidentError('CUSTODY_GENERATION_STALE', 'Transferência não está disponível', 409)
     const target = await sourcePoint(tx, run.id)
     const evaluation = evaluateLocationProof({ sample: input.location, target, now: new Date(), enforced: input.enforced, maxDistanceM: RESCUE_PROXIMITY_MAX_M })
@@ -194,7 +205,7 @@ export async function transferRescue(db: Db, input: { runId: string; driverUserI
       shiftId = shift.id
     }
     const now = new Date()
-    await revokeDriverConversations(tx, order.id, 'RESCUE_TRANSFERRED', now)
+    for (const member of ordersInRun) await revokeDriverConversations(tx, member.id, 'RESCUE_TRANSFERRED', now)
     await tx.update(orders).set({
       driverId: input.driverUserId,
       shiftId,
@@ -210,9 +221,9 @@ export async function transferRescue(db: Db, input: { runId: string; driverUserI
       pickupAssignmentGeneration: null,
       communicationDriverGeneration: null,
       recoveryCustodyGeneration: nextGeneration,
-    }).where(eq(orders.id, order.id))
-    await openDriverConversations(tx, order.id, input.driverUserId, now)
-    return { runId: run.id, status: 'PICKED_UP' as const }
+    }).where(inArray(orders.id, ordersInRun.map((member) => member.id)))
+    for (const member of ordersInRun) await openDriverConversations(tx, member.id, input.driverUserId, now)
+    return { runId: run.id, status: 'PICKED_UP' as const, memberCount: ordersInRun.length }
   })
 }
 
@@ -222,23 +233,33 @@ export async function finalizeRescueAfterDelivery(tx: Tx, order: typeof orders.$
     throw new IncidentError('INCIDENT_STATE_CHANGED', 'Resgate não está pronto para finalizar', 409)
   }
   const now = new Date()
-  await tx.update(incidentFulfillmentRuns).set({ status: 'COMPLETED', terminalAt: now }).where(and(
-    eq(incidentFulfillmentRuns.id, run.id), eq(incidentFulfillmentRuns.status, 'PICKED_UP'),
-  ))
-  await tx.update(incidentFulfillmentOrders).set({ legStatus: 'DELIVERED', completedAt: now }).where(eq(incidentFulfillmentOrders.runId, run.id))
-  if (run.payCents > 0) {
+  const [membership] = await tx.select().from(incidentFulfillmentOrders).where(and(
+    eq(incidentFulfillmentOrders.runId, run.id), eq(incidentFulfillmentOrders.orderId, order.id),
+  )).for('update')
+  if (!membership) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Pedido não pertence ao resgate', 409)
+  await tx.update(incidentFulfillmentOrders).set({ legStatus: 'DELIVERED', completedAt: now }).where(eq(incidentFulfillmentOrders.id, membership.id))
+  const memberPayCents = Math.max(0, order.deliveryFeeCents ?? 0)
+  if (memberPayCents > 0) {
     await tx.insert(ledgerEntries).values([
-      { party: 'DRIVER', type: 'DRIVER_RESCUE_DELIVERY_CREDIT', amountCents: run.payCents, description: 'Frete de resgate', uniqueKey: `${run.id}:rescue:driver`, orderId: order.id, driverId: order.driverId! },
-      { party: 'STORE', type: 'STORE_RESCUE_DELIVERY_DEBIT', amountCents: -run.payCents, description: 'Frete de resgate', uniqueKey: `${run.id}:rescue:store`, orderId: order.id, storeId: order.storeId },
+      { party: 'DRIVER', type: 'DRIVER_RESCUE_DELIVERY_CREDIT', amountCents: memberPayCents, description: 'Frete de resgate', uniqueKey: `${run.id}:${order.id}:rescue:driver`, orderId: order.id, driverId: order.driverId! },
+      { party: 'STORE', type: 'STORE_RESCUE_DELIVERY_DEBIT', amountCents: -memberPayCents, description: 'Frete de resgate', uniqueKey: `${run.id}:${order.id}:rescue:store`, orderId: order.id, storeId: order.storeId },
     ]).onConflictDoNothing()
   }
   await tx.update(orders).set({ activeRecoveryRunId: null, recoveryCustodyGeneration: null }).where(eq(orders.id, order.id))
-  await closeIncident(tx, run.incidentId, { outcome: 'RESCUED' })
+  await closeIncident(tx, membership.incidentId, { outcome: 'RESCUED' })
+  const [remaining] = await tx.select({ id: incidentFulfillmentOrders.id }).from(incidentFulfillmentOrders).where(and(
+    eq(incidentFulfillmentOrders.runId, run.id), ne(incidentFulfillmentOrders.legStatus, 'DELIVERED'),
+  )).limit(1)
+  if (!remaining) {
+    await tx.update(incidentFulfillmentRuns).set({ status: 'COMPLETED', terminalAt: now }).where(and(
+      eq(incidentFulfillmentRuns.id, run.id), eq(incidentFulfillmentRuns.status, 'PICKED_UP'),
+    ))
+  }
 }
 
 export async function completeRescueRun(db: Db, input: { runId: string; driverUserId: string }) {
   return db.transaction(async (tx) => {
-    const { order, run } = await runWithOrderLock(tx, input.runId)
+    const { order, run } = await runWithOrderLocks(tx, input.runId)
     if (run.status !== 'PICKED_UP' || run.assignedDriverId !== input.driverUserId) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Resgate não está em entrega', 409)
     if (order.status !== 'DELIVERED') throw new IncidentError('INCIDENT_STATE_CHANGED', 'Finalize pelo handoff do cliente', 409)
     await finalizeRescueAfterDelivery(tx, order, run)
@@ -248,7 +269,7 @@ export async function completeRescueRun(db: Db, input: { runId: string; driverUs
 
 export async function sourceUnavailable(db: Db, input: { runId: string; driverUserId: string }) {
   return db.transaction(async (tx) => {
-    const { order, run } = await runWithOrderLock(tx, input.runId)
+    const { order, ordersInRun, memberships, run } = await runWithOrderLocks(tx, input.runId)
     if (run.status !== 'ASSIGNED' || run.assignedDriverId !== input.driverUserId) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Resgate não está aguardando coleta', 409)
     if (!run.contactDeadlineAt || run.contactDeadlineAt.getTime() > Date.now()) throw new IncidentError('CONTACT_WINDOW_ACTIVE', 'Janela do ponto de transferência ainda não expirou', 409)
     const now = new Date()
@@ -261,8 +282,9 @@ export async function sourceUnavailable(db: Db, input: { runId: string; driverUs
         { party: 'STORE', type: 'STORE_RESCUE_HALF_FEE_DEBIT', amountCents: -half, description: 'Meia-taxa de resgate', uniqueKey: `${run.id}:rescue:half:store`, orderId: order.id, storeId: order.storeId },
       ]).onConflictDoNothing()
     }
-    await tx.update(orders).set({ activeRecoveryRunId: null }).where(eq(orders.id, order.id))
-    await transitionIncident(tx, run.incidentId, { state: 'IN_CORRECTION' })
+    await tx.update(orders).set({ activeRecoveryRunId: null, recoveryCustodyGeneration: null })
+      .where(inArray(orders.id, ordersInRun.map((member) => member.id)))
+    for (const membership of memberships) await transitionIncident(tx, membership.incidentId, { state: 'IN_CORRECTION' })
     return { runId: run.id, status: 'FAILED' as const, halfFee: run.dispatchTarget === 'GENERAL' }
   })
 }

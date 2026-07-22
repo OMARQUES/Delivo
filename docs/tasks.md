@@ -2601,7 +2601,7 @@ closes REDELIVERED, failure keeps the incident open for retry), Store-proactive 
 and delayed address change (eligibility after `lateCancellationEligibleAt`, serviceability,
 Customer-zero + promised-pay floor + Store-funded delta, one-pending/replace, Driver
 accept/refuse with generation guard) + Customer/Store/Driver routes.
-Task 5 backend continued — delivery-attempt incidents (arrival proof; contact window;
+Task 5 backend completed — delivery-attempt incidents (arrival proof; contact window;
 customer-response stop; timeout return; response-then-return ADMIN escalation;
 no-refund DELIVERY_FAILED+return on timeout; REFUSED_PAYMENT tender-gated immediate
 return with no refund; UNSAFE_DELIVERY immediate safety stop with zero compensation and a
@@ -2610,13 +2610,16 @@ zero pay + release) with Driver/Store routes and tests. Rescue transfer now has 
 source proof, general/specific retarget, one accepted Driver, arrival + one-time
 QR/six-digit proof, proximity and custody-generation rotation, canonical handoff
 finalization, and source-unavailable 50% general-pool compensation (own/shift zero).
-Batch rescue remains unimplemented.
 Task 5 details — DRIVER_CANNOT_CONTINUE (pre-pickup zero-pay release; post-custody
 mutually exclusive Store-return-vs-rescue with the first path frozen; interrupted Driver
 paid zero in all modes), GOODS_DAMAGED_IN_TRANSIT (atomic open + mandatory first evidence,
 Store proceeds held, Store accept→correction / contest→ADMIN, never a Driver debit), and
 `OTHER` removed from `DELIVERY_FAIL_REASONS` (support-only Other cannot mutate the order).
-Batch rescue remains the only Task 5 backend gap. Task 6 backend partial — bounded
+Batch rescue now opens one incident per intact nonterminal member, excludes members with
+an active/damage incident, locks membership in stable order, transfers the group with one
+private proof/custody generation, rotates every assignment/conversation, and finalizes and
+pays each delivered member exactly once before closing the shared run. Focused rescue,
+handoff, finance and route evidence passes `22/22`. Task 6 backend partial — bounded
 deadline leases, retry-safe processing, incident evidence/location retention, generic
 sanitized Push updates, and ADMIN queue/detail/command/override routes are implemented;
 local focused tests cover deadline claim/retry, retention, push catalog, and private reads.

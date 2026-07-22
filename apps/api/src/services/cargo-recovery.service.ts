@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
 import { type AppEnv, type DamageCategory, type RecoveryMode } from '@delivery/shared'
 import type { Db } from '../db/client'
 import { incidentEvidence, incidentFulfillmentOrders, incidentFulfillmentRuns, orders, stores } from '../db/schema'
@@ -52,7 +52,26 @@ export type CannotContinueInput = {
  */
 export async function cannotContinue(db: Db, input: CannotContinueInput) {
   return db.transaction(async (tx) => {
-    const order = await lockOrder(tx, input.orderId)
+    // Discover batch membership before locking, then acquire every candidate order in a
+    // stable order. Two simultaneous reports from different members therefore serialize
+    // instead of deadlocking on opposite order rows. Membership/state is revalidated below.
+    const [snapshot] = await tx.select({ batchId: orders.batchId, status: orders.status })
+      .from(orders).where(eq(orders.id, input.orderId)).limit(1)
+    if (!snapshot) throw new IncidentError('INCIDENT_NOT_FOUND', 'Pedido não encontrado', 404)
+    const candidateIds = input.recoveryMode === 'RESCUE'
+      && snapshot.status === 'OUT_FOR_DELIVERY'
+      && snapshot.batchId
+      ? (await tx.select({ id: orders.id }).from(orders).where(and(
+          eq(orders.batchId, snapshot.batchId),
+          eq(orders.driverId, input.driverUserId),
+          eq(orders.status, 'OUT_FOR_DELIVERY'),
+        )).orderBy(asc(orders.id))).map((row) => row.id)
+      : [input.orderId]
+    if (!candidateIds.includes(input.orderId)) candidateIds.push(input.orderId)
+    candidateIds.sort()
+    const locked = new Map<string, typeof orders.$inferSelect>()
+    for (const orderId of candidateIds) locked.set(orderId, await lockOrder(tx, orderId))
+    const order = locked.get(input.orderId)!
     if (order.driverId !== input.driverUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Você não é o entregador deste pedido', 403)
     if (await lockActiveIncident(tx, input.orderId)) throw new IncidentError('INCIDENT_ALREADY_ACTIVE', 'Já existe um incidente ativo para este pedido')
 
@@ -75,14 +94,13 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
     if (input.recoveryMode !== 'STORE_RETURN' && input.recoveryMode !== 'RESCUE') {
       throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Escolha devolução à loja ou resgate', 409)
     }
-    const { incident } = await openIncident(tx, {
-      orderId: order.id, storeId: order.storeId, customerId: order.customerId, type: 'DRIVER_CANNOT_CONTINUE',
-      originRole: 'DRIVER', originUserId: input.driverUserId, requestKey: input.requestId,
-      state: 'AWAITING_RETURN', privateNote: input.note ?? null,
-      publicReasonCode: 'DRIVER_CANNOT_CONTINUE', openCode: `CANNOT_CONTINUE_${input.recoveryMode}`,
-    })
-
     if (input.recoveryMode === 'STORE_RETURN') {
+      const { incident } = await openIncident(tx, {
+        orderId: order.id, storeId: order.storeId, customerId: order.customerId, type: 'DRIVER_CANNOT_CONTINUE',
+        originRole: 'DRIVER', originUserId: input.driverUserId, requestKey: input.requestId,
+        state: 'AWAITING_RETURN', privateNote: input.note ?? null,
+        publicReasonCode: 'DRIVER_CANNOT_CONTINUE', openCode: 'CANNOT_CONTINUE_STORE_RETURN',
+      })
       // Interrupted Driver returns the cargo for zero pay; the return path freezes rescue.
       await tx.update(orders).set({
         status: 'DELIVERY_FAILED', failReason: 'DRIVER_CANNOT_CONTINUE',
@@ -99,12 +117,32 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
     // Store return. The pickup point is the interrupted Driver's current location, kept private
     // until acceptance. The transfer/accept lifecycle continues in the rescue commands.
     if (!input.location) throw new IncidentError('LOCATION_REQUIRED', 'Localização atual obrigatória para resgate', 409)
+    const members: Array<{ order: typeof orders.$inferSelect; incident: Awaited<ReturnType<typeof openIncident>>['incident'] }> = []
+    // Active/damaged members are deliberately split out of a batch rescue. The initiating
+    // order cannot be skipped; every other eligible intact member receives its own incident
+    // while sharing one physical rescue run and one custody proof.
+    const orderedCandidates = [order, ...[...locked.values()].filter((row) => row.id !== order.id)]
+    for (const member of orderedCandidates) {
+      if (member.id !== order.id && (member.activeRecoveryRunId || await lockActiveIncident(tx, member.id))) continue
+      if (member.status !== 'OUT_FOR_DELIVERY' || member.driverId !== input.driverUserId || member.storeId !== order.storeId) continue
+      const { incident } = await openIncident(tx, {
+        orderId: member.id, storeId: member.storeId, customerId: member.customerId, type: 'DRIVER_CANNOT_CONTINUE',
+        originRole: 'DRIVER', originUserId: input.driverUserId,
+        requestKey: member.id === order.id ? input.requestId : `${input.requestId}:${member.id}`,
+        state: 'AWAITING_RETURN', privateNote: input.note ?? null,
+        publicReasonCode: 'DRIVER_CANNOT_CONTINUE', openCode: 'CANNOT_CONTINUE_RESCUE',
+      })
+      members.push({ order: member, incident })
+    }
+    const primary = members.find((member) => member.order.id === order.id)
+    if (!primary) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Pedido não pode entrar no resgate', 409)
+    const incident = primary.incident
     const now = new Date()
     const custodyGeneration = crypto.randomUUID()
     const [run] = await tx.insert(incidentFulfillmentRuns).values({
       incidentId: incident.id, kind: 'RESCUE', storeId: order.storeId, status: 'PENDING',
       dispatchTarget: 'GENERAL', recoveryMode: 'RESCUE',
-      payCents: Math.max(0, order.deliveryFeeCents ?? 0), custodyGeneration,
+      payCents: members.reduce((total, member) => total + Math.max(0, member.order.deliveryFeeCents ?? 0), 0), custodyGeneration,
       businessKey: `rescue:${incident.id}:${input.requestId}`,
     }).returning()
     if (!run) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Falha ao abrir o resgate')
@@ -114,17 +152,21 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
       purpose: 'RESCUE_OPEN', actorUserId: input.driverUserId, orderId: order.id, incidentId: incident.id,
       runId: run.id, sample: input.location, target: null, targetRef: 'PRIVATE_RESCUE_SOURCE', evaluation,
     })
-    if (order.addressLat == null || order.addressLng == null) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Destino do pedido ausente', 409)
-    const [fulfillmentOrder] = await tx.insert(incidentFulfillmentOrders).values({
-      runId: run.id, orderId: order.id, incidentId: incident.id,
-      destAddressText: order.addressText, destAddressReference: order.addressReference,
-      destLat: order.addressLat, destLng: order.addressLng,
-    }).returning()
-    if (!fulfillmentOrder) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Falha ao registrar rota de resgate')
-    await tx.update(orders).set({ activeRecoveryRunId: run.id, recoveryCustodyGeneration: custodyGeneration }).where(eq(orders.id, order.id))
-    await transitionIncident(tx, incident.id, { state: 'IN_CORRECTION' })
-    await addEvent(tx, order.id, order.status, 'DRIVER', input.driverUserId, 'entregador não pode continuar — resgate aberto')
-    return { incident, path: 'RESCUE' as const, runId: run.id }
+    for (const [routeSequence, member] of members.entries()) {
+      if (member.order.addressLat == null || member.order.addressLng == null) {
+        throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Destino de pedido do resgate ausente', 409)
+      }
+      const [fulfillmentOrder] = await tx.insert(incidentFulfillmentOrders).values({
+        runId: run.id, orderId: member.order.id, incidentId: member.incident.id,
+        destAddressText: member.order.addressText, destAddressReference: member.order.addressReference,
+        destLat: member.order.addressLat, destLng: member.order.addressLng, routeSequence,
+      }).returning()
+      if (!fulfillmentOrder) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Falha ao registrar rota de resgate')
+      await tx.update(orders).set({ activeRecoveryRunId: run.id, recoveryCustodyGeneration: custodyGeneration }).where(eq(orders.id, member.order.id))
+      await transitionIncident(tx, member.incident.id, { state: 'IN_CORRECTION' })
+      await addEvent(tx, member.order.id, member.order.status, 'DRIVER', input.driverUserId, 'entregador não pode continuar — resgate aberto')
+    }
+    return { incident, path: 'RESCUE' as const, runId: run.id, memberCount: members.length }
   })
 }
 
