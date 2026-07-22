@@ -2587,6 +2587,22 @@ in test/staging and 60 minutes in production. Store may accept or contest; timeo
 the incident to ADMIN dispute review and never authorizes a refund by silence. While the
 post-delivery claim is active, the full Store proceeds for that order are held from payout.
 Driver delivery earnings/compensation are neither held nor reversed by an item claim.
+Item claims are expressed against the immutable order snapshot at line, quantity, and
+selected-add-on level. An accepted refund uses the exact frozen value of affected units,
+including their add-ons; arbitrary refund amounts are not entered by Store. If every
+ordered unit is affected, the Customer also receives the delivery fee. Driver pay remains
+earned and the Store bears any refunded delivery cost.
+
+As an alternative to refund, Store may resolve an accepted item claim through a partial
+or full redelivery at no Customer charge. Redelivery remains under the same commercial
+order/payment and must not create a second customer order. It creates a separately audited
+fulfillment leg with its own immutable replacement manifest, dispatch/Driver assignment,
+handoff, delivery fee funded by Store, and terminal outcome. The manifest may replace the
+claimed component by resending the containing item (for example, remake a whole burger
+whose meat was missing) and may cover multiple or all original lines. Completing the leg
+closes that claim but does not prevent a later incident/redelivery; the one-active-incident
+rule still applies. Future inventory/Store finance may consume this detailed manifest,
+but implementing those modules is outside this task.
 **Acceptance criteria:** every incident has one owner, deadline, terminal outcome,
 financial disposition, audit trail, and race/idempotency tests; no actor can use
 an incident flow to cross tenant boundaries or double-pay/refund.
