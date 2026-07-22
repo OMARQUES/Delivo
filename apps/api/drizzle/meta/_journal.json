@@ -337,6 +337,27 @@
       "when": 1784739779950,
       "tag": "0047_slimy_stranger",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1784744947001,
+      "tag": "0048_shocking_spacker_dave",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1784748567341,
+      "tag": "0049_workable_valeria_richards",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1784749533757,
+      "tag": "0050_sudden_mole_man",
+      "breakpoints": true
     }
   ]
 }

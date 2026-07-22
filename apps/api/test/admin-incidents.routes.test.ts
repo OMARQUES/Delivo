@@ -16,7 +16,14 @@ vi.mock('../src/db/client', async () => {
 })
 
 import { app } from '../src/app'
-import { orderIncidentEvents, orderIncidents, orders } from '../src/db/schema'
+import {
+  deliveryLocationProofs,
+  incidentFulfillmentOrders,
+  incidentFulfillmentRuns,
+  orderIncidentEvents,
+  orderIncidents,
+  orders,
+} from '../src/db/schema'
 
 const env = {
   APP_ENV: 'local' as const, JWT_SECRET: 'test-secret', RATE_LIMIT_HMAC_SECRET: 'admin-incident-test',
@@ -52,7 +59,7 @@ async function fixture(state: 'AWAITING_ADMIN' | 'AWAITING_STORE' = 'AWAITING_AD
   }).returning()
   const token = await createTestSession({ sub: admin.id, role: 'ADMIN', name: 'Admin' }, env.JWT_SECRET)
   const customerToken = await createTestSession({ sub: customer.id, role: 'CUSTOMER', name: 'C' }, env.JWT_SECRET)
-  return { incident: incident!, admin, token, customerToken }
+  return { incident: incident!, order: order!, store, admin, customer, token, customerToken }
 }
 
 describe('ADMIN incident operations', () => {
@@ -78,6 +85,40 @@ describe('ADMIN incident operations', () => {
     expect(events.some((event) => event.code === 'ADMIN_DETAIL_READ' && event.actorUserId === f.admin.id)).toBe(true)
   })
 
+  it('keeps rescue coordinates out of detail and exposes them only through an audited ADMIN action', async () => {
+    const f = await fixture()
+    const [run] = await testDb.insert(incidentFulfillmentRuns).values({
+      incidentId: f.incident.id, kind: 'RESCUE', storeId: f.store.id, status: 'ASSIGNED',
+      dispatchTarget: 'GENERAL', businessKey: `admin-source:${f.incident.id}`,
+    }).returning()
+    await testDb.insert(incidentFulfillmentOrders).values({
+      runId: run!.id, orderId: f.order.id, incidentId: f.incident.id,
+    })
+    await testDb.update(orders).set({ activeRecoveryRunId: run!.id }).where(eq(orders.id, f.order.id))
+    await testDb.insert(deliveryLocationProofs).values({
+      purpose: 'RESCUE_OPEN', actorUserId: f.customer.id, orderId: f.order.id,
+      incidentId: f.incident.id, runId: run!.id, lat: -23.5, lng: -46.6,
+      accuracyM: 10, sampleAgeS: 1, sampleTimestamp: new Date(), accepted: true,
+    })
+
+    const detail = await request(`/admin/incidents/${f.incident.id}`, {}, f.token)
+    expect(detail.status).toBe(200)
+    const detailBody = await detail.json() as Record<string, unknown>
+    expect(detailBody).toMatchObject({ rescueRunId: run!.id })
+    expect(JSON.stringify(detailBody)).not.toContain('-23.5')
+
+    expect((await request(`/admin/incidents/${f.incident.id}/rescue-source-point`, {
+      method: 'POST', body: JSON.stringify({ requestId: 'admin-source-read-1' }),
+    }, f.customerToken)).status).toBe(403)
+    const point = await request(`/admin/incidents/${f.incident.id}/rescue-source-point`, {
+      method: 'POST', body: JSON.stringify({ requestId: 'admin-source-read-1' }),
+    }, f.token)
+    expect(point.status).toBe(200)
+    expect(await point.json()).toEqual({ lat: -23.5, lng: -46.6 })
+    const events = await testDb.select().from(orderIncidentEvents).where(eq(orderIncidentEvents.incidentId, f.incident.id))
+    expect(events.some((event) => event.code === 'RESCUE_SOURCE_READ' && event.actorUserId === f.admin.id)).toBe(true)
+  })
+
   it('accepts only ADMIN-ready commands and replays a terminal command idempotently', async () => {
     const premature = await fixture('AWAITING_STORE')
     const body = { command: 'NO_REFUND', responsibility: 'STORE', note: 'decisão revisada', requestId: 'admin-command-0001' }
@@ -90,6 +131,10 @@ describe('ADMIN incident operations', () => {
     expect(await first.json()).toMatchObject({ state: 'RESOLVED', outcome: 'NO_REFUND' })
     const replay = await request(`/admin/incidents/${f.incident.id}/commands`, { method: 'POST', body: JSON.stringify(body) }, f.token)
     expect(replay.status).toBe(200)
+    const changedIntent = await request(`/admin/incidents/${f.incident.id}/commands`, {
+      method: 'POST', body: JSON.stringify({ ...body, note: 'nota diferente' }),
+    }, f.token)
+    expect(changedIntent.status).toBe(409)
     const changedKey = await request(`/admin/incidents/${f.incident.id}/commands`, {
       method: 'POST', body: JSON.stringify({ ...body, requestId: 'admin-command-0002' }),
     }, f.token)

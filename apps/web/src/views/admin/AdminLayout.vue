@@ -10,6 +10,7 @@
         <RouterLink to="/admin/configuracoes" class="underline">Configurações</RouterLink>
         <RouterLink to="/admin/handoff" class="underline">Confirmação assistida</RouterLink>
         <RouterLink to="/admin/atendimentos" class="underline">Atendimentos</RouterLink>
+        <RouterLink to="/admin/incidentes" class="underline">Incidentes</RouterLink>
       </nav>
     </header>
     <RouterView />

@@ -12,6 +12,7 @@ import {
   deliveryBatches,
   drivers,
   incidentEvidence,
+  incidentEvidenceAudit,
   incidentFulfillmentOrders,
   incidentFulfillmentRuns,
   ledgerEntries,
@@ -22,10 +23,20 @@ import {
   cannotContinue,
   openDamageIncident,
   storeRespondDamage,
+  storeWaiveDamageReturn,
 } from '../src/services/cargo-recovery.service'
-import { acceptRescueRun, arriveRescue, getRescueTransferProof, transferRescue } from '../src/services/rescue-transfer.service'
+import {
+  acceptRescueRun,
+  arriveRescue,
+  getRescueTransferProof,
+  listDriverRescueRuns,
+  readRescueSourcePoint,
+  refuseRescueRun,
+  transferRescue,
+} from '../src/services/rescue-transfer.service'
 import { verifyAndCompleteCustomerHandoff } from '../src/services/handoff-completion.service'
 import { deriveCustomerHandoffCode } from '../src/security/handoff-crypto'
+import { confirmOrderReturn } from '../src/services/return.service'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -55,6 +66,8 @@ describe('cannotContinue', () => {
     const [order] = await testDb.select().from(orders).where(eq(orders.id, f.order.id))
     expect(order!.driverId).toBeNull()
     expect(await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, f.order.id))).toHaveLength(0)
+    const replay = await cannotContinue(testDb, { orderId: f.order.id, driverUserId: f.driver.id, requestId: 'cc1', appEnv: 'local' })
+    expect(replay.incident.id).toBe(result.incident.id)
   })
 
   it('requires a recovery path with custody and freezes on Store return with zero pay', async () => {
@@ -71,6 +84,15 @@ describe('cannotContinue', () => {
     expect(order!.returnPendingAt).toBeTruthy()
     expect(result.incident.closedAt).toBeNull()
     expect(await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, ret.order.id))).toHaveLength(0)
+
+    await confirmOrderReturn(testDb, ret.store.id, ret.order.id, ret.store.ownerUserId, 90)
+    const [redispatchable] = await testDb.select().from(orders).where(eq(orders.id, ret.order.id))
+    expect(redispatchable).toMatchObject({
+      status: 'READY', driverId: null, returnPendingAt: null, returnedAt: null,
+      returnTotalPayCents: null,
+    })
+    const [closed] = await testDb.select().from(orderIncidents).where(eq(orderIncidents.id, result.incident.id))
+    expect(closed).toMatchObject({ state: 'RESOLVED', outcome: 'RETURNED' })
   })
 
   it('opens a rescue run on the rescue path and marks the recovery slot', async () => {
@@ -85,6 +107,29 @@ describe('cannotContinue', () => {
     expect(order!.activeRecoveryRunId).toBe(runs[0]!.id)
   })
 
+  it('persists rescue refusal, hides the offer, and blocks later acceptance', async () => {
+    const f = await makeOrder('OUT_FOR_DELIVERY')
+    const sourceLocation = { lat: -23.51, lng: -46.61, accuracyM: 10, sampleTimestamp: new Date().toISOString() }
+    const opened = await cannotContinue(testDb, {
+      orderId: f.order.id, driverUserId: f.driver.id, recoveryMode: 'RESCUE',
+      requestId: 'cc-refuse-rescue', appEnv: 'local', location: sourceLocation,
+    })
+    const rescuer = await createVerifiedTestUser({ name: 'Resgatador', email: `rr-${crypto.randomUUID()}@t.local`, role: 'DRIVER', status: 'ACTIVE' })
+    await testDb.insert(drivers).values({ userId: rescuer.id, isAvailable: true })
+    expect(await listDriverRescueRuns(testDb, rescuer.id)).toEqual([
+      expect.objectContaining({ runId: opened.runId, assignedToMe: false }),
+    ])
+
+    await expect(refuseRescueRun(testDb, { runId: opened.runId!, driverUserId: rescuer.id, requestId: 'refuse-rescue' }))
+      .resolves.toEqual({ runId: opened.runId, status: 'REFUSED' })
+    await expect(refuseRescueRun(testDb, { runId: opened.runId!, driverUserId: rescuer.id, requestId: 'refuse-rescue' }))
+      .resolves.toEqual({ runId: opened.runId, status: 'REFUSED' })
+    expect(await listDriverRescueRuns(testDb, rescuer.id)).toEqual([])
+    await expect(acceptRescueRun(testDb, {
+      runId: opened.runId!, driverUserId: rescuer.id, appEnv: 'local', requestId: 'accept-after-refusal',
+    })).rejects.toMatchObject({ code: 'INCIDENT_NOT_ALLOWED' })
+  })
+
   it('transfers custody once with proximity + code, then pays rescuer and Store debit', async () => {
     const f = await makeOrder('OUT_FOR_DELIVERY')
     const sourceLocation = { lat: -23.51, lng: -46.61, accuracyM: 10, sampleTimestamp: new Date().toISOString() }
@@ -95,10 +140,10 @@ describe('cannotContinue', () => {
     expect(run).toBeTruthy()
     const rescuer = await createVerifiedTestUser({ name: 'Resgatador', email: `r-${crypto.randomUUID()}@t.local`, role: 'DRIVER', status: 'ACTIVE' })
     await testDb.insert(drivers).values({ userId: rescuer.id, isAvailable: true })
-    const assigned = await acceptRescueRun(testDb, { runId: run!.id, driverUserId: rescuer.id, appEnv: 'local' })
+    const assigned = await acceptRescueRun(testDb, { runId: run!.id, driverUserId: rescuer.id, appEnv: 'local', requestId: 'accept-rescue-1' })
     expect(assigned.status).toBe('ASSIGNED')
-    const proof = await getRescueTransferProof(testDb, { runId: run!.id, sourceDriverUserId: f.driver.id, secret: new Uint8Array(32).fill(7) })
-    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true })
+    const proof = await getRescueTransferProof(testDb, { runId: run!.id, sourceDriverUserId: f.driver.id, secret: new Uint8Array(32).fill(7), requestId: 'proof-one' })
+    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true, requestId: 'arrive-rescue-1' })
     const transferred = await transferRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, code: proof.code, location: sourceLocation, secret: new Uint8Array(32).fill(7), enforced: true, requestId: 'transfer-1' })
     expect(transferred.status).toBe('PICKED_UP')
     await expect(transferRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, code: proof.code, location: sourceLocation, secret: new Uint8Array(32).fill(7), enforced: true, requestId: 'transfer-2' })).rejects.toMatchObject({ code: 'CUSTODY_GENERATION_STALE' })
@@ -112,6 +157,25 @@ describe('cannotContinue', () => {
     expect(ledger.filter((entry) => entry.party === 'DRIVER' && entry.driverId === rescuer.id && entry.amountCents > 0)).toHaveLength(1)
     expect(ledger.some((entry) => entry.type === 'DRIVER_RESCUE_DELIVERY_CREDIT' && entry.driverId === rescuer.id)).toBe(true)
     expect(ledger.filter((entry) => entry.party === 'STORE' && entry.storeId === f.store.id && entry.amountCents < 0 && entry.type.includes('RESCUE'))).toHaveLength(1)
+  })
+
+  it('reveals the private source only to the assigned rescuer through an audited command', async () => {
+    const f = await makeOrder('OUT_FOR_DELIVERY')
+    const sourceLocation = { lat: -23.51, lng: -46.61, accuracyM: 10, sampleTimestamp: new Date().toISOString() }
+    const opened = await cannotContinue(testDb, {
+      orderId: f.order.id, driverUserId: f.driver.id, recoveryMode: 'RESCUE',
+      requestId: 'private-source-open', appEnv: 'local', location: sourceLocation,
+    })
+    const rescuer = await createVerifiedTestUser({ name: 'Resgatador privado', email: `rp-${crypto.randomUUID()}@t.local`, role: 'DRIVER', status: 'ACTIVE' })
+    const outsider = await createVerifiedTestUser({ name: 'Outro', email: `ro-${crypto.randomUUID()}@t.local`, role: 'DRIVER', status: 'ACTIVE' })
+    await testDb.insert(drivers).values([{ userId: rescuer.id, isAvailable: true }, { userId: outsider.id, isAvailable: true }])
+    await expect(readRescueSourcePoint(testDb, { runId: opened.runId!, actorUserId: rescuer.id, actorRole: 'DRIVER', requestId: 'source-before' }))
+      .rejects.toMatchObject({ code: 'INCIDENT_NOT_ALLOWED' })
+    await acceptRescueRun(testDb, { runId: opened.runId!, driverUserId: rescuer.id, appEnv: 'local', requestId: 'source-accept' })
+    await expect(readRescueSourcePoint(testDb, { runId: opened.runId!, actorUserId: outsider.id, actorRole: 'DRIVER', requestId: 'source-outsider' }))
+      .rejects.toMatchObject({ code: 'INCIDENT_NOT_ALLOWED' })
+    await expect(readRescueSourcePoint(testDb, { runId: opened.runId!, actorUserId: rescuer.id, actorRole: 'DRIVER', requestId: 'source-assigned' }))
+      .resolves.toEqual({ lat: sourceLocation.lat, lng: sourceLocation.lng })
   })
 
   it('rescues every intact nonterminal batch member with one transfer and settles each delivery once', async () => {
@@ -140,9 +204,9 @@ describe('cannotContinue', () => {
 
     const rescuer = await createVerifiedTestUser({ name: 'Resgatador lote', email: `rb-${crypto.randomUUID()}@t.local`, role: 'DRIVER', status: 'ACTIVE' })
     await testDb.insert(drivers).values({ userId: rescuer.id, isAvailable: true })
-    await acceptRescueRun(testDb, { runId: run!.id, driverUserId: rescuer.id, appEnv: 'local' })
-    const proof = await getRescueTransferProof(testDb, { runId: run!.id, sourceDriverUserId: f.driver.id, secret: new Uint8Array(32).fill(7) })
-    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true })
+    await acceptRescueRun(testDb, { runId: run!.id, driverUserId: rescuer.id, appEnv: 'local', requestId: 'accept-rescue-2' })
+    const proof = await getRescueTransferProof(testDb, { runId: run!.id, sourceDriverUserId: f.driver.id, secret: new Uint8Array(32).fill(7), requestId: 'proof-batch' })
+    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true, requestId: 'arrive-rescue-2' })
     const transferred = await transferRescue(testDb, {
       runId: run!.id, driverUserId: rescuer.id, code: proof.code, location: sourceLocation,
       secret: new Uint8Array(32).fill(7), enforced: true, requestId: 'batch-transfer',
@@ -231,5 +295,40 @@ describe('damaged cargo', () => {
     })
     const contested = await storeRespondDamage(testDb, { orderId: f.order.id, incidentId: incident.id, storeUserId: f.store.ownerUserId, accept: false, requestId: 'dmgr2' })
     expect(contested.incident.state).toBe('AWAITING_ADMIN')
+  })
+
+  it('replays the same damage report without attaching a second evidence row', async () => {
+    const f = await makeOrder('OUT_FOR_DELIVERY')
+    const first = await openDamageIncident(testDb, {
+      orderId: f.order.id, driverUserId: f.driver.id, category: 'CRUSHED', note: 'embalagem rompeu',
+      evidenceObjectKey: `incident-evidence/v1/${crypto.randomUUID()}.webp`, evidenceSizeBytes: 2000,
+      evidenceContentType: 'image/webp', requestId: 'dmg-replay', appEnv: 'local',
+    })
+    const replay = await openDamageIncident(testDb, {
+      orderId: f.order.id, driverUserId: f.driver.id, category: 'CRUSHED', note: 'embalagem rompeu',
+      evidenceObjectKey: `incident-evidence/v1/${crypto.randomUUID()}.webp`, evidenceSizeBytes: 3000,
+      evidenceContentType: 'image/webp', requestId: 'dmg-replay', appEnv: 'local',
+    })
+    expect(replay).toMatchObject({ replayed: true, incident: { id: first.incident.id } })
+    expect(await testDb.select().from(incidentEvidence).where(eq(incidentEvidence.incidentId, first.incident.id))).toHaveLength(1)
+  })
+
+  it('requires an audited Store evidence read before waiving damaged remnants', async () => {
+    const f = await makeOrder('OUT_FOR_DELIVERY')
+    const opened = await openDamageIncident(testDb, {
+      orderId: f.order.id, driverUserId: f.driver.id, category: 'CRUSHED',
+      evidenceObjectKey: `incident-evidence/v1/${crypto.randomUUID()}.webp`, evidenceSizeBytes: 2000,
+      evidenceContentType: 'image/webp', requestId: 'dmg-waive', appEnv: 'local',
+    })
+    await storeRespondDamage(testDb, { orderId: f.order.id, incidentId: opened.incident.id, storeUserId: f.store.ownerUserId, accept: true, requestId: 'dmg-waive-accept' })
+    await expect(storeWaiveDamageReturn(testDb, { orderId: f.order.id, incidentId: opened.incident.id, storeUserId: f.store.ownerUserId, requestId: 'dmg-waive-before' }))
+      .rejects.toMatchObject({ code: 'EVIDENCE_REQUIRED' })
+    const [evidence] = await testDb.select().from(incidentEvidence).where(eq(incidentEvidence.incidentId, opened.incident.id))
+    await testDb.insert(incidentEvidenceAudit).values({
+      evidenceId: evidence!.id, incidentId: opened.incident.id, actorUserId: f.store.ownerUserId,
+      actorRole: 'STORE', action: 'READ', result: 'SERVED', requestId: 'read-evidence-first',
+    })
+    await expect(storeWaiveDamageReturn(testDb, { orderId: f.order.id, incidentId: opened.incident.id, storeUserId: f.store.ownerUserId, requestId: 'dmg-waive-after' }))
+      .resolves.toMatchObject({ replayed: false })
   })
 })

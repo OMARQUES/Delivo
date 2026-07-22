@@ -92,6 +92,16 @@ describe('incident routes', () => {
     expect(await respond.json()).toMatchObject({ state: 'AWAITING_ADMIN' })
   })
 
+  it('does not let the Customer bypass the Store response by disputing immediately', async () => {
+    const f = await setup()
+    const created = await request(`/orders/${f.order.id}/incidents/item-claim`, { method: 'POST', body: claimBody(f.item.id) }, f.customerToken)
+    const incident = await created.json() as { id: string }
+    const disputed = await request(`/orders/${f.order.id}/incidents/${incident.id}/dispute`, {
+      method: 'POST', body: JSON.stringify({ requestId: 'req-early-dispute' }),
+    }, f.customerToken)
+    expect(disputed.status).toBe(409)
+  })
+
   it('returns 404 for unauthenticated private evidence reads', async () => {
     const res = await request(`/incident-evidence/${crypto.randomUUID()}`)
     expect(res.status).toBe(404)

@@ -8,7 +8,7 @@ import {
   testDb,
   truncateAll,
 } from './helpers/test-db'
-import { ledgerEntries, orders } from '../src/db/schema'
+import { ledgerEntries, orderEvents, orders } from '../src/db/schema'
 import { openDriverNoShow } from '../src/services/driver-no-show.service'
 
 beforeAll(migrateTestDb)
@@ -44,6 +44,9 @@ describe('openDriverNoShow', () => {
     expect(order!.driverId).toBeNull()
     // Zero pay — no ledger entry for the released Driver.
     expect(await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, f.order.id))).toHaveLength(0)
+
+    const replay = await openDriverNoShow(testDb, { orderId: f.order.id, storeUserId: f.store.ownerUserId, requestId: 'ns1', appEnv: 'local' })
+    expect(replay.incident.id).toBe(incident.id)
   })
 
   it('rejects before the window, for a shift Driver, and after a valid arrival', async () => {
@@ -56,5 +59,16 @@ describe('openDriverNoShow', () => {
     const arrived = await makeReadyWithDriver({ arrived: true })
     await expect(openDriverNoShow(testDb, { orderId: arrived.order.id, storeUserId: arrived.store.ownerUserId, requestId: 'ns4', appEnv: 'local' }))
       .rejects.toMatchObject({ code: 'INCIDENT_NOT_ALLOWED' })
+  })
+
+  it('starts the timeout at the later of assignment and READY', async () => {
+    const f = await makeReadyWithDriver({ assignedMsAgo: 600_000 })
+    await testDb.insert(orderEvents).values({
+      orderId: f.order.id, status: 'READY', actorRole: 'STORE', actorId: f.store.ownerUserId,
+      createdAt: new Date(Date.now() - 1_000), note: 'READY',
+    })
+    await expect(openDriverNoShow(testDb, {
+      orderId: f.order.id, storeUserId: f.store.ownerUserId, requestId: 'ns-ready-later', appEnv: 'local',
+    })).rejects.toMatchObject({ code: 'CONTACT_WINDOW_ACTIVE' })
   })
 })

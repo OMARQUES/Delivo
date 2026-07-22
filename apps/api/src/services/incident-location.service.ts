@@ -24,6 +24,8 @@ export const DEFAULT_GEOFENCE_POLICY: GeofencePolicy = {
   maxAccuracyM: GEOFENCE_MAX_ACCURACY_M,
 }
 
+const MAX_FUTURE_CLOCK_SKEW_S = 5
+
 export type ProofEvaluation = {
   accepted: boolean
   distanceM: number | null
@@ -47,18 +49,22 @@ export function evaluateLocationProof(params: {
   policy?: GeofencePolicy
   /** Override the distance bound (e.g. rescue proximity). */
   maxDistanceM?: number
+  /** Only source-capture proofs such as RESCUE_OPEN may have no geographic target. */
+  allowTargetless?: boolean
 }): ProofEvaluation {
   const policy = params.policy ?? DEFAULT_GEOFENCE_POLICY
   const maxDistanceM = params.maxDistanceM ?? policy.maxDistanceM
   const sampleTime = new Date(params.sample.sampleTimestamp).getTime()
-  const sampleAgeS = Number.isFinite(sampleTime) ? Math.max(0, (params.now.getTime() - sampleTime) / 1000) : Infinity
+  const rawSampleAgeS = Number.isFinite(sampleTime) ? (params.now.getTime() - sampleTime) / 1000 : Infinity
+  const sampleAgeS = Number.isFinite(rawSampleAgeS) ? Math.max(0, rawSampleAgeS) : Infinity
   const accuracyM = params.sample.accuracyM
   const distanceM = params.target
     ? haversineKm({ lat: params.sample.lat, lng: params.sample.lng }, params.target) * 1000
     : null
 
   let failCode: IncidentErrorCode | null = null
-  if (!Number.isFinite(sampleTime)) failCode = 'LOCATION_STALE'
+  if (!params.target && !params.allowTargetless) failCode = 'LOCATION_REQUIRED'
+  else if (!Number.isFinite(sampleTime) || rawSampleAgeS < -MAX_FUTURE_CLOCK_SKEW_S) failCode = 'LOCATION_STALE'
   else if (accuracyM > policy.maxAccuracyM) failCode = 'LOCATION_INACCURATE'
   else if (sampleAgeS > policy.maxSampleAgeS) failCode = 'LOCATION_STALE'
   else if (distanceM !== null && distanceM > maxDistanceM) failCode = 'LOCATION_OUT_OF_RANGE'
@@ -95,6 +101,7 @@ export type PersistProofInput = {
   sample: LocationSample
   target?: LatLng | null
   targetRef?: string | null
+  requestKey?: string | null
   evaluation: ProofEvaluation
   bypassApplied?: boolean
   overrideByUserId?: string | null
@@ -118,6 +125,7 @@ export async function persistLocationProof(tx: DbTransaction, input: PersistProo
     targetLat: input.target?.lat ?? null,
     targetLng: input.target?.lng ?? null,
     targetRef: input.targetRef ?? null,
+    requestKey: input.requestKey ?? null,
     distanceM: input.evaluation.distanceM,
     accuracyM: input.evaluation.accuracyM,
     sampleAgeS: input.evaluation.sampleAgeS,

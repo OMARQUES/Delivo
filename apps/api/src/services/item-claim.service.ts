@@ -12,12 +12,15 @@ import {
   ledgerEntries,
   orderItemOptions,
   orderItems,
+  orderIncidents,
   orders,
   payments,
   stores,
 } from '../db/schema'
 import {
   IncidentError,
+  assertReplayIntent,
+  findOrderRequestEvent,
   getIncidentById,
   lockActiveIncident,
   lockOrder,
@@ -66,6 +69,8 @@ export function valueClaimComponents(
   const itemById = new Map(items.map((i) => [i.id, i]))
   const optionById = new Map(options.map((o) => [o.id, o]))
   const computed: ComputedComponent[] = []
+  const fullItemIds = new Set<string>()
+  const optionKeys = new Set<string>()
   let affectedCents = 0
 
   for (const input of inputs) {
@@ -77,6 +82,10 @@ export function valueClaimComponents(
       throw new IncidentError('CLAIM_COMPONENT_INVALID', 'Quantidade reclamada maior que a pedida', 422)
     }
     if (input.kind === 'ITEM') {
+      if (fullItemIds.has(item.id) || [...optionKeys].some((key) => key.startsWith(`${item.id}:`))) {
+        throw new IncidentError('CLAIM_COMPONENT_INVALID', 'Componentes da reclamação se sobrepõem', 422)
+      }
+      fullItemIds.add(item.id)
       const total = input.quantity * item.unitPriceCents
       if (total <= 0) throw new IncidentError('CLAIM_COMPONENT_INVALID', 'Valor do item inválido', 422)
       computed.push({
@@ -89,6 +98,11 @@ export function valueClaimComponents(
       if (!option || option.orderItemId !== item.id) {
         throw new IncidentError('CLAIM_COMPONENT_INVALID', 'Adicional não pertence a este item', 422)
       }
+      const optionKey = `${item.id}:${option.id}`
+      if (fullItemIds.has(item.id) || optionKeys.has(optionKey)) {
+        throw new IncidentError('CLAIM_COMPONENT_INVALID', 'Componentes da reclamação se sobrepõem', 422)
+      }
+      optionKeys.add(optionKey)
       const unit = option.priceCents ?? 0
       const total = input.quantity * unit
       if (total <= 0) throw new IncidentError('CLAIM_COMPONENT_INVALID', 'Adicional sem valor reembolsável', 422)
@@ -126,6 +140,52 @@ export async function openItemClaim(db: Db, input: OpenItemClaimInput) {
     const order = await lockOrder(tx, input.orderId)
     if (order.customerId !== input.actorUserId) {
       throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Pedido não pertence a você', 403)
+    }
+
+    const prior = await findOrderRequestEvent(tx, input.orderId, input.requestId)
+    if (prior) {
+      assertReplayIntent(prior, { actorUserId: input.actorUserId, allowedCodes: ['CLAIM_OPENED'] })
+      const incident = await getIncidentById(tx, prior.incidentId)
+      if (!incident) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não encontrado')
+      const persisted = await tx.select().from(incidentClaimComponents)
+        .where(eq(incidentClaimComponents.incidentId, incident.id))
+      const requested = input.components.map((component) => ({
+        kind: component.kind,
+        orderItemId: component.orderItemId,
+        orderItemOptionId: component.kind === 'OPTION' ? component.orderItemOptionId : null,
+        quantity: component.quantity,
+      })).sort((a, b) => `${a.kind}:${a.orderItemId}:${a.orderItemOptionId ?? ''}`.localeCompare(`${b.kind}:${b.orderItemId}:${b.orderItemOptionId ?? ''}`))
+      const stored = persisted.map((component) => ({
+        kind: component.kind,
+        orderItemId: component.orderItemId,
+        orderItemOptionId: component.orderItemOptionId,
+        quantity: component.quantity,
+      })).sort((a, b) => `${a.kind}:${a.orderItemId}:${a.orderItemOptionId ?? ''}`.localeCompare(`${b.kind}:${b.orderItemId}:${b.orderItemOptionId ?? ''}`))
+      if (incident.type !== input.type || incident.customerPreference !== input.preference
+        || incident.privateNote !== (input.privateNote ?? null)
+        || JSON.stringify(requested) !== JSON.stringify(stored)) {
+        throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra ação')
+      }
+      const affectedCents = persisted.reduce((sum, component) => sum + component.componentTotalCents, 0)
+      const includesDeliveryFee = affectedCents === order.subtotalCents
+      return {
+        incident,
+        valuation: {
+          components: persisted.map((component) => ({
+            kind: component.kind,
+            orderItemId: component.orderItemId,
+            orderItemOptionId: component.orderItemOptionId,
+            quantity: component.quantity,
+            baseUnitValueCents: component.baseUnitValueCents,
+            optionUnitValueCents: component.optionUnitValueCents,
+            componentTotalCents: component.componentTotalCents,
+          })),
+          affectedCents,
+          includesDeliveryFee,
+          refundableCents: affectedCents + (includesDeliveryFee ? (order.deliveryFeeCents ?? 0) : 0),
+        },
+        replayed: true,
+      }
     }
     if (order.status !== 'DELIVERED') {
       throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Reclamações de item exigem pedido entregue', 409)
@@ -295,6 +355,11 @@ export async function disputeClaim(db: Db, input: { orderId: string; incidentId:
     if (!incident || incident.id !== input.incidentId) {
       throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo')
     }
+    // A dispute challenges a Store-selected remedy. It cannot bypass the Store response
+    // window or interrupt an already queued, irreversible provider refund.
+    if (incident.state !== 'IN_CORRECTION') {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Ainda não existe uma resolução da loja para contestar')
+    }
     const replay = await recordIncidentEvent(tx, {
       incidentId: incident.id, orderId: input.orderId, actorRole: 'CUSTOMER', actorUserId: input.customerUserId,
       code: 'CUSTOMER_DISPUTE', requestKey: input.requestId,
@@ -312,9 +377,17 @@ export async function disputeClaim(db: Db, input: { orderId: string; incidentId:
  */
 export async function escalateStoreResponseTimeout(db: Db, incidentId: string) {
   return db.transaction(async (tx) => {
-    const incident = await getIncidentById(tx, incidentId)
+    const head = await getIncidentById(tx, incidentId)
+    if (!head) return null
+    await lockOrder(tx, head.orderId)
+    const [incident] = await tx.select().from(orderIncidents)
+      .where(eq(orderIncidents.id, incidentId)).for('update').limit(1)
     if (!incident || incident.closedAt || incident.state !== 'AWAITING_STORE') return null
-    await lockOrder(tx, incident.orderId)
+    await recordIncidentEvent(tx, {
+      incidentId, orderId: incident.orderId, actorRole: 'SYSTEM', actorUserId: null,
+      code: 'STORE_RESPONSE_TIMEOUT',
+      requestKey: `deadline:store:${incident.currentDeadlineAt?.toISOString() ?? incident.id}`,
+    })
     return transitionIncident(tx, incidentId, { state: 'AWAITING_ADMIN', currentDeadlineAt: null })
   })
 }

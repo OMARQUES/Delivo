@@ -3,6 +3,7 @@ import {
   AdminIncidentCommandInputSchema,
   CannotContinueSchema,
   ClaimComponentInputSchema,
+  CorrectionRunCreateSchema,
   DeliveryAttemptSchema,
   INCIDENT_TIMING_RANGES,
   ItemClaimCreateSchema,
@@ -113,6 +114,27 @@ describe('driver command schemas', () => {
 })
 
 describe('store/admin command schemas', () => {
+  it('accepts option-only correction components and rejects overlap or duplicates', () => {
+    const orderItemId = crypto.randomUUID()
+    const orderItemOptionId = crypto.randomUUID()
+    const base = { pickupMode: 'STORE_PICKUP', dispatchTarget: 'GENERAL', requestId: 'req-correction-1' }
+    expect(CorrectionRunCreateSchema.safeParse({
+      ...base, manifest: [{ orderItemId, orderItemOptionId, quantity: 1 }],
+    }).success).toBe(true)
+    expect(CorrectionRunCreateSchema.safeParse({
+      ...base, manifest: [
+        { orderItemId, quantity: 1 },
+        { orderItemId, orderItemOptionId, quantity: 1 },
+      ],
+    }).success).toBe(false)
+    expect(CorrectionRunCreateSchema.safeParse({
+      ...base, manifest: [
+        { orderItemId, orderItemOptionId, quantity: 1 },
+        { orderItemId, orderItemOptionId, quantity: 1 },
+      ],
+    }).success).toBe(false)
+  })
+
   it('restricts store claim decisions to the closed set', () => {
     expect(StoreRespondClaimSchema.safeParse({ decision: 'REFUND_EXACT', requestId: 'req-store-1' }).success).toBe(true)
     expect(StoreRespondClaimSchema.safeParse({ decision: 'WHATEVER', requestId: 'req-store-2' }).success).toBe(false)

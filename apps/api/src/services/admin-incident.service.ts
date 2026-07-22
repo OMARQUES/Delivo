@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull, lt } from 'drizzle-orm'
 import type { AdminIncidentCommand, AdminOverrideKind, IncidentResponsibility, IncidentState, IncidentType } from '@delivery/shared'
 import type { Db } from '../db/client'
-import { orderIncidentEvents, orderIncidents, payments } from '../db/schema'
+import { incidentEvidence, incidentFulfillmentOrders, incidentFulfillmentRuns, ledgerEntries, orderIncidentEvents, orderIncidents, payments } from '../db/schema'
 import {
   IncidentError,
   closeIncident,
@@ -23,6 +23,16 @@ export type AdminCommandInput = {
   responsibility?: IncidentResponsibility | null
   note?: string | null
   requestId: string
+}
+
+function assertAdminCommandReplayIntent(
+  incident: typeof orderIncidents.$inferSelect,
+  input: Pick<AdminCommandInput, 'responsibility' | 'note'>,
+) {
+  if (incident.responsibility !== (input.responsibility ?? null)
+    || incident.privateNote !== (input.note ?? null)) {
+    throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra decisão')
+  }
 }
 
 /**
@@ -47,6 +57,7 @@ export async function adminResolveIncident(db: Db, input: AdminCommandInput) {
         eq(orderIncidentEvents.requestKey, input.requestId),
       )).limit(1)
       if (closed?.closedAt && prior?.actorUserId === input.adminUserId && prior.code === `ADMIN_${input.command}`) {
+        assertAdminCommandReplayIntent(closed, input)
         return { incident: closed, replayed: true }
       }
       throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo')
@@ -56,7 +67,10 @@ export async function adminResolveIncident(db: Db, input: AdminCommandInput) {
       incidentId: incident.id, orderId: head.orderId, actorRole: 'ADMIN', actorUserId: input.adminUserId,
       code: `ADMIN_${input.command}`, requestKey: input.requestId,
     })
-    if (replay.replayed) return { incident, replayed: true }
+    if (replay.replayed) {
+      assertAdminCommandReplayIntent(incident, input)
+      return { incident, replayed: true }
+    }
     if (incident.state !== 'AWAITING_ADMIN') {
       throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente ainda não aguarda decisão administrativa')
     }
@@ -92,6 +106,14 @@ export async function adminResolveIncident(db: Db, input: AdminCommandInput) {
       paymentId: payment.id, type: 'REFUND_PARTIAL', amountCents: refundable,
       businessKey: `incident-refund:${incident.id}`, idempotencyKey: providerIdempotencyKey('rp:adm', incident.id),
     }, new Date())
+    // Customer remedy is always Store-funded. The unique key is shared with the Store
+    // resolution path so an administrative replay/race cannot debit the Store twice.
+    await tx.insert(ledgerEntries).values({
+      party: 'STORE', type: 'STORE_ITEM_REFUND_DEBIT', amountCents: -refundable,
+      description: 'Reembolso de item ao cliente',
+      uniqueKey: `${head.orderId}:incident-refund:${incident.id}`,
+      orderId: head.orderId, storeId: order.storeId,
+    }).onConflictDoNothing()
     const updated = await transitionIncident(tx, incident.id, { state: 'FINANCIAL_PROCESSING', selectedResolution: 'REFUND_EXACT', responsibility: input.responsibility ?? null, currentDeadlineAt: null, privateNote: input.note ?? null })
     return { incident: updated, replayed: false, refundable }
   })
@@ -121,7 +143,12 @@ export async function adminOverrideIncident(db: Db, input: AdminOverrideInput) {
       incidentId: incident.id, orderId: head.orderId, actorRole: 'ADMIN', actorUserId: input.adminUserId,
       code: `OVERRIDE_${input.kind}`, requestKey: input.requestId,
     })
-    if (replay.replayed) return { incident, replayed: true }
+    if (replay.replayed) {
+      if (incident.privateNote !== input.note) {
+        throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outro override')
+      }
+      return { incident, replayed: true }
+    }
     // The mandatory note is retained on the incident's private note for the audited detail view.
     const updated = await transitionIncident(tx, incident.id, { privateNote: input.note })
     return { incident: updated, replayed: false }
@@ -149,8 +176,22 @@ export async function getAdminIncidentDetail(db: Db, incidentId: string, adminUs
       incidentId, orderId: incident.orderId, actorRole: 'ADMIN', actorUserId: adminUserId,
       code: 'ADMIN_DETAIL_READ', requestKey: `admin-read:${requestId}`,
     })
-    const events = await tx.select().from(orderIncidentEvents).where(eq(orderIncidentEvents.incidentId, incidentId)).orderBy(orderIncidentEvents.createdAt)
-    return { incident, events }
+    const [events, evidence, rescueMembership] = await Promise.all([
+      tx.select().from(orderIncidentEvents).where(eq(orderIncidentEvents.incidentId, incidentId)).orderBy(orderIncidentEvents.createdAt),
+      tx.select({
+        id: incidentEvidence.id,
+        contentType: incidentEvidence.contentType,
+        damageCategory: incidentEvidence.damageCategory,
+        createdAt: incidentEvidence.createdAt,
+      }).from(incidentEvidence).where(eq(incidentEvidence.incidentId, incidentId)).orderBy(incidentEvidence.createdAt),
+      tx.select({ runId: incidentFulfillmentOrders.runId }).from(incidentFulfillmentOrders)
+        .innerJoin(incidentFulfillmentRuns, eq(incidentFulfillmentRuns.id, incidentFulfillmentOrders.runId))
+        .where(and(
+          eq(incidentFulfillmentOrders.incidentId, incidentId),
+          eq(incidentFulfillmentRuns.kind, 'RESCUE'),
+        )).orderBy(desc(incidentFulfillmentOrders.createdAt)).limit(1),
+    ])
+    return { incident, events, evidence, rescueRunId: rescueMembership[0]?.runId ?? null }
   })
 }
 

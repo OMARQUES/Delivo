@@ -381,6 +381,9 @@ export const DelayedAddressChangeSchema = z
   })
   .strict()
 
+/** Customer-selected alternative address for a future corrective delivery. */
+export const CorrectionAddressProposalSchema = DelayedAddressChangeSchema
+
 // ---------------------------------------------------------------------------
 // Store command schemas
 // ---------------------------------------------------------------------------
@@ -389,9 +392,24 @@ export const DelayedAddressChangeSchema = z
 export const CorrectionManifestItemSchema = z
   .object({
     orderItemId: z.string().uuid(),
+    /** Omitted for the complete item; set for an option/add-on-only correction. */
+    orderItemOptionId: z.string().uuid().optional(),
     quantity: z.number().int().positive().max(1000),
   })
   .strict()
+
+const CorrectionManifestSchema = z.array(CorrectionManifestItemSchema).min(1).max(200).superRefine((components, ctx) => {
+  const seen = new Set<string>()
+  const completeItems = new Set(components.filter((entry) => !entry.orderItemOptionId).map((entry) => entry.orderItemId))
+  for (const component of components) {
+    const key = `${component.orderItemId}:${component.orderItemOptionId ?? 'ITEM'}`
+    if (seen.has(key)) ctx.addIssue({ code: 'custom', message: 'duplicate correction component' })
+    seen.add(key)
+    if (component.orderItemOptionId && completeItems.has(component.orderItemId)) {
+      ctx.addIssue({ code: 'custom', message: 'complete-item and option-only correction overlap' })
+    }
+  }
+})
 
 export const StoreRespondClaimSchema = z
   .object({
@@ -408,7 +426,7 @@ export const CorrectionRunCreateSchema = z
     destinationAddressId: z.string().uuid().optional(),
     dispatchTarget: z.enum(['GENERAL', 'OWN', 'SPECIFIC']),
     requestedDriverId: z.string().uuid().optional(),
-    manifest: z.array(CorrectionManifestItemSchema).min(1).max(200),
+    manifest: CorrectionManifestSchema,
     requestId: RequestKeySchema,
   })
   .strict()
@@ -423,7 +441,7 @@ export const ProactiveCorrectionSchema = z
     destinationAddressId: z.string().uuid().optional(),
     dispatchTarget: z.enum(['GENERAL', 'OWN', 'SPECIFIC']),
     requestedDriverId: z.string().uuid().optional(),
-    manifest: z.array(CorrectionManifestItemSchema).min(1).max(200),
+    manifest: CorrectionManifestSchema,
     requestId: RequestKeySchema,
     note: OptionalPrivateNoteSchema,
   })

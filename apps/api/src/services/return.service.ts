@@ -1,6 +1,6 @@
 import { and, asc, count, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { orders, returnEvidence, stores, users } from '../db/schema'
+import { orderIncidents, orders, returnEvidence, stores, users } from '../db/schema'
 import { quotaExceededError } from '../uploads/image-normalizer'
 import { addEvent } from './order-events'
 import { recordReturnLedger } from './finance.service'
@@ -10,6 +10,7 @@ import {
   computeReturnEvidenceExpiresAt,
   type ReturnEvidenceContentType,
 } from './return-evidence-config'
+import { closeIncident } from './incident.service'
 
 export class ReturnError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 409) {
@@ -203,6 +204,26 @@ async function confirmReturn(db: Db, orderId: string, actorId: string, retention
       expiresAt: computeReturnEvidenceExpiresAt(returnedAt, retentionDays),
     }).where(and(eq(returnEvidence.orderId, orderId), isNull(returnEvidence.deletedAt)))
     await recordReturnLedger(tx, confirmed)
+    const [activeIncident] = await tx.select().from(orderIncidents).where(and(
+      eq(orderIncidents.orderId, orderId), isNull(orderIncidents.closedAt),
+    )).for('update').limit(1)
+    if (activeIncident && ['CUSTOMER_UNAVAILABLE', 'WRONG_ADDRESS', 'REFUSED_PAYMENT', 'DRIVER_CANNOT_CONTINUE'].includes(activeIncident.type)) {
+      if (activeIncident.type === 'DRIVER_CANNOT_CONTINUE') {
+        // This exact commercial order becomes dispatchable again only after the Store/admin
+        // confirmed custody. Prior return history remains in events/incident/ledger; the
+        // single-slot return fields are reset for a possible later delivery attempt.
+        await tx.update(orders).set({
+          status: 'READY', driverId: null, driverAssignedAt: null, shiftId: null, driverArrivedAt: null,
+          driverAssignmentMode: null, driverAssignmentPayCents: null,
+          driverRequestedAt: null, driverRequestTarget: null, requestedDriverId: null, driverRequestRefusedAt: null,
+          pickupConfirmationModeSnapshot: null, pickupAssignmentGeneration: null, communicationDriverGeneration: null,
+          returnPendingAt: null, returnReason: null, returnCompensationMode: null,
+          returnBasePayCents: null, returnBonusPercent: null, returnBonusCents: null, returnTotalPayCents: null,
+          driverReturnedAt: null, returnedAt: null, returnConfirmedBy: null,
+        }).where(eq(orders.id, orderId))
+      }
+      await closeIncident(tx, activeIncident.id, { outcome: 'RETURNED' })
+    }
     const occurrenceId = await addEvent(
       tx, orderId, confirmed.status, storeId ? 'STORE' : 'ADMIN', actorId,
       storeId ? 'devolução confirmada pela loja' : 'devolução confirmada pelo suporte',

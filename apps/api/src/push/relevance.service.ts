@@ -7,6 +7,7 @@ import {
   driverShifts,
   drivers,
   driverOffers,
+  incidentFulfillmentRuns,
   offerAcceptances,
   orderAmendments,
   orderConversations,
@@ -45,6 +46,7 @@ async function orderRow(tx: Db | DbTransaction, id: string) {
     refusedAt: orders.driverRequestRefusedAt,
     driverReturnedAt: orders.driverReturnedAt,
     returnedAt: orders.returnedAt,
+    activeRecoveryRunId: orders.activeRecoveryRunId,
   }).from(orders).innerJoin(stores, eq(stores.id, orders.storeId)).where(eq(orders.id, id)).limit(1)
   return row ?? null
 }
@@ -81,7 +83,19 @@ async function referenceRelationship(tx: Db | DbTransaction, row: PushOutboxRow)
   if (!row.referenceId || !row.referenceKind) return false
   if (row.referenceKind === 'ORDER') {
     const order = await orderRow(tx, row.referenceId)
-    return !!order && [order.customerId, order.storeOwnerId, order.driverId, order.requestedDriverId].includes(row.recipientUserId)
+    if (!order) return false
+    if ([order.customerId, order.storeOwnerId, order.driverId, order.requestedDriverId].includes(row.recipientUserId)) return true
+    if (!order.activeRecoveryRunId) return false
+    const [run] = await tx.select({
+      kind: incidentFulfillmentRuns.kind,
+      status: incidentFulfillmentRuns.status,
+      dispatchTarget: incidentFulfillmentRuns.dispatchTarget,
+      requestedDriverId: incidentFulfillmentRuns.requestedDriverId,
+      assignedDriverId: incidentFulfillmentRuns.assignedDriverId,
+    }).from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
+    if (!run || run.kind !== 'CORRECTIVE' || !['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)) return false
+    if (run.assignedDriverId) return run.assignedDriverId === row.recipientUserId
+    return driverMatchesTarget(tx, row.recipientUserId, order.storeId, run.dispatchTarget, run.requestedDriverId)
   }
   if (row.referenceKind === 'BATCH') {
     const [batch] = await tx.select({ ownerId: stores.ownerUserId, driverId: deliveryBatches.driverId, requestedDriverId: deliveryBatches.requestedDriverId })

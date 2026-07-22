@@ -16,7 +16,7 @@ describe('handoff constant tuples', () => {
   it('expose the exact approved values', () => {
     expect(CUSTOMER_HANDOFF_CODE_MODES).toEqual(['FIXED', 'PER_ORDER'])
     expect(PICKUP_CONFIRMATION_MODES).toEqual(['CLICK', 'QR', 'NONE'])
-    expect(HANDOFF_ATTEMPT_PURPOSES).toEqual(['DELIVERY', 'CUSTOMER_PICKUP'])
+    expect(HANDOFF_ATTEMPT_PURPOSES).toEqual(['DELIVERY', 'CUSTOMER_PICKUP', 'CORRECTION_DELIVERY', 'CORRECTION_CUSTOMER_PICKUP'])
     expect(HANDOFF_OVERRIDE_REASONS).toEqual([
       'TECHNICAL_FAILURE',
       'ACCESSIBILITY_EXCEPTION',

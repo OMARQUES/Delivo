@@ -81,3 +81,31 @@ it('revokes an object URL created after the view unmounts during an in-flight re
   expect(createUrl).toHaveBeenCalled()
   expect(revokeUrl).toHaveBeenCalledWith('blob:driver-late')
 })
+
+it('lets the assigned driver stop an unsafe pickup before taking custody', async () => {
+  api.mockImplementation(async (path: string) => path === '/driver/deliveries/operations' ? {
+    active: [{
+      id: 'order-unsafe', status: 'READY', paymentMethod: 'PIX', changeForCents: null,
+      totalCents: 2500, deliveryFeeCents: 500, addressText: 'Destino', addressReference: null,
+      addressLat: -23.5, addressLng: -46.6, storeName: 'Loja', storeAddressText: 'Origem',
+      storeLat: -23.5, storeLng: -46.6, storePhone: '11999999999', customerName: 'Cliente',
+      customerPhone: null, note: null, createdAt: '2026-07-22T12:00:00Z', batchId: null,
+      activeRecoveryRunId: null, driverArrivedAt: null, returnPendingAt: null, returnedAt: null,
+      driverReturnedAt: null, conversationUnreadCount: 0, incident: null, routeChangeProposal: null,
+    }],
+    returns: [],
+  } : {})
+  vi.stubGlobal('prompt', vi.fn(() => 'risco identificado antes da coleta'))
+
+  const wrapper = mount(DeliveriesView)
+  await flushPromises()
+  const unsafe = wrapper.get('button[data-testid="unsafe-before-pickup-order-unsafe"]')
+  await unsafe.trigger('click')
+  await flushPromises()
+
+  expect(api).toHaveBeenCalledWith('/driver/orders/order-unsafe/incidents/delivery-attempt', expect.objectContaining({
+    method: 'POST',
+    body: expect.stringContaining('"reason":"UNSAFE_DELIVERY"'),
+  }))
+  wrapper.unmount()
+})

@@ -1,12 +1,15 @@
 import { and, asc, eq } from 'drizzle-orm'
 import { type AppEnv, type DamageCategory, type RecoveryMode } from '@delivery/shared'
 import type { Db } from '../db/client'
-import { incidentEvidence, incidentFulfillmentOrders, incidentFulfillmentRuns, orders, stores } from '../db/schema'
+import { incidentEvidence, incidentEvidenceAudit, incidentFulfillmentOrders, incidentFulfillmentRuns, orders, stores } from '../db/schema'
 import { addEvent } from './order-events'
 import { markOrderConversationsTerminal } from './order-communication.service'
 import {
   IncidentError,
+  assertReplayIntent,
   closeIncident,
+  findOrderRequestEvent,
+  getIncidentById,
   lockActiveIncident,
   lockOrder,
   openIncident,
@@ -72,6 +75,26 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
     const locked = new Map<string, typeof orders.$inferSelect>()
     for (const orderId of candidateIds) locked.set(orderId, await lockOrder(tx, orderId))
     const order = locked.get(input.orderId)!
+    const prior = await findOrderRequestEvent(tx, input.orderId, input.requestId)
+    if (prior) {
+      const expectedCode = input.recoveryMode === 'STORE_RETURN' ? 'CANNOT_CONTINUE_STORE_RETURN'
+        : input.recoveryMode === 'RESCUE' ? 'CANNOT_CONTINUE_RESCUE'
+          : 'CANNOT_CONTINUE_RELEASE'
+      assertReplayIntent(prior, { actorUserId: input.driverUserId, allowedCodes: [expectedCode] })
+      const incident = await getIncidentById(tx, prior.incidentId)
+      if (!incident || incident.privateNote !== (input.note ?? null)) {
+        throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra ação')
+      }
+      const [run] = await tx.select({ id: incidentFulfillmentRuns.id }).from(incidentFulfillmentRuns)
+        .where(eq(incidentFulfillmentRuns.incidentId, incident.id)).limit(1)
+      return {
+        incident,
+        path: input.recoveryMode === 'STORE_RETURN' ? 'STORE_RETURN' as const
+          : input.recoveryMode === 'RESCUE' ? 'RESCUE' as const : 'RELEASED' as const,
+        ...(run ? { runId: run.id } : {}),
+        replayed: true,
+      }
+    }
     if (order.driverId !== input.driverUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Você não é o entregador deste pedido', 403)
     if (await lockActiveIncident(tx, input.orderId)) throw new IncidentError('INCIDENT_ALREADY_ACTIVE', 'Já existe um incidente ativo para este pedido')
 
@@ -148,11 +171,11 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
       businessKey: `rescue:${incident.id}:${input.requestId}`,
     }).returning()
     if (!run) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Falha ao abrir o resgate')
-    const evaluation = evaluateLocationProof({ sample: input.location, target: null, now, enforced: input.enforced ?? true })
+    const evaluation = evaluateLocationProof({ sample: input.location, target: null, now, enforced: input.enforced ?? true, allowTargetless: true })
     if (!evaluation.accepted) throw new IncidentError(evaluation.failCode ?? 'LOCATION_REQUIRED', 'Localização não atende à política de resgate', 422)
     await persistLocationProof(tx, {
       purpose: 'RESCUE_OPEN', actorUserId: input.driverUserId, orderId: order.id, incidentId: incident.id,
-      runId: run.id, sample: input.location, target: null, targetRef: 'PRIVATE_RESCUE_SOURCE', evaluation,
+      runId: run.id, requestKey: input.requestId, sample: input.location, target: null, targetRef: 'PRIVATE_RESCUE_SOURCE', evaluation,
     })
     for (const [routeSequence, member] of members.entries()) {
       if (member.order.addressLat == null || member.order.addressLng == null) {
@@ -197,6 +220,17 @@ export type OpenDamageInput = {
 export async function openDamageIncident(db: Db, input: OpenDamageInput) {
   return db.transaction(async (tx) => {
     const order = await lockOrder(tx, input.orderId)
+    const prior = await findOrderRequestEvent(tx, input.orderId, input.requestId)
+    if (prior) {
+      assertReplayIntent(prior, { actorUserId: input.driverUserId, allowedCodes: ['DAMAGE_OPENED'] })
+      const incident = await getIncidentById(tx, prior.incidentId)
+      const [evidence] = await tx.select({ damageCategory: incidentEvidence.damageCategory }).from(incidentEvidence)
+        .where(eq(incidentEvidence.incidentId, prior.incidentId)).orderBy(asc(incidentEvidence.createdAt)).limit(1)
+      if (!incident || incident.privateNote !== (input.note ?? null) || evidence?.damageCategory !== input.category) {
+        throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra ação')
+      }
+      return { incident, replayed: true }
+    }
     if (order.driverId !== input.driverUserId || order.status !== 'OUT_FOR_DELIVERY') {
       throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Pedido não está em rota com você', 409)
     }
@@ -217,7 +251,50 @@ export async function openDamageIncident(db: Db, input: OpenDamageInput) {
       contentType: input.evidenceContentType, sizeBytes: input.evidenceSizeBytes, createdAt: now,
       expiresAt: computeIncidentEvidenceExpiresAt(now),
     })
-    return { incident }
+    // Damaged cargo cannot remain deliverable while Store/ADMIN decides the remedy.
+    // Recoverable remnants return for zero pay; a later audited Store waiver may close
+    // physical custody without pretending a return happened.
+    await tx.update(orders).set({
+      status: 'DELIVERY_FAILED', failReason: 'GOODS_DAMAGED_IN_TRANSIT',
+      returnPendingAt: now, returnReason: 'DELIVERY_FAILED',
+      returnCompensationMode: order.driverAssignmentMode ?? 'GENERAL_POOL',
+      returnBasePayCents: 0, returnBonusPercent: 0, returnBonusCents: 0, returnTotalPayCents: 0,
+    }).where(eq(orders.id, order.id))
+    await markOrderConversationsTerminal(tx, order.id, now)
+    await addEvent(tx, order.id, 'DELIVERY_FAILED', 'DRIVER', input.driverUserId, 'carga avariada em análise')
+    return { incident, replayed: false }
+  })
+}
+
+/** Store explicitly waives physical return after accepting and reviewing damage evidence. */
+export async function storeWaiveDamageReturn(db: Db, input: { orderId: string; incidentId: string; storeUserId: string; requestId: string; note?: string | null }) {
+  return db.transaction(async (tx) => {
+    const order = await lockOrder(tx, input.orderId)
+    const [store] = await tx.select({ ownerUserId: stores.ownerUserId }).from(stores).where(eq(stores.id, order.storeId)).limit(1)
+    if (!store || store.ownerUserId !== input.storeUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Loja não é dona deste pedido', 403)
+    const incident = await lockActiveIncident(tx, input.orderId)
+    if (!incident || incident.id !== input.incidentId || incident.type !== 'GOODS_DAMAGED_IN_TRANSIT' || incident.state !== 'IN_CORRECTION') {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Avaria não permite dispensar a devolução')
+    }
+    const replay = await recordIncidentEvent(tx, {
+      incidentId: incident.id, orderId: order.id, actorRole: 'STORE', actorUserId: input.storeUserId,
+      code: 'DAMAGE_RETURN_WAIVED', requestKey: input.requestId,
+    })
+    if (replay.replayed) return { incident, replayed: true }
+    const [review] = await tx.select({ id: incidentEvidenceAudit.id }).from(incidentEvidenceAudit).where(and(
+      eq(incidentEvidenceAudit.incidentId, incident.id),
+      eq(incidentEvidenceAudit.actorUserId, input.storeUserId),
+      eq(incidentEvidenceAudit.actorRole, 'STORE'),
+      eq(incidentEvidenceAudit.action, 'READ'),
+      eq(incidentEvidenceAudit.result, 'SERVED'),
+    )).limit(1)
+    if (!review) throw new IncidentError('EVIDENCE_REQUIRED', 'Revise a evidência antes de dispensar a devolução', 409)
+    await tx.update(orders).set({
+      returnPendingAt: null, returnReason: null, returnCompensationMode: null,
+      returnBasePayCents: null, returnBonusPercent: null, returnBonusCents: null, returnTotalPayCents: null,
+    }).where(eq(orders.id, order.id))
+    const updated = input.note ? await transitionIncident(tx, incident.id, { privateNote: input.note }) : incident
+    return { incident: updated, replayed: false }
   })
 }
 

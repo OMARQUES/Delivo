@@ -67,6 +67,28 @@ export async function getIncidentById(tx: Tx | Db, incidentId: string) {
   return incident ?? null
 }
 
+/**
+ * Find a prior command event for this commercial order and request key. Commands that can
+ * close their incident must use this before checking the current order/incident state so an
+ * exact network retry still succeeds after the first transition completed.
+ */
+export async function findOrderRequestEvent(tx: Tx | Db, orderId: string, requestKey: string) {
+  const [event] = await tx.select().from(orderIncidentEvents).where(and(
+    eq(orderIncidentEvents.orderId, orderId),
+    eq(orderIncidentEvents.requestKey, requestKey),
+  )).orderBy(orderIncidentEvents.createdAt).limit(1)
+  return event ?? null
+}
+
+export function assertReplayIntent(
+  event: typeof orderIncidentEvents.$inferSelect,
+  input: { actorUserId: string | null; allowedCodes: readonly string[] },
+): void {
+  if (event.actorUserId !== input.actorUserId || !input.allowedCodes.includes(event.code)) {
+    throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra ação')
+  }
+}
+
 export type OpenIncidentInput = {
   orderId: string
   storeId: string
@@ -217,6 +239,7 @@ export async function recordIncidentEvent(tx: Tx, input: RecordEventInput): Prom
 export type IncidentPatch = Partial<{
   state: IncidentState
   customerPreference: CustomerRemedyPreference | null
+  correctionAddressId: string | null
   selectedResolution: StoreClaimDecision | null
   responsibility: IncidentResponsibility | null
   holdsStoreProceeds: boolean

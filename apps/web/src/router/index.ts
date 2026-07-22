@@ -106,6 +106,16 @@ export const router = createRouter({
           name: 'admin-support-detail',
           component: () => import('../views/admin/AdminSupportDetailView.vue'),
         },
+        {
+          path: 'incidentes',
+          name: 'admin-incidents',
+          component: () => import('../views/admin/AdminIncidentsView.vue'),
+        },
+        {
+          path: 'incidentes/:incidentId',
+          name: 'admin-incident-detail',
+          component: () => import('../views/admin/AdminIncidentDetailView.vue'),
+        },
       ],
     },
     { path: '/busca', name: 'search', component: () => import('../views/SearchView.vue') },

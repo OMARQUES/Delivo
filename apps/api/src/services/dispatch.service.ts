@@ -3,9 +3,10 @@ import type { DeliveryFailInput } from '@delivery/shared/schemas'
 import type { LocationSample } from '@delivery/shared'
 import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
-import { driverShifts, drivers, orderItems, orders, stores, users } from '../db/schema'
+import { deliveryLocationProofs, driverShifts, drivers, orderItems, orders, stores, users } from '../db/schema'
 import { addEvent } from './order-status.service'
-import { evaluateLocationProof, persistLocationProof } from './incident-location.service'
+import { assertProofAccepted, evaluateLocationProof, persistLocationProof } from './incident-location.service'
+import { IncidentError } from './incident.service'
 import { recordHalfFee } from './finance.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { toActiveDriverDelivery, toDriverHistoryDelivery, toDriverReturnDelivery } from './driver-delivery.dto'
@@ -307,22 +308,43 @@ export async function confirmArrival(
 ) {
   const enforced = options.enforced ?? true
   return db.transaction(async (tx) => {
-    const [arrived] = await tx.update(orders).set({ driverArrivedAt: new Date() }).where(and(
-      eq(orders.id, orderId),
-      eq(orders.driverId, driverUserId),
-      isNull(orders.batchId),
-      isNull(orders.driverArrivedAt),
-      inArray(orders.status, ACCEPTABLE),
-    )).returning()
-    if (!arrived) throw new DispatchError('Não é possível confirmar chegada para este pedido', 409)
+    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update')
+    if (!order || order.driverId !== driverUserId || order.batchId || !ACCEPTABLE.includes(order.status)) {
+      throw new DispatchError('Não é possível confirmar chegada para este pedido', 409)
+    }
     const [store] = await tx.select({ lat: stores.lat, lng: stores.lng }).from(stores)
-      .where(eq(stores.id, arrived.storeId)).limit(1)
-    const evaluation = evaluateLocationProof({ sample: input.location, target: store ?? null, now: new Date(), enforced })
+      .where(eq(stores.id, order.storeId)).limit(1)
+    const target = store?.lat != null && store.lng != null ? { lat: store.lat, lng: store.lng } : null
+    const generation = order.communicationDriverGeneration ?? order.pickupAssignmentGeneration ?? order.driverAssignedAt?.toISOString() ?? 'NONE'
+    const targetRef = `STORE:${order.storeId}:${generation}`
+    const [prior] = await tx.select().from(deliveryLocationProofs).where(and(
+      eq(deliveryLocationProofs.actorUserId, driverUserId),
+      eq(deliveryLocationProofs.purpose, 'STORE_ARRIVAL'),
+      eq(deliveryLocationProofs.requestKey, input.requestId),
+    )).limit(1)
+    if (prior) {
+      if (prior.orderId !== orderId || prior.targetRef !== targetRef) {
+        throw new DispatchError('REQUEST_KEY_CONFLICT', 409)
+      }
+      return order
+    }
+    if (order.driverArrivedAt) throw new DispatchError('Não é possível confirmar chegada para este pedido', 409)
+    const evaluation = evaluateLocationProof({ sample: input.location, target, now: new Date(), enforced })
+    try {
+      assertProofAccepted(evaluation, enforced)
+    } catch (error) {
+      if (error instanceof IncidentError) throw new DispatchError(error.code, error.status === 403 || error.status === 404 ? error.status : 409)
+      throw error
+    }
     await persistLocationProof(tx, {
       purpose: 'STORE_ARRIVAL', actorUserId: driverUserId, orderId, sample: input.location,
-      target: store ?? null, evaluation,
+      target, targetRef, requestKey: input.requestId, evaluation,
     })
-    const occurrenceId = await addEvent(tx, orderId, arrived.status, 'DRIVER', driverUserId, 'chegou na loja')
+    const [arrived] = await tx.update(orders).set({ driverArrivedAt: new Date() }).where(and(
+      eq(orders.id, orderId), isNull(orders.driverArrivedAt),
+    )).returning()
+    if (!arrived) throw new DispatchError('Não é possível confirmar chegada para este pedido', 409)
+    const occurrenceId = await addEvent(tx, orderId, arrived.status, 'DRIVER', driverUserId, 'DRIVER_ARRIVED_STORE')
     await enqueueOrderPushEvent(tx, {
       kind: 'DRIVER_ARRIVED_STORE', occurrenceId, orderId, audiences: ['STORE'], actorUserId: driverUserId,
     })

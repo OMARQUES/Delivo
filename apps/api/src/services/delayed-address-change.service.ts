@@ -25,6 +25,16 @@ export async function proposeAddressChange(db: Db, input: ProposeAddressChangeIn
   return db.transaction(async (tx) => {
     const order = await lockOrder(tx, input.orderId)
     if (order.customerId !== input.customerUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Pedido não pertence a você', 403)
+    const [replay] = await tx.select().from(incidentRouteChangeProposals).where(and(
+      eq(incidentRouteChangeProposals.orderId, input.orderId),
+      eq(incidentRouteChangeProposals.requestKey, input.requestId),
+    )).limit(1)
+    if (replay) {
+      if (replay.version !== 1 || replay.proposedAddressId !== input.addressId) {
+        throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra proposta')
+      }
+      return { proposal: replay, applied: replay.status === 'COMPLETED' }
+    }
     if (!PRE_DELIVERY.has(order.status)) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Endereço não pode mais ser alterado', 409)
     const now = new Date()
     if (!order.lateCancellationEligibleAt || order.lateCancellationEligibleAt.getTime() > now.getTime()) {
@@ -118,6 +128,16 @@ export async function replaceAddressChange(db: Db, input: ProposeAddressChangeIn
   return db.transaction(async (tx) => {
     const order = await lockOrder(tx, input.orderId)
     if (order.customerId !== input.customerUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Pedido não pertence a você', 403)
+    const [replay] = await tx.select().from(incidentRouteChangeProposals).where(and(
+      eq(incidentRouteChangeProposals.orderId, input.orderId),
+      eq(incidentRouteChangeProposals.requestKey, input.requestId),
+    )).limit(1)
+    if (replay) {
+      if (replay.version <= 1 || replay.proposedAddressId !== input.addressId) {
+        throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra proposta')
+      }
+      return { proposal: replay, applied: replay.status === 'COMPLETED' }
+    }
     const [pending] = await tx.select().from(incidentRouteChangeProposals)
       .where(and(eq(incidentRouteChangeProposals.orderId, input.orderId), eq(incidentRouteChangeProposals.status, 'PENDING')))
       .for('update')
@@ -152,7 +172,7 @@ async function proposeAddressChangeInTx(
     orderId: order.id, customerId: input.customerUserId, proposedAddressId: address.id,
     addressText: address.addressText, addressReference: address.reference, lat: address.lat, lng: address.lng,
     routeDistanceKm: distanceKm, proposedDriverPayCents: proposedDriverPay, generation, version,
-    status: 'PENDING', requestKey: `${input.requestId}:v${version}`,
+    status: 'PENDING', requestKey: input.requestId,
     responseDeadlineAt: new Date(now.getTime() + responseMinutes * 60_000), responseWindowMinutes: responseMinutes,
   }).returning()
   return { proposal: row!, applied: false }
@@ -166,17 +186,32 @@ export async function driverDecideAddressChange(db: Db, input: {
   requestId: string
 }) {
   return db.transaction(async (tx) => {
+    const [head] = await tx.select({ orderId: incidentRouteChangeProposals.orderId }).from(incidentRouteChangeProposals)
+      .where(eq(incidentRouteChangeProposals.id, input.proposalId)).limit(1)
+    if (!head) throw new IncidentError('ROUTE_PROPOSAL_STALE', 'Proposta não encontrada', 409)
+    const order = await lockOrder(tx, head.orderId)
     const [proposal] = await tx.select().from(incidentRouteChangeProposals)
       .where(eq(incidentRouteChangeProposals.id, input.proposalId)).for('update')
-    if (!proposal || proposal.status !== 'PENDING') throw new IncidentError('ROUTE_PROPOSAL_STALE', 'Proposta não está mais pendente', 409)
-    const order = await lockOrder(tx, proposal.orderId)
+    if (!proposal) throw new IncidentError('ROUTE_PROPOSAL_STALE', 'Proposta não encontrada', 409)
     if (order.driverId !== input.driverUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Você não é o entregador deste pedido', 403)
+    if (proposal.decisionRequestKey === input.requestId && proposal.decidedByDriverId === input.driverUserId) {
+      const accepted = proposal.status === 'COMPLETED'
+      if (accepted !== input.accept) throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra decisão')
+      return { proposal, applied: accepted }
+    }
+    if (proposal.decisionRequestKey === input.requestId) {
+      throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada por outro ator')
+    }
+    if (proposal.status !== 'PENDING') throw new IncidentError('ROUTE_PROPOSAL_STALE', 'Proposta não está mais pendente', 409)
     const currentGen = order.communicationDriverGeneration ?? order.pickupAssignmentGeneration
     if (currentGen && proposal.generation !== currentGen) {
       throw new IncidentError('CUSTODY_GENERATION_STALE', 'Atribuição mudou — recarregue', 409)
     }
     if (!input.accept) {
-      const [row] = await tx.update(incidentRouteChangeProposals).set({ status: 'REFUSED', decidedAt: new Date() })
+      const [row] = await tx.update(incidentRouteChangeProposals).set({
+        status: 'REFUSED', decidedAt: new Date(), decisionRequestKey: input.requestId,
+        decidedByDriverId: input.driverUserId,
+      })
         .where(and(eq(incidentRouteChangeProposals.id, proposal.id), eq(incidentRouteChangeProposals.status, 'PENDING'))).returning()
       return { proposal: row!, applied: false }
     }
@@ -184,7 +219,10 @@ export async function driverDecideAddressChange(db: Db, input: {
     if (!address) throw new IncidentError('ROUTE_PROPOSAL_STALE', 'Endereço da proposta indisponível', 409)
     const currentPromised = order.driverAssignmentPayCents ?? order.deliveryFeeCents ?? 0
     await applyAddressChange(tx, order.id, address, proposal.routeDistanceKm ?? 0, proposal.proposedDriverPayCents ?? currentPromised, order.storeId, currentPromised, order.driverId)
-    const [row] = await tx.update(incidentRouteChangeProposals).set({ status: 'COMPLETED', decidedAt: new Date() })
+    const [row] = await tx.update(incidentRouteChangeProposals).set({
+      status: 'COMPLETED', decidedAt: new Date(), decisionRequestKey: input.requestId,
+      decidedByDriverId: input.driverUserId,
+    })
       .where(and(eq(incidentRouteChangeProposals.id, proposal.id), eq(incidentRouteChangeProposals.status, 'PENDING'))).returning()
     if (!row) throw new IncidentError('ROUTE_PROPOSAL_STALE', 'Proposta mudou — recarregue', 409)
     return { proposal: row, applied: true }

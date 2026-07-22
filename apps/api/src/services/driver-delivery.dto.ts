@@ -30,6 +30,7 @@ export function toActiveDriverDelivery(
     note: order.note,
     createdAt: order.createdAt,
     batchId: order.batchId,
+    activeRecoveryRunId: order.activeRecoveryRunId,
     driverArrivedAt: order.driverArrivedAt,
     returnPendingAt: order.returnPendingAt,
     returnedAt: order.returnedAt,

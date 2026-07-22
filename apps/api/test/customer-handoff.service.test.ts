@@ -17,7 +17,7 @@ import {
   rotateFixedCustomerHandoffCode,
 } from '../src/services/customer-handoff.service'
 import { resolveHandoffCodeSecret } from '../src/security/handoff-crypto'
-import { orders, users } from '../src/db/schema'
+import { incidentFulfillmentOrders, incidentFulfillmentRuns, orderIncidents, orders, users } from '../src/db/schema'
 
 const secret = resolveHandoffCodeSecret(Buffer.from(new Uint8Array(32).fill(5)).toString('base64url'))
 
@@ -164,6 +164,26 @@ describe('concurrency and authorization', () => {
 })
 
 describe('order code visibility by status', () => {
+  it('keeps the code visible for an active corrective run after original delivery', async () => {
+    const order = await makeOrder('DELIVERED')
+    const [incident] = await testDb.insert(orderIncidents).values({
+      orderId: order.id, storeId, customerId, type: 'ITEM_MISSING', state: 'IN_CORRECTION',
+      originRole: 'CUSTOMER', originUserId: customerId, holdsStoreProceeds: true,
+    }).returning()
+    const [run] = await testDb.insert(incidentFulfillmentRuns).values({
+      incidentId: incident!.id, kind: 'CORRECTIVE', storeId, status: 'PENDING', dispatchTarget: 'OWN',
+      payCents: 0, pickupMode: 'CUSTOMER_PICKUP', businessKey: crypto.randomUUID(),
+    }).returning()
+    await testDb.insert(incidentFulfillmentOrders).values({
+      runId: run!.id, orderId: order.id, incidentId: incident!.id, routeSequence: 0,
+    })
+    await testDb.update(orders).set({ activeRecoveryRunId: run!.id }).where(eq(orders.id, order.id))
+    const [reloaded] = await testDb.select().from(orders).where(eq(orders.id, order.id))
+
+    expect(await resolveCustomerOrderHandoff(testDb, customerId, reloaded!, secret))
+      .toMatchObject({ code: expect.stringMatching(/^\d{6}$/) })
+  })
+
   it('is null for pre-approval and terminal statuses, present for active ones', async () => {
     for (const status of ['AWAITING_PAYMENT', 'CANCELLED', 'DELIVERED', 'DELIVERY_FAILED'] as const) {
       const order = await makeOrder(status)

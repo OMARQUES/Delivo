@@ -6,7 +6,19 @@ const mocks = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../lib/api', () => ({ api: mocks.api }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { orderId: 'order-1' } }) }))
 
-const baseOrder = {
+type TestOrder = {
+  id: string; status: string; fulfillment: string; paymentMethod: string
+  subtotalCents: number; deliveryFeeCents: number | null; totalCents: number
+  addressText: string | null; cancelReason: string | null; cancelRequestedAt: string | null
+  createdAt: string; items: unknown[]; storeName: string; storePhone: string | null
+  storeSlug: string; driverName: string | null
+  payment: { qrCode: string | null; qrCodeBase64: string | null; expiresAt: string | null } | null
+  paymentResolution: string | null; amendment: null; events: unknown[]
+  handoff: { code: string; mode: string; customerMayConfirm: boolean } | null
+  cancellationPolicy: { action: string; reason: string; lateEligibleAt: string | null; requiresInTransitConfirmation: boolean }
+}
+
+const baseOrder: TestOrder = {
   id: 'order-1', status: 'AWAITING_PAYMENT', fulfillment: 'PICKUP', paymentMethod: 'CARD_ONLINE',
   subtotalCents: 1000, deliveryFeeCents: null, totalCents: 1000, addressText: null,
   cancelReason: null, cancelRequestedAt: null, createdAt: '2026-07-16T12:00:00.000Z',
@@ -23,10 +35,33 @@ beforeEach(() => {
   vi.stubGlobal('confirm', vi.fn(() => true))
 })
 
+function wireOrder(initial: TestOrder) {
+  let current = initial
+  mocks.api.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/orders/order-1/incidents') return { incidents: [] }
+    if (path === '/me/addresses') return []
+    if (path === '/orders/order-1' && !init) return current
+    if (path === '/orders/order-1/handoff/confirm') {
+      current = { ...current, status: 'DELIVERED', handoff: null }
+      return { ok: true }
+    }
+    if (path === '/orders/order-1/cancel') {
+      current = { ...current, status: 'CANCELLED', payment: null, paymentResolution: 'NOT_CHARGED' }
+      return { ok: true }
+    }
+    return { ok: true }
+  })
+  return { set: (next: TestOrder) => { current = next } }
+}
+
+function orderReadCount() {
+  return mocks.api.mock.calls.filter(([path, init]) => path === '/orders/order-1' && !init).length
+}
+
 describe('OrderTrackingView handoff', () => {
   it('shows the server-provided code immediately and confirms fallback authoritatively', async () => {
     const active = { ...baseOrder, status: 'OUT_FOR_DELIVERY', handoff: { code: '123456', mode: 'FIXED', customerMayConfirm: true } }
-    mocks.api.mockResolvedValueOnce(active).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ...active, status: 'DELIVERED', handoff: null })
+    wireOrder(active)
     const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: true, CustomerPushControl: true } } })
     await flushPromises()
     expect(wrapper.text()).toContain('123456')
@@ -38,7 +73,7 @@ describe('OrderTrackingView handoff', () => {
   })
 
   it('never renders a code when handoff is null', async () => {
-    mocks.api.mockResolvedValueOnce(baseOrder)
+    wireOrder(baseOrder)
     const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: true, CustomerPushControl: true } } })
     await flushPromises()
     expect(wrapper.text()).not.toContain('Código de retirada')
@@ -48,21 +83,99 @@ describe('OrderTrackingView handoff', () => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('OrderTrackingView online cancellation', () => {
+  it('creates an address inside the delayed flow and submits its server id', async () => {
+    const late = {
+      ...baseOrder,
+      status: 'OUT_FOR_DELIVERY',
+      cancellationPolicy: {
+        action: 'DIRECT', reason: 'DELAYED', lateEligibleAt: '2026-01-01T00:00:00.000Z',
+        requiresInTransitConfirmation: true,
+      },
+    }
+    const created = {
+      id: '11111111-1111-4111-8111-111111111111', label: 'Trabalho',
+      addressText: 'Rua Nova, 123', reference: null, lat: -23.55, lng: -51.93,
+    }
+    mocks.api.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/orders/order-1') return late
+      if (path === '/orders/order-1/incidents') return { incidents: [], fulfillmentRuns: [], routeChanges: [] }
+      if (path === '/me/addresses' && !init) return []
+      if (path === '/me/addresses' && init?.method === 'POST') return created
+      return { ok: true }
+    })
+    const wrapper = mount(OrderTrackingView, {
+      global: { stubs: { RouterLink: true, CustomerPushControl: true, MapPicker: true } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="new-address-open-delayed"]').trigger('click')
+    await wrapper.get('[data-testid="new-address-text"]').setValue(created.addressText)
+    await wrapper.get('[data-testid="new-address-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api).toHaveBeenCalledWith('/me/addresses', expect.objectContaining({ method: 'POST' }))
+    expect((wrapper.get('[data-testid="delayed-address-select"]').element as HTMLSelectElement).value).toBe(created.id)
+    await wrapper.get('[data-testid="delayed-address-propose"]').trigger('click')
+    await flushPromises()
+    const call = mocks.api.mock.calls.find(([path]) => path === '/orders/order-1/delayed-address-change')
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ addressId: created.id })
+    wrapper.unmount()
+  })
+
+  it('lets a Customer propose only a selected address for corrective delivery', async () => {
+    const address = {
+      id: '22222222-2222-4222-8222-222222222222', label: 'Casa da mãe',
+      addressText: 'Rua B, 10', reference: null, lat: -23.55, lng: -51.93,
+    }
+    const delivered = { ...baseOrder, status: 'DELIVERED', payment: null }
+    mocks.api.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/orders/order-1') return delivered
+      if (path === '/orders/order-1/incidents') return {
+        incidents: [{
+          id: 'incident-1', type: 'ITEM_MISSING', state: 'AWAITING_STORE', outcome: null,
+          currentDeadlineAt: null, selectedResolution: null, correctionAddressId: null,
+        }],
+        fulfillmentRuns: [], routeChanges: [],
+      }
+      if (path === '/me/addresses') return [address]
+      if (path.includes('/correction-address') && init?.method === 'POST') return { ok: true }
+      return { ok: true }
+    })
+    const wrapper = mount(OrderTrackingView, {
+      global: { stubs: { RouterLink: true, CustomerPushControl: true, MapPicker: true } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="correction-address-select"]').setValue(address.id)
+    await wrapper.get('[data-testid="correction-address-propose"]').trigger('click')
+    await flushPromises()
+    const call = mocks.api.mock.calls.find(([path]) => path.endsWith('/correction-address'))
+    expect(call?.[0]).toBe('/orders/order-1/incidents/incident-1/correction-address')
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ addressId: address.id })
+    wrapper.unmount()
+  })
+
   it('does not poll while local polling isolation is enabled', async () => {
     vi.useFakeTimers()
-    mocks.api.mockResolvedValue(baseOrder)
+    wireOrder(baseOrder)
     const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: true, CustomerPushControl: true } } })
     await vi.runOnlyPendingTimersAsync()
-    expect(mocks.api).toHaveBeenCalledTimes(1)
+    expect(orderReadCount()).toBe(1)
     wrapper.unmount()
     vi.useRealTimers()
   })
 
   it('reloads only matching customer push events and coalesces concurrent refreshes', async () => {
-    let release!: (value: typeof baseOrder) => void
-    mocks.api
-      .mockResolvedValueOnce(baseOrder)
-      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    let release!: (value: TestOrder) => void
+    let reads = 0
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === '/orders/order-1/incidents') return { incidents: [] }
+      if (path === '/me/addresses') return []
+      if (path === '/orders/order-1') {
+        reads += 1
+        if (reads === 1) return baseOrder
+        if (reads === 2) return new Promise((resolve) => { release = resolve })
+        return baseOrder
+      }
+      return { ok: true }
+    })
     const wrapper = mount(OrderTrackingView, {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, CustomerPushControl: true } },
     })
@@ -71,7 +184,7 @@ describe('OrderTrackingView online cancellation', () => {
     window.dispatchEvent(new CustomEvent('delivery:push', {
       detail: { topic: 'customer-orders', orderId: 'another-order' },
     }))
-    expect(mocks.api).toHaveBeenCalledTimes(1)
+    expect(orderReadCount()).toBe(1)
 
     window.dispatchEvent(new CustomEvent('delivery:push', {
       detail: { topic: 'customer-orders', orderId: 'order-1' },
@@ -79,7 +192,7 @@ describe('OrderTrackingView online cancellation', () => {
     window.dispatchEvent(new CustomEvent('delivery:push', {
       detail: { topic: 'customer-orders', orderId: 'order-1' },
     }))
-    expect(mocks.api).toHaveBeenCalledTimes(2)
+    expect(orderReadCount()).toBe(2)
     release(baseOrder)
     await flushPromises()
     window.dispatchEvent(new CustomEvent('delivery:push', {
@@ -88,12 +201,12 @@ describe('OrderTrackingView online cancellation', () => {
     await flushPromises()
     // The earlier burst drains one trailing authoritative refresh, then the
     // conversation event adds one more refresh.
-    expect(mocks.api).toHaveBeenCalledTimes(4)
+    expect(orderReadCount()).toBe(4)
     wrapper.unmount()
   })
 
   it('explains automatic refund while canceled payment remains under analysis', async () => {
-    mocks.api.mockResolvedValueOnce({ ...baseOrder, status: 'CANCELLED', paymentResolution: 'PROCESSING' })
+    wireOrder({ ...baseOrder, status: 'CANCELLED', paymentResolution: 'PROCESSING' })
     const wrapper = mount(OrderTrackingView, {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
     })
@@ -104,13 +217,7 @@ describe('OrderTrackingView online cancellation', () => {
   })
 
   it('shows card processing deadline and cancels directly from awaiting payment', async () => {
-    mocks.api.mockResolvedValueOnce(baseOrder).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({
-      ...baseOrder,
-      status: 'CANCELLED',
-      cancelReason: 'Cancelado pelo cliente',
-      payment: null,
-      paymentResolution: 'NOT_CHARGED',
-    })
+    wireOrder(baseOrder)
     const wrapper = mount(OrderTrackingView, {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
     })
@@ -133,12 +240,12 @@ describe('OrderTrackingView online cancellation', () => {
 
   it('warns before delayed in-transit cancellation and mutates only after final action', async () => {
     const delayed = { ...baseOrder, status: 'OUT_FOR_DELIVERY', cancellationPolicy: { action: 'DIRECT', reason: 'DELAYED', lateEligibleAt: '2026-07-16T12:30:00.000Z', requiresInTransitConfirmation: true } }
-    mocks.api.mockResolvedValueOnce(delayed).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ...delayed, status: 'CANCELLED', paymentResolution: 'PROCESSING' })
+    wireOrder(delayed)
     const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } } })
     await flushPromises()
     await wrapper.find('[data-testid="cancel-payment"]').trigger('click')
     expect(wrapper.text()).toContain('O entregador pode já estar com o pedido')
-    expect(mocks.api).toHaveBeenCalledTimes(1)
+    expect(orderReadCount()).toBe(1)
     await wrapper.get('button.bg-red-600').trigger('click')
     await flushPromises()
     expect(mocks.api).toHaveBeenCalledWith('/orders/order-1/cancel', { method: 'POST', body: JSON.stringify({ confirmInTransitCancellation: true }) })

@@ -11,6 +11,7 @@ import { incidentEvidence, incidentEvidenceAudit, orderIncidents, orders } from 
 import {
   INCIDENT_EVIDENCE_SLOT_LIMIT,
   attachIncidentEvidence,
+  authorizeIncidentEvidenceAttachment,
   readIncidentEvidence,
 } from '../src/services/incident-evidence.service'
 import type { LivePrincipal } from '../src/services/security-session.service'
@@ -45,6 +46,18 @@ const attach = (incidentId: string, authorUserId: string, sizeBytes = 1000, quot
   })
 
 describe('attachIncidentEvidence', () => {
+  it('authorizes the actor and order before image processing', async () => {
+    const { incident, customer, order } = await setup()
+    await expect(authorizeIncidentEvidenceAttachment(testDb, {
+      incidentId: incident.id, orderId: order.id, actorUserId: customer.id, actorRole: 'CUSTOMER',
+    })).resolves.toBeUndefined()
+    await expect(authorizeIncidentEvidenceAttachment(testDb, {
+      incidentId: incident.id, orderId: crypto.randomUUID(), actorUserId: customer.id, actorRole: 'CUSTOMER',
+    })).rejects.toMatchObject({ status: 404 })
+    await expect(authorizeIncidentEvidenceAttachment(testDb, {
+      incidentId: incident.id, orderId: order.id, actorUserId: customer.id, actorRole: 'DRIVER',
+    })).rejects.toMatchObject({ status: 403 })
+  })
   it('enforces the per-incident slot limit', async () => {
     const { incident, customer } = await setup()
     for (let i = 0; i < INCIDENT_EVIDENCE_SLOT_LIMIT; i += 1) await attach(incident.id, customer.id)

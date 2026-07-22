@@ -208,3 +208,52 @@ it('polls the snapshot once per interval only while Push is unhealthy and visibl
   expect(api).toHaveBeenCalledTimes(3)
   wrapper.unmount()
 })
+
+it('creates a corrective delivery from an API-advertised Customer address without exposing a raw UUID field', async () => {
+  const order = {
+    id: 'order-1', customerName: 'Cliente', customerPhone: null, totalCents: 1000,
+    status: 'DELIVERED', isFirstOrder: false, createdAt: '2026-07-21T12:00:00Z',
+    fulfillment: 'DELIVERY', paymentMethod: 'PIX_ONLINE', changeForCents: null,
+    addressText: 'Rua Original, 1', note: null, cancelRequestedAt: null, cancelRequestNote: null,
+    driverId: null, driverRequestedAt: null, driverRequestTarget: null,
+    driverRequestRefusedAt: null, driverArrivedAt: null, batchId: null,
+  }
+  ops.current = { active: [order], returns: [], batches: [], shifts: [] }
+  const proposed = {
+    id: '22222222-2222-4222-8222-222222222222', label: 'Trabalho',
+    addressText: 'Rua Alternativa, 2', reference: null,
+  }
+  api.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/store/me/operations') return ops.current
+    if (path === '/store/me/orders/order-1') return {
+      ...order, subtotalCents: 1000, deliveryFeeCents: 0, driverName: null, driverPhone: null,
+      items: [{ id: '33333333-3333-4333-8333-333333333333', nameSnapshot: 'Item', quantity: 1, totalCents: 1000, note: null, options: [] }],
+      events: [], amendment: null,
+    }
+    if (path === '/store/me/orders/order-1/incidents') return {
+      incidents: [{
+        id: '44444444-4444-4444-8444-444444444444', type: 'ITEM_MISSING', state: 'IN_CORRECTION',
+        outcome: null, currentDeadlineAt: null, selectedResolution: 'START_CORRECTION',
+        permittedCommands: ['CREATE_CORRECTION_RUN'], correctionAddress: proposed,
+      }],
+      orderCommands: [], fulfillmentRuns: [], routeChanges: [],
+    }
+    if (path.endsWith('/correction-runs') && init?.method === 'POST') return { runId: 'run-1' }
+    return {}
+  })
+  const wrapper = mount(StoreOrdersView)
+  await flushPromises()
+  await wrapper.findAll('button').find((button) => button.text() === 'Detalhes')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('UUID de novo endereço')
+  await wrapper.get('[data-testid="correction-destination"]').setValue('PROPOSED_DELIVERY')
+  const quantity = wrapper.find('fieldset input[type="number"]')
+  await quantity.setValue(1)
+  await wrapper.get('[data-testid="create-correction-run"]').trigger('click')
+  await flushPromises()
+  const call = api.mock.calls.find(([path, init]) => path.endsWith('/correction-runs') && init?.method === 'POST')
+  expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
+    pickupMode: 'STORE_PICKUP', destinationAddressId: proposed.id,
+  })
+  wrapper.unmount()
+})

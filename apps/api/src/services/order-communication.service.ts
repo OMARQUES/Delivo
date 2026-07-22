@@ -8,7 +8,7 @@ import {
   type SupportEscalationStatus,
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
-import { orderConversationReads, orderConversations, orderIncidentEvents, orderIncidents, orderMessages, orderSupportEscalations, orders } from '../db/schema'
+import { incidentFulfillmentRuns, orderConversationReads, orderConversations, orderIncidentEvents, orderIncidents, orderMessages, orderSupportEscalations, orders } from '../db/schema'
 import {
   enqueueConversationMessagePush,
   enqueueEscalationClosedPush,
@@ -111,6 +111,7 @@ type OrderRow = {
   status: OrderStatus
   returnPendingAt: Date | null
   returnConfirmedBy: string | null
+  activeRecoveryRunId: string | null
 }
 
 type ConversationRow = typeof orderConversations.$inferSelect
@@ -142,6 +143,7 @@ async function loadOrder(exec: Exec, orderId: string, lock: boolean): Promise<Or
       status: orders.status,
       returnPendingAt: orders.returnPendingAt,
       returnConfirmedBy: orders.returnConfirmedBy,
+      activeRecoveryRunId: orders.activeRecoveryRunId,
     })
     .from(orders)
     .where(eq(orders.id, orderId))
@@ -237,7 +239,15 @@ async function authorizeChannel(
   }
 
   const escalationOpen = await escalationOpenFor(exec, conversation.id)
-  const terminal = conversation.terminalAt != null || isTerminal(order.status)
+  let correctionActive = false
+  if (order.activeRecoveryRunId) {
+    const [run] = await exec.select({ kind: incidentFulfillmentRuns.kind, status: incidentFulfillmentRuns.status })
+      .from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
+    correctionActive = run?.kind === 'CORRECTIVE' && ['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)
+  }
+  const reopenedForCorrection = correctionActive
+    && (conversation.kind === 'CUSTOMER_STORE' || conversation.driverAccess === 'ACTIVE')
+  const terminal = !reopenedForCorrection && (conversation.terminalAt != null || isTerminal(order.status))
 
   let writable: boolean
   if (escalationOpen) {
@@ -541,6 +551,13 @@ export async function unreadCountsByOrder(
 /** Idempotently open the CUSTOMER_STORE channel when the order first becomes Store-visible. */
 export async function ensureCustomerStoreConversation(tx: DbTransaction, orderId: string): Promise<void> {
   await tx.insert(orderConversations).values({ orderId, kind: 'CUSTOMER_STORE' }).onConflictDoNothing()
+}
+
+/** Reopen the persistent Customer↔Store channel while a post-delivery correction is active. */
+export async function reopenCustomerStoreConversation(tx: DbTransaction, orderId: string): Promise<void> {
+  await ensureCustomerStoreConversation(tx, orderId)
+  await tx.update(orderConversations).set({ terminalAt: null, purgeAfter: null })
+    .where(and(eq(orderConversations.orderId, orderId), eq(orderConversations.kind, 'CUSTOMER_STORE')))
 }
 
 /**

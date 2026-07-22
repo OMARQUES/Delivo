@@ -37,6 +37,7 @@ export function projectIncidentForCustomer(incident: IncidentRow) {
   return {
     ...base(incident),
     preference: incident.customerPreference,
+    correctionAddressId: incident.correctionAddressId,
     selectedResolution: incident.selectedResolution,
     currentDeadlineAt: incident.currentDeadlineAt ? incident.currentDeadlineAt.toISOString() : null,
   }
@@ -44,19 +45,36 @@ export function projectIncidentForCustomer(incident: IncidentRow) {
 
 /** Store sees operational state and permitted-command inputs; never the Driver safety note. */
 export function projectIncidentForStore(incident: IncidentRow) {
+  const permittedCommands: string[] = []
+  if (!incident.closedAt && incident.state === 'AWAITING_STORE') {
+    if (incident.type === 'GOODS_DAMAGED_IN_TRANSIT') {
+      permittedCommands.push('DAMAGE_ACCEPT', 'DAMAGE_CONTEST')
+    } else if (['ITEM_MISSING', 'ITEM_WRONG', 'ITEM_DAMAGED'].includes(incident.type)) {
+      permittedCommands.push('REFUND_EXACT', 'START_CORRECTION', 'CONTEST')
+    }
+  }
+  if (!incident.closedAt && incident.state === 'IN_CORRECTION') {
+    permittedCommands.push('CREATE_CORRECTION_RUN')
+    if (incident.type === 'GOODS_DAMAGED_IN_TRANSIT') permittedCommands.push('WAIVE_RETURN')
+  }
+  if (!incident.closedAt && incident.type === 'DRIVER_CANNOT_CONTINUE') {
+    permittedCommands.push('RETARGET_RESCUE')
+  }
   return {
     ...base(incident),
     selectedResolution: incident.selectedResolution,
+    correctionAddressId: incident.correctionAddressId,
     holdsStoreProceeds: incident.holdsStoreProceeds,
     currentDeadlineAt: incident.currentDeadlineAt ? incident.currentDeadlineAt.toISOString() : null,
+    permittedCommands,
   }
 }
 
-/** Driver sees their own incident including its private narrative (Driver/ADMIN only). */
-export function projectIncidentForDriver(incident: IncidentRow) {
+/** Driver sees a private narrative only when they authored that incident. */
+export function projectIncidentForDriver(incident: IncidentRow, viewerUserId: string) {
   return {
     ...base(incident),
-    privateNote: incident.privateNote,
+    privateNote: incident.originUserId === viewerUserId ? incident.privateNote : null,
     currentDeadlineAt: incident.currentDeadlineAt ? incident.currentDeadlineAt.toISOString() : null,
   }
 }

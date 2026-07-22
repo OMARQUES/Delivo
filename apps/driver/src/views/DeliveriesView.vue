@@ -48,6 +48,7 @@ type Delivery = {
   note: string | null
   createdAt: string
   batchId: string | null
+  activeRecoveryRunId: string | null
   driverArrivedAt: string | null
   returnPendingAt: string | null
   returnedAt: string | null
@@ -55,6 +56,8 @@ type Delivery = {
   returnEvidence?: ReturnEvidenceDescriptor[]
   returnPhotoCount?: number
   conversationUnreadCount: number
+  incident: { id: string; type: string; state: string; outcome: string | null; currentDeadlineAt: string | null; isOriginDriver: boolean } | null
+  routeChangeProposal: { id: string; status: string; responseDeadlineAt: string | null; proposedDriverPayCents: number | null } | null
 }
 type PickupProof = { mode: 'CLICK' | 'QR' | 'NONE'; pin: string; requiresQrScan: boolean }
 
@@ -70,6 +73,7 @@ const pickupProofs = ref<Record<string, PickupProof>>({})
 const deliveryCodes = ref<Record<string, string>>({})
 const scanningFor = ref<string | null>(null)
 const handoffBusy = ref<string | null>(null)
+const incidentBusy = ref<string | null>(null)
 const historyOpen = ref(false)
 const historyLoaded = ref(false)
 let historyStale = true
@@ -226,6 +230,79 @@ async function arrive(o: Delivery) {
   } catch (e) { error.value = e instanceof Error ? e.message : 'Erro' }
 }
 
+async function foregroundLocation() {
+  const position = await new Promise<GeolocationPosition>((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10_000 }))
+  return { lat: position.coords.latitude, lng: position.coords.longitude, accuracyM: position.coords.accuracy, sampleTimestamp: new Date(position.timestamp).toISOString() }
+}
+
+async function arriveCustomerForIncident(o: Delivery) {
+  incidentBusy.value = o.id
+  try { await api(`/driver/orders/${o.id}/arrive-customer`, { method: 'POST', body: JSON.stringify({ location: await foregroundLocation(), requestId: crypto.randomUUID() }) }); await refresh() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar chegada.' }
+  finally { incidentBusy.value = null }
+}
+
+async function openAttemptIncident(o: Delivery, reason: 'CUSTOMER_UNAVAILABLE' | 'WRONG_ADDRESS' | 'REFUSED_PAYMENT' | 'UNSAFE_DELIVERY') {
+  const privateNote = reason === 'UNSAFE_DELIVERY' ? prompt('Relato privado de segurança:')?.trim() : undefined
+  if (reason === 'UNSAFE_DELIVERY' && !privateNote) return
+  incidentBusy.value = o.id
+  try { await api(`/driver/orders/${o.id}/incidents/delivery-attempt`, { method: 'POST', body: JSON.stringify({ reason, ...(privateNote ? { note: privateNote } : {}), requestId: crypto.randomUUID() }) }); await refresh() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível registrar o incidente.' }
+  finally { incidentBusy.value = null }
+}
+
+async function cannotContinueDelivery(o: Delivery) {
+  const recoveryMode = o.status === 'OUT_FOR_DELIVERY' ? (confirm('Solicitar resgate por outro entregador? Cancele para devolver à loja.') ? 'RESCUE' : 'STORE_RETURN') : undefined
+  incidentBusy.value = o.id
+  try { await api(`/driver/orders/${o.id}/incidents/cannot-continue`, { method: 'POST', body: JSON.stringify({ recoveryMode, ...(recoveryMode === 'RESCUE' ? { location: await foregroundLocation() } : {}), requestId: crypto.randomUUID() }) }); await refresh() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível interromper a rota.' }
+  finally { incidentBusy.value = null }
+}
+
+async function reportDamage(o: Delivery, event: Event) {
+  const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ''
+  if (!file) return
+  const category = prompt('Categoria: SPILLED, CRUSHED, TEMPERATURE, PACKAGING, CONTAMINATION, MISSING_PARTS ou OTHER_DAMAGE') ?? ''
+  if (!['SPILLED', 'CRUSHED', 'TEMPERATURE', 'PACKAGING', 'CONTAMINATION', 'MISSING_PARTS', 'OTHER_DAMAGE'].includes(category)) { error.value = 'Categoria inválida'; return }
+  incidentBusy.value = o.id
+  try { await api(`/driver/orders/${o.id}/incidents/damage?category=${encodeURIComponent(category)}&requestId=${crypto.randomUUID()}`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }); await refresh() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível registrar a avaria.' }
+  finally { incidentBusy.value = null }
+}
+
+async function uploadIncidentEvidence(o: Delivery, event: Event) {
+  const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ''
+  if (!file || !o.incident) return
+  incidentBusy.value = o.id
+  try { await api(`/driver/orders/${o.id}/incidents/${o.incident.id}/evidence`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }); await refresh() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível anexar a evidência.' }
+  finally { incidentBusy.value = null }
+}
+
+async function decideRouteChange(o: Delivery, accept: boolean) {
+  if (!o.routeChangeProposal) return
+  incidentBusy.value = o.id
+  try {
+    await api(`/driver/route-changes/${o.routeChangeProposal.id}/${accept ? 'accept' : 'refuse'}`, {
+      method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }),
+    })
+    await refresh()
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível responder à nova rota.' }
+  finally { incidentBusy.value = null }
+}
+
+async function showRescueProof(o: Delivery) {
+  if (!o.activeRecoveryRunId || incidentBusy.value) return
+  incidentBusy.value = o.id
+  try {
+    const proof = await api<{ code: string; expiresAt: string }>(`/driver/rescue-runs/${o.activeRecoveryRunId}/transfer-proof`, {
+      method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }),
+    })
+    alert(`Código de transferência: ${proof.code}\nVálido até ${new Date(proof.expiresAt).toLocaleTimeString('pt-BR')}`)
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível gerar o código de transferência.' }
+  finally { incidentBusy.value = null }
+}
+
 async function actBatch(batchId: string, action: 'collect' | 'release') {
   error.value = ''
   try {
@@ -378,6 +455,8 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
             Entrega: {{ o.addressText }}<template v-if="o.addressReference"> · {{ o.addressReference }}</template>
           </p>
           <p class="text-xs" :class="isPaidOnline(o.paymentMethod) ? 'font-semibold text-green-700' : ''">{{ paymentLine(o) }}</p>
+          <div v-if="o.incident" class="mt-2 rounded border border-purple-300 bg-purple-50 p-2 text-xs"><strong>{{ o.incident.type }}</strong> · {{ o.incident.state }}<span v-if="o.incident.currentDeadlineAt" class="block">Prazo: {{ new Date(o.incident.currentDeadlineAt).toLocaleString('pt-BR') }}</span></div>
+          <div v-if="o.routeChangeProposal" class="mt-2 rounded border border-blue-300 bg-blue-50 p-2 text-xs"><strong>Nova rota proposta</strong><span v-if="o.routeChangeProposal.responseDeadlineAt" class="block">Responder até {{ new Date(o.routeChangeProposal.responseDeadlineAt).toLocaleTimeString('pt-BR') }}</span><div class="mt-1 flex gap-2"><button class="rounded bg-black px-2 py-1 text-white" @click="decideRouteChange(o, true)">Aceitar</button><button class="rounded border px-2 py-1" @click="decideRouteChange(o, false)">Recusar</button></div></div>
           <div class="mt-2 flex flex-wrap gap-2 text-sm">
             <a :href="waze(o.storeLat, o.storeLng)" target="_blank" class="rounded border px-2 py-1 underline">Waze loja</a>
             <a :href="`https://wa.me/55${o.storePhone}`" target="_blank" class="rounded border px-2 py-1 underline">WhatsApp loja</a>
@@ -392,6 +471,9 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
             </template>
             <span v-else-if="waiting(o)" class="rounded bg-yellow-100 px-2 py-1 text-xs">aguardando ficar pronto...</span>
             <button class="rounded border border-red-400 px-2 py-1 text-red-600" @click="act(o, 'release')">Liberar</button>
+            <button class="rounded border border-orange-500 px-2 py-1 text-orange-700" :disabled="incidentBusy === o.id" @click="cannotContinueDelivery(o)">Não posso continuar</button>
+            <button :data-testid="`unsafe-before-pickup-${o.id}`" class="rounded border border-red-600 px-2 py-1 text-red-700" :disabled="incidentBusy === o.id" @click="openAttemptIncident(o, 'UNSAFE_DELIVERY')">Local inseguro</button>
+            <button v-if="o.activeRecoveryRunId" class="rounded border border-purple-500 px-2 py-1 text-purple-700" :disabled="incidentBusy === o.id" @click="showRescueProof(o)">Código do resgate</button>
           </div>
         </li>
       </ul>
@@ -409,12 +491,18 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
           </p>
           <p class="text-xs" :class="isPaidOnline(o.paymentMethod) ? 'font-semibold text-green-700' : ''">{{ paymentLine(o) }}</p>
           <p v-if="o.note" class="text-xs italic">Obs: {{ o.note }}</p>
+          <div v-if="o.incident" class="mt-2 rounded border border-purple-300 bg-purple-50 p-2 text-xs"><strong>{{ o.incident.type }}</strong> · {{ o.incident.state }}<span v-if="o.incident.currentDeadlineAt" class="block">Prazo: {{ new Date(o.incident.currentDeadlineAt).toLocaleString('pt-BR') }}</span><label v-if="o.incident.isOriginDriver && o.incident.type === 'GOODS_DAMAGED_IN_TRANSIT'" class="mt-1 inline-block cursor-pointer rounded border px-2 py-1">Adicionar foto<input class="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" @change="uploadIncidentEvidence(o, $event)" /></label></div>
+          <div v-if="o.routeChangeProposal" class="mt-2 rounded border border-blue-300 bg-blue-50 p-2 text-xs"><strong>Nova rota proposta</strong><span v-if="o.routeChangeProposal.responseDeadlineAt" class="block">Responder até {{ new Date(o.routeChangeProposal.responseDeadlineAt).toLocaleTimeString('pt-BR') }}</span><div class="mt-1 flex gap-2"><button class="rounded bg-black px-2 py-1 text-white" @click="decideRouteChange(o, true)">Aceitar</button><button class="rounded border px-2 py-1" @click="decideRouteChange(o, false)">Recusar</button></div></div>
           <div class="mt-2 flex flex-wrap gap-2 text-sm">
             <a v-if="o.addressLat && o.addressLng" :href="waze(o.addressLat, o.addressLng)" target="_blank" class="rounded border px-2 py-1 underline">Waze cliente</a>
             <a v-if="wa(o.customerPhone)" :href="wa(o.customerPhone)!" target="_blank" class="rounded border px-2 py-1 underline">WhatsApp cliente</a>
             <input v-model="deliveryCodes[o.id]" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" aria-label="Código de recebimento do cliente" placeholder="Código de 6 dígitos" class="min-w-0 flex-1 rounded border p-2" />
             <button :disabled="!/^[0-9]{6}$/.test(deliveryCodes[o.id] ?? '') || handoffBusy === o.id" class="rounded bg-green-600 px-2 py-1 text-white disabled:opacity-40" @click="deliver(o)">Finalizar entrega</button>
-            <button class="rounded border border-red-400 px-2 py-1 text-red-600" @click="failFor = o">Não consegui</button>
+            <button class="rounded border border-blue-500 px-2 py-1 text-blue-700" :disabled="incidentBusy === o.id" @click="arriveCustomerForIncident(o)">Cheguei ao cliente</button>
+            <select aria-label="Registrar problema na entrega" class="rounded border p-1" :disabled="incidentBusy === o.id" @change="if (($event.target as HTMLSelectElement).value) { openAttemptIncident(o, ($event.target as HTMLSelectElement).value as 'CUSTOMER_UNAVAILABLE' | 'WRONG_ADDRESS' | 'REFUSED_PAYMENT' | 'UNSAFE_DELIVERY'); ($event.target as HTMLSelectElement).value = '' }"><option value="">Problema…</option><option value="CUSTOMER_UNAVAILABLE">Cliente ausente</option><option value="WRONG_ADDRESS">Endereço incorreto</option><option value="REFUSED_PAYMENT">Pagamento recusado</option><option value="UNSAFE_DELIVERY">Local inseguro</option></select>
+            <button class="rounded border border-orange-500 px-2 py-1 text-orange-700" :disabled="incidentBusy === o.id" @click="cannotContinueDelivery(o)">Veículo/problema de rota</button>
+            <button v-if="o.activeRecoveryRunId" class="rounded border border-purple-500 px-2 py-1 text-purple-700" :disabled="incidentBusy === o.id" @click="showRescueProof(o)">Código do resgate</button>
+            <label class="cursor-pointer rounded border border-red-500 px-2 py-1 text-red-700">Carga avariada<input class="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" :disabled="incidentBusy === o.id" @change="reportDamage(o, $event)" /></label>
           </div>
         </li>
       </ul>

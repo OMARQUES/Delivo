@@ -1,7 +1,7 @@
 import { and, asc, eq, isNull, lte, or } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { incidentFulfillmentOrders, incidentFulfillmentRuns, incidentRouteChangeProposals, orderIncidents } from '../db/schema'
-import { transitionIncident, lockOrder } from './incident.service'
+import { transitionIncident, lockOrder, recordIncidentEvent } from './incident.service'
 import { escalateStoreResponseTimeout } from './item-claim.service'
 import { resolveContactWindowTimeout } from './delivery-attempt-incident.service'
 import { expireAddressChangeProposal } from './delayed-address-change.service'
@@ -82,6 +82,10 @@ async function escalateOneUnacceptedRescue(db: Db, now: Date) {
     )).for('update', { skipLocked: true })
     if (!run) return false
     for (const member of members) {
+      await recordIncidentEvent(tx, {
+        incidentId: member.incidentId, orderId: member.orderId, actorRole: 'SYSTEM', actorUserId: null,
+        code: 'RESCUE_OFFER_TIMEOUT', requestKey: `deadline:rescue:${run.id}`,
+      })
       await transitionIncident(tx, member.incidentId, { state: 'AWAITING_ADMIN', currentDeadlineAt: null })
     }
     await tx.update(incidentFulfillmentRuns).set({ offerDeadlineAt: null }).where(and(
@@ -98,6 +102,13 @@ async function escalateToAdmin(db: Db, incidentId: string) {
       .from(orderIncidents).where(eq(orderIncidents.id, incidentId)).limit(1)
     if (!incident || incident.closedAt) return
     await lockOrder(tx, incident.orderId)
+    const [current] = await tx.select().from(orderIncidents).where(eq(orderIncidents.id, incidentId)).for('update').limit(1)
+    if (!current || current.closedAt || current.currentDeadlineAt == null) return
+    await recordIncidentEvent(tx, {
+      incidentId, orderId: current.orderId, actorRole: 'SYSTEM', actorUserId: null,
+      code: 'INCIDENT_DEADLINE_ESCALATED',
+      requestKey: `deadline:escalate:${current.currentDeadlineAt.toISOString()}`,
+    })
     await transitionIncident(tx, incidentId, { state: 'AWAITING_ADMIN', currentDeadlineAt: null })
   })
 }

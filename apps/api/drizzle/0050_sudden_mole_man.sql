@@ -1,0 +1,4 @@
+ALTER TABLE "incident_fulfillment_items" ADD COLUMN "order_item_option_id" uuid;--> statement-breakpoint
+ALTER TABLE "incident_fulfillment_items" ADD CONSTRAINT "incident_fulfillment_items_order_item_option_id_order_item_options_id_fk" FOREIGN KEY ("order_item_option_id") REFERENCES "public"."order_item_options"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "incident_fulfillment_items_full_unique" ON "incident_fulfillment_items" USING btree ("run_id","order_item_id") WHERE "incident_fulfillment_items"."order_item_option_id" is null;--> statement-breakpoint
+CREATE UNIQUE INDEX "incident_fulfillment_items_option_unique" ON "incident_fulfillment_items" USING btree ("run_id","order_item_id","order_item_option_id") WHERE "incident_fulfillment_items"."order_item_option_id" is not null;

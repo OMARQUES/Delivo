@@ -55,6 +55,16 @@ describe('proposeAddressChange', () => {
     expect(proposal.status).toBe('COMPLETED')
     const [order] = await testDb.select().from(orders).where(eq(orders.id, f.order.id))
     expect(order!.addressLat).toBeCloseTo(-23.51)
+    const replay = await proposeAddressChange(testDb, {
+      orderId: f.order.id, customerUserId: f.customer.id, addressId: f.near.id,
+      requestId: 'rc-1', appEnv: 'local',
+    })
+    expect(replay.proposal.id).toBe(proposal.id)
+    expect(replay.applied).toBe(true)
+    await expect(proposeAddressChange(testDb, {
+      orderId: f.order.id, customerUserId: f.customer.id, addressId: f.far.id,
+      requestId: 'rc-1', appEnv: 'local',
+    })).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' })
   })
 
   it('rejects before eligibility and for an unserviceable address', async () => {
@@ -82,6 +92,8 @@ describe('proposeAddressChange', () => {
     const replaced = await replaceAddressChange(testDb, { orderId: f.order.id, customerUserId: f.customer.id, addressId: f.near.id, requestId: 'rc-3c', appEnv: 'local' })
     expect(replaced.proposal.status).toBe('PENDING')
     expect(replaced.proposal.version).toBe(2)
+    const replay = await replaceAddressChange(testDb, { orderId: f.order.id, customerUserId: f.customer.id, addressId: f.near.id, requestId: 'rc-3c', appEnv: 'local' })
+    expect(replay.proposal.id).toBe(replaced.proposal.id)
   })
 })
 
@@ -101,6 +113,13 @@ describe('driverDecideAddressChange', () => {
       expect(storeDebit).toBeTruthy()
       expect(driverCredit.amountCents + storeDebit!.amountCents).toBe(0)
     }
+    const replay = await driverDecideAddressChange(testDb, {
+      proposalId: proposal.id, driverUserId: f.driver!.id, accept: true, requestId: 'd-1',
+    })
+    expect(replay.proposal.id).toBe(proposal.id)
+    await expect(driverDecideAddressChange(testDb, {
+      proposalId: proposal.id, driverUserId: f.driver!.id, accept: false, requestId: 'd-1',
+    })).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' })
   })
 
   it('treats refusal as no change', async () => {
@@ -108,5 +127,7 @@ describe('driverDecideAddressChange', () => {
     const { proposal } = await proposeAddressChange(testDb, { orderId: f.order.id, customerUserId: f.customer.id, addressId: f.near.id, requestId: 'rc-5', appEnv: 'local' })
     const decided = await driverDecideAddressChange(testDb, { proposalId: proposal.id, driverUserId: f.driver!.id, accept: false, requestId: 'd-2' })
     expect(decided.proposal.status).toBe('REFUSED')
+    const replay = await driverDecideAddressChange(testDb, { proposalId: proposal.id, driverUserId: f.driver!.id, accept: false, requestId: 'd-2' })
+    expect(replay.proposal.status).toBe('REFUSED')
   })
 })

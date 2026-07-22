@@ -6,7 +6,7 @@ import type {
   OrderStatus,
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
-import { users } from '../db/schema'
+import { incidentFulfillmentRuns, users } from '../db/schema'
 import { deriveCustomerHandoffCode } from '../security/handoff-crypto'
 
 // ORDER-HANDOFF-02: Customer code lifecycle. The code is never persisted; it is
@@ -38,6 +38,7 @@ type OrderForHandoff = {
   customerId: string
   status: OrderStatus
   customerHandoffConfirmAvailableAt: Date | null
+  activeRecoveryRunId?: string | null
 }
 
 async function lockProfile(tx: DbTransaction, customerId: string) {
@@ -110,7 +111,13 @@ export async function resolveCustomerOrderHandoff(
   secret: Uint8Array,
 ): Promise<CustomerOrderHandoff> {
   if (order.customerId !== customerId) return null
-  if (!CODE_VISIBLE_STATUSES.includes(order.status)) return null
+  let visible = CODE_VISIBLE_STATUSES.includes(order.status)
+  if (!visible && order.status === 'DELIVERED' && order.activeRecoveryRunId) {
+    const [run] = await db.select({ kind: incidentFulfillmentRuns.kind, status: incidentFulfillmentRuns.status })
+      .from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
+    visible = run?.kind === 'CORRECTIVE' && ['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)
+  }
+  if (!visible) return null
   const [row] = await db
     .select({ mode: users.handoffCodeMode, version: users.handoffCodeVersion })
     .from(users)

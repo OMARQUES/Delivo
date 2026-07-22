@@ -71,7 +71,7 @@ type Detail = OrderRow & {
   deliveryFeeCents: number | null
   driverName: string | null
   driverPhone: string | null
-  items: { id: string; nameSnapshot: string; quantity: number; totalCents: number; note: string | null; options: { label: string }[] }[]
+  items: { id: string; nameSnapshot: string; quantity: number; totalCents: number; note: string | null; options: { id: string; label: string }[] }[]
   amendment: {
     id: string
     note: string | null
@@ -80,11 +80,23 @@ type Detail = OrderRow & {
     items: { nameSnapshot: string; oldQuantity: number; newQuantity: number }[]
   } | null
 }
+type IncidentEvidenceDescriptor = { id: string; contentType: string; damageCategory: string | null; createdAt: string }
+type StoreIncident = { id: string; type: string; state: string; outcome: string | null; currentDeadlineAt: string | null; selectedResolution: string | null; permittedCommands: string[]; correctionAddress: { id: string; label: string | null; addressText: string; reference: string | null } | null; evidence: IncidentEvidenceDescriptor[] }
+type StoreFulfillmentRun = { runId: string; resourceKind: 'CORRECTION_RUN' | 'RESCUE_RUN'; status: string; legStatus: string; pickupMode: 'STORE_PICKUP' | 'CUSTOMER_PICKUP' | 'DRIVER_TRANSFER' | null; dispatchTarget: string | null; assigned: boolean; payCents: number; items: { name: string; quantity: number }[] }
+type IncidentRead = { incidents: StoreIncident[]; orderCommands: string[]; fulfillmentRuns: StoreFulfillmentRun[]; routeChanges: { id: string; status: string; version: number }[] }
 
 const active = ref<OrderRow[]>([])
 const done = ref<OrderRow[]>([])
 const returnRows = ref<OrderRow[]>([])
 const detail = ref<Detail | null>(null)
+const detailIncidents = ref<StoreIncident[]>([])
+const detailRuns = ref<StoreFulfillmentRun[]>([])
+const detailOrderCommands = ref<string[]>([])
+const incidentBusy = ref(false)
+const correctionDestination = ref<'ORIGINAL_DELIVERY' | 'PROPOSED_DELIVERY' | 'CUSTOMER_PICKUP'>('ORIGINAL_DELIVERY')
+const correctionDispatchTarget = ref<'GENERAL' | 'OWN' | 'SPECIFIC'>('GENERAL')
+const correctionQty = ref<Record<string, number>>({})
+const correctionOptionQty = ref<Record<string, number>>({})
 const error = ref('')
 const amending = ref(false)
 const amendQty = ref<Record<string, number>>({})
@@ -93,6 +105,7 @@ const selected = ref<Set<string>>(new Set())
 const batches = ref<Batch[]>([])
 const shifts = ref<ActiveShift[]>([])
 const evidenceUrls = ref<Record<string, string>>({})
+const incidentEvidenceUrls = ref<Record<string, string>>({})
 const pickupProofs = ref<Record<string, PickupProof>>({})
 const customerCodes = ref<Record<string, string>>({})
 const handoffBusy = ref<string | null>(null)
@@ -104,6 +117,7 @@ let firstLoad = true
 let coordinator: AdaptiveRefreshController | undefined
 let disposeHealth: (() => void) | undefined
 let evidenceGeneration = 0
+let incidentEvidenceGeneration = 0
 const push = webPushFor('STORE')
 type Operations = { active: OrderRow[]; returns: OrderRow[]; batches: Batch[]; shifts: ActiveShift[] }
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
@@ -142,6 +156,29 @@ function revokeEvidenceUrls() {
   evidenceGeneration++
   for (const url of Object.values(evidenceUrls.value)) URL.revokeObjectURL(url)
   evidenceUrls.value = {}
+  incidentEvidenceGeneration++
+  for (const url of Object.values(incidentEvidenceUrls.value)) URL.revokeObjectURL(url)
+  incidentEvidenceUrls.value = {}
+}
+
+async function syncIncidentEvidence(incidents: StoreIncident[]) {
+  const generation = ++incidentEvidenceGeneration
+  const descriptors = incidents.flatMap((incident) => incident.evidence ?? [])
+  const wanted = new Set(descriptors.map((descriptor) => descriptor.id))
+  const next = { ...incidentEvidenceUrls.value }
+  for (const [id, url] of Object.entries(next)) {
+    if (!wanted.has(id)) { URL.revokeObjectURL(url); delete next[id] }
+  }
+  await Promise.all(descriptors.map(async (descriptor) => {
+    if (next[descriptor.id]) return
+    try {
+      const blob = await apiBlob(`/incident-evidence/${descriptor.id}`)
+      const url = URL.createObjectURL(blob)
+      if (generation !== incidentEvidenceGeneration) URL.revokeObjectURL(url)
+      else next[descriptor.id] = url
+    } catch { /* Evidence may expire or authorization may change during refresh. */ }
+  }))
+  if (generation === incidentEvidenceGeneration) incidentEvidenceUrls.value = next
 }
 
 function beep() {
@@ -181,10 +218,19 @@ async function load(ctx: RefreshRunContext): Promise<void> {
     if (detail.value) {
       const detailId = detail.value.id
       try {
-        const nextDetail = await api<Detail>(`/store/me/orders/${detailId}`)
+        const [nextDetail, incidentResult] = await Promise.all([
+          api<Detail>(`/store/me/orders/${detailId}`),
+          api<IncidentRead>(`/store/me/orders/${detailId}/incidents`),
+        ])
         if (ctx.isStale()) return
         // The operator may have opened another order while this detail was loading.
-        if (detail.value?.id === detailId) detail.value = nextDetail
+        if (detail.value?.id === detailId) {
+          detail.value = nextDetail
+          detailIncidents.value = incidentResult?.incidents ?? []
+          detailOrderCommands.value = incidentResult?.orderCommands ?? []
+          detailRuns.value = incidentResult?.fulfillmentRuns ?? []
+          await syncIncidentEvidence(detailIncidents.value)
+        }
       } catch {
         // Detalhe pode ter saído da janela; ignora.
       }
@@ -419,10 +465,141 @@ async function cancelBatch(id: string) {
 }
 
 async function openDetail(o: OrderRow) {
-  detail.value = await api<Detail>(`/store/me/orders/${o.id}`)
+  const [nextDetail, incidentResult] = await Promise.all([
+    api<Detail>(`/store/me/orders/${o.id}`),
+    api<IncidentRead>(`/store/me/orders/${o.id}/incidents`),
+  ])
+  detail.value = nextDetail
+  detailIncidents.value = incidentResult?.incidents ?? []
+  await syncIncidentEvidence(detailIncidents.value)
+  detailOrderCommands.value = incidentResult?.orderCommands ?? []
+  detailRuns.value = incidentResult?.fulfillmentRuns ?? []
+  correctionDestination.value = nextDetail.addressText ? 'ORIGINAL_DELIVERY' : 'CUSTOMER_PICKUP'
+  correctionQty.value = Object.fromEntries(nextDetail.items.map((item) => [item.id, 0]))
+  correctionOptionQty.value = Object.fromEntries(nextDetail.items.flatMap((item) => item.options.map((option) => [option.id, 0])))
   amending.value = false
   amendQty.value = {}
   amendNote.value = ''
+}
+
+async function incidentAction(incident: StoreIncident, action: 'REFUND_EXACT' | 'START_CORRECTION' | 'CONTEST' | 'DAMAGE_ACCEPT' | 'DAMAGE_CONTEST' | 'WAIVE_RETURN') {
+  if (!detail.value || incidentBusy.value) return
+  incidentBusy.value = true; error.value = ''
+  try {
+    if (action === 'DAMAGE_ACCEPT' || action === 'DAMAGE_CONTEST') {
+      await api(`/store/me/orders/${detail.value.id}/incidents/${incident.id}/damage-response`, { method: 'POST', body: JSON.stringify({ accept: action === 'DAMAGE_ACCEPT', requestId: crypto.randomUUID() }) })
+    } else if (action === 'WAIVE_RETURN') {
+      await api(`/store/me/orders/${detail.value.id}/incidents/${incident.id}/waive-damage-return`, { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }) })
+    } else {
+      await api(`/store/me/orders/${detail.value.id}/incidents/${incident.id}/respond`, { method: 'POST', body: JSON.stringify({ decision: action, requestId: crypto.randomUUID() }) })
+    }
+    await openDetail(detail.value)
+    await refresh()
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível atualizar o incidente.' }
+  finally { incidentBusy.value = false }
+}
+
+async function createCorrection(incident: StoreIncident) {
+  if (!detail.value || incidentBusy.value) return
+  const destinationAddressId = correctionDestination.value === 'PROPOSED_DELIVERY'
+    ? incident.correctionAddress?.id
+    : undefined
+  if (correctionDestination.value === 'PROPOSED_DELIVERY' && !destinationAddressId) {
+    error.value = 'O endereço alternativo não está mais disponível.'
+    return
+  }
+  const manifest = detail.value.items.flatMap((item) => {
+    const quantity = Math.min(item.quantity, Math.max(0, Math.trunc(correctionQty.value[item.id] ?? 0)))
+    if (quantity > 0) return [{ orderItemId: item.id, quantity }]
+    return item.options.flatMap((option) => {
+      const optionQuantity = Math.min(item.quantity, Math.max(0, Math.trunc(correctionOptionQty.value[option.id] ?? 0)))
+      return optionQuantity > 0 ? [{ orderItemId: item.id, orderItemOptionId: option.id, quantity: optionQuantity }] : []
+    })
+  })
+  if (manifest.length === 0) { error.value = 'Selecione ao menos um item para a correção.'; return }
+  const requestedDriverId = correctionDispatchTarget.value === 'SPECIFIC' ? (prompt('UUID do entregador específico:') ?? '').trim() : ''
+  if (correctionDispatchTarget.value === 'SPECIFIC' && !requestedDriverId) return
+  incidentBusy.value = true
+  try {
+    await api(`/store/me/orders/${detail.value.id}/incidents/${incident.id}/correction-runs`, {
+      method: 'POST', body: JSON.stringify({
+        pickupMode: correctionDestination.value === 'CUSTOMER_PICKUP' ? 'CUSTOMER_PICKUP' : 'STORE_PICKUP',
+        ...(destinationAddressId ? { destinationAddressId } : {}),
+        dispatchTarget: correctionDispatchTarget.value,
+        ...(requestedDriverId ? { requestedDriverId } : {}),
+        manifest,
+        requestId: crypto.randomUUID(),
+      }),
+    })
+    await openDetail(detail.value); await refresh()
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível criar a reentrega.' }
+  finally { incidentBusy.value = false }
+}
+
+async function reportNoShow() {
+  if (!detail.value || incidentBusy.value) return
+  incidentBusy.value = true
+  try { await api(`/store/me/orders/${detail.value.id}/driver-no-show`, { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }) }); await openDetail(detail.value); await refresh() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível registrar ausência.' }
+  finally { incidentBusy.value = false }
+}
+
+async function retargetRescue(incident: StoreIncident, dispatchTarget: 'GENERAL' | 'OWN' | 'SPECIFIC') {
+  if (!detail.value || incidentBusy.value) return
+  const requestedDriverId = dispatchTarget === 'SPECIFIC' ? (prompt('UUID do entregador específico:') ?? '').trim() : ''
+  if (dispatchTarget === 'SPECIFIC' && !requestedDriverId) return
+  incidentBusy.value = true
+  try { await api(`/store/me/orders/${detail.value.id}/incidents/${incident.id}/rescue-retarget`, { method: 'POST', body: JSON.stringify({ dispatchTarget, ...(requestedDriverId ? { requestedDriverId } : {}), requestId: crypto.randomUUID() }) }); await openDetail(detail.value) }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível redirecionar o resgate.' }
+  finally { incidentBusy.value = false }
+}
+
+async function proactiveCorrection() {
+  if (!detail.value || incidentBusy.value) return
+  const manifest = detail.value.items.flatMap((item) => {
+    const quantity = Math.min(item.quantity, Math.max(0, Math.trunc(correctionQty.value[item.id] ?? 0)))
+    if (quantity > 0) return [{ orderItemId: item.id, quantity }]
+    return item.options.flatMap((option) => {
+      const optionQuantity = Math.min(item.quantity, Math.max(0, Math.trunc(correctionOptionQty.value[option.id] ?? 0)))
+      return optionQuantity > 0 ? [{ orderItemId: item.id, orderItemOptionId: option.id, quantity: optionQuantity }] : []
+    })
+  })
+  if (manifest.length === 0) { error.value = 'Selecione ao menos um item para a correção.'; return }
+  const requestedDriverId = correctionDispatchTarget.value === 'SPECIFIC' ? (prompt('UUID do entregador específico:') ?? '').trim() : ''
+  if (correctionDispatchTarget.value === 'SPECIFIC' && !requestedDriverId) return
+  incidentBusy.value = true
+  try {
+    await api(`/store/me/orders/${detail.value.id}/proactive-correction`, {
+      method: 'POST', body: JSON.stringify({
+        type: 'ITEM_MISSING', pickupMode: correctionDestination.value === 'CUSTOMER_PICKUP' ? 'CUSTOMER_PICKUP' : 'STORE_PICKUP',
+        dispatchTarget: correctionDispatchTarget.value,
+        ...(requestedDriverId ? { requestedDriverId } : {}), manifest,
+        requestId: crypto.randomUUID(),
+      }),
+    })
+    await openDetail(detail.value); await refresh()
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível criar a correção proativa.' }
+  finally { incidentBusy.value = false }
+}
+
+async function confirmCorrectionPickup(run: StoreFulfillmentRun) {
+  incidentBusy.value = true; error.value = ''
+  try {
+    await api(`/store/me/correction-runs/${run.runId}/pickup`, { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }) })
+    if (detail.value) await openDetail(detail.value)
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar a coleta.' }
+  finally { incidentBusy.value = false }
+}
+
+async function completeCorrectionCustomerPickup(run: StoreFulfillmentRun) {
+  const code = (prompt('Código de entrega do cliente (6 dígitos):') ?? '').trim()
+  if (!/^\d{6}$/.test(code)) return
+  incidentBusy.value = true; error.value = ''
+  try {
+    await api(`/store/me/correction-runs/${run.runId}/complete-customer-pickup`, { method: 'POST', body: JSON.stringify({ code, requestId: crypto.randomUUID() }) })
+    if (detail.value) await openDetail(detail.value)
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível concluir a retirada.' }
+  finally { incidentBusy.value = false }
 }
 
 function printOrder() {
@@ -725,6 +902,51 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
           <button class="flex-1 rounded bg-black p-1 text-sm text-white" @click="submitAmend">Enviar ao cliente</button>
         </div>
       </div>
+      <section class="mt-3 space-y-2 rounded border border-purple-300 bg-purple-50 p-2" aria-live="polite">
+        <div class="flex items-center justify-between"><h3 class="font-semibold">Incidentes e correções</h3><div class="flex gap-2"><button v-if="detailOrderCommands.includes('PROACTIVE_CORRECTION')" class="rounded border px-2 py-1 text-xs" :disabled="incidentBusy" @click="proactiveCorrection">Corrigir item proativamente</button><button v-if="detailOrderCommands.includes('REPORT_DRIVER_NO_SHOW')" class="rounded border px-2 py-1 text-xs" :disabled="incidentBusy" @click="reportNoShow">Entregador não apareceu</button></div></div>
+        <div v-if="detailOrderCommands.includes('PROACTIVE_CORRECTION')" class="space-y-2 rounded bg-white p-2 text-sm">
+          <label class="block text-xs">Destino da correção
+            <select v-model="correctionDestination" class="mt-1 w-full rounded border p-1">
+              <option v-if="detail.addressText" value="ORIGINAL_DELIVERY">Entregar no endereço original</option>
+              <option value="CUSTOMER_PICKUP">Cliente retira na loja</option>
+            </select>
+          </label>
+          <label class="block text-xs">Forma de despacho<select v-model="correctionDispatchTarget" class="mt-1 w-full rounded border p-1"><option value="GENERAL">Pool geral</option><option value="OWN">Turno/loja</option><option value="SPECIFIC">Entregador específico</option></select></label>
+          <fieldset class="rounded border p-2"><legend class="text-xs">Itens da correção proativa</legend><div v-for="item in detail.items" :key="item.id" class="mt-2 rounded border p-2"><label class="flex items-center justify-between gap-2 text-xs"><span>{{ item.nameSnapshot }} inteiro (máx. {{ item.quantity }})</span><input v-model.number="correctionQty[item.id]" type="number" min="0" :max="item.quantity" class="w-16 rounded border p-1" /></label><label v-for="option in item.options" :key="option.id" class="mt-1 flex items-center justify-between gap-2 pl-3 text-xs"><span>Somente {{ option.label }} (máx. {{ item.quantity }})</span><input v-model.number="correctionOptionQty[option.id]" type="number" min="0" :max="item.quantity" :disabled="(correctionQty[item.id] ?? 0) > 0" class="w-16 rounded border p-1 disabled:opacity-40" /></label></div></fieldset>
+        </div>
+        <p v-if="detailIncidents.length === 0" class="text-xs text-gray-500">Nenhum incidente neste pedido.</p>
+        <div v-for="incident in detailIncidents" :key="incident.id" class="space-y-2 rounded bg-white p-2 text-sm">
+          <p><strong>{{ incident.type }}</strong> · {{ incident.outcome ?? incident.state }}</p>
+          <p v-if="incident.currentDeadlineAt" class="text-xs text-gray-500">Prazo: {{ new Date(incident.currentDeadlineAt).toLocaleString('pt-BR') }}</p>
+          <div v-if="incident.evidence?.length" class="flex flex-wrap gap-2" aria-label="Evidências privadas da ocorrência">
+            <a v-for="evidence in incident.evidence" :key="evidence.id" :href="incidentEvidenceUrls[evidence.id]" target="_blank" rel="noopener" class="rounded border p-1 text-xs">
+              <img v-if="incidentEvidenceUrls[evidence.id]" :src="incidentEvidenceUrls[evidence.id]" alt="Evidência privada da ocorrência" class="h-20 w-20 object-cover" />
+              <span v-else>Carregando evidência…</span>
+            </a>
+          </div>
+          <div v-if="incident.permittedCommands.includes('DAMAGE_ACCEPT')" class="flex gap-2"><button class="rounded border px-2 py-1" :disabled="incidentBusy" @click="incidentAction(incident, 'DAMAGE_ACCEPT')">Aceitar avaria</button><button class="rounded border px-2 py-1" :disabled="incidentBusy" @click="incidentAction(incident, 'DAMAGE_CONTEST')">Contestar</button></div>
+          <div v-else-if="incident.permittedCommands.includes('REFUND_EXACT')" class="flex flex-wrap gap-2"><button class="rounded border px-2 py-1" :disabled="incidentBusy" @click="incidentAction(incident, 'REFUND_EXACT')">Reembolso exato</button><button class="rounded border px-2 py-1" :disabled="incidentBusy" @click="incidentAction(incident, 'START_CORRECTION')">Reentrega</button><button class="rounded border px-2 py-1" :disabled="incidentBusy" @click="incidentAction(incident, 'CONTEST')">Contestar</button></div>
+          <div v-if="incident.permittedCommands.includes('CREATE_CORRECTION_RUN')" class="space-y-2">
+            <label class="block text-xs">Destino da correção
+              <select v-model="correctionDestination" data-testid="correction-destination" class="mt-1 w-full rounded border p-1">
+                <option v-if="detail.addressText" value="ORIGINAL_DELIVERY">Entregar no endereço original</option>
+                <option v-if="incident.correctionAddress" value="PROPOSED_DELIVERY">Entregar no endereço proposto: {{ incident.correctionAddress.label ? `${incident.correctionAddress.label} — ` : '' }}{{ incident.correctionAddress.addressText }}</option>
+                <option value="CUSTOMER_PICKUP">Cliente retira na loja</option>
+              </select>
+            </label>
+            <label class="block text-xs">Forma de despacho<select v-model="correctionDispatchTarget" class="mt-1 w-full rounded border p-1"><option value="GENERAL">Pool geral</option><option value="OWN">Turno/loja</option><option value="SPECIFIC">Entregador específico</option></select></label>
+            <fieldset class="rounded border p-2"><legend class="text-xs">Itens da correção</legend><div v-for="item in detail.items" :key="item.id" class="mt-2 rounded border p-2"><label class="flex items-center justify-between gap-2 text-xs"><span>{{ item.nameSnapshot }} inteiro (máx. {{ item.quantity }})</span><input v-model.number="correctionQty[item.id]" type="number" min="0" :max="item.quantity" class="w-16 rounded border p-1" /></label><label v-for="option in item.options" :key="option.id" class="mt-1 flex items-center justify-between gap-2 pl-3 text-xs"><span>Somente {{ option.label }} (máx. {{ item.quantity }})</span><input v-model.number="correctionOptionQty[option.id]" type="number" min="0" :max="item.quantity" :disabled="(correctionQty[item.id] ?? 0) > 0" class="w-16 rounded border p-1 disabled:opacity-40" /></label></div></fieldset>
+            <div class="flex flex-wrap gap-2"><button data-testid="create-correction-run" class="rounded border px-2 py-1" :disabled="incidentBusy" @click="createCorrection(incident)">Criar reentrega do pedido</button><button v-if="incident.permittedCommands.includes('WAIVE_RETURN')" class="rounded border px-2 py-1" :disabled="incidentBusy" @click="incidentAction(incident, 'WAIVE_RETURN')">Dispensar devolução dos restos</button></div>
+          </div>
+          <div v-if="incident.permittedCommands.includes('RETARGET_RESCUE')" class="flex flex-wrap gap-2"><button class="rounded border px-2 py-1" @click="retargetRescue(incident, 'GENERAL')">Resgate no pool</button><button class="rounded border px-2 py-1" @click="retargetRescue(incident, 'OWN')">Entregador em turno</button><button class="rounded border px-2 py-1" @click="retargetRescue(incident, 'SPECIFIC')">Entregador específico</button></div>
+        </div>
+        <div v-for="run in detailRuns" :key="run.runId" class="rounded border bg-white p-2 text-sm">
+          <p><strong>{{ run.resourceKind === 'CORRECTION_RUN' ? 'Correção' : 'Resgate' }}</strong> · {{ run.status }} · {{ formatBRL(run.payCents) }}</p>
+          <p v-if="run.items.length" class="text-xs text-gray-500">{{ run.items.map((item) => `${item.quantity}× ${item.name}`).join(', ') }}</p>
+          <button v-if="run.resourceKind === 'CORRECTION_RUN' && run.pickupMode === 'STORE_PICKUP' && run.status === 'ASSIGNED'" class="mt-1 rounded border px-2 py-1" :disabled="incidentBusy" @click="confirmCorrectionPickup(run)">Confirmar coleta da correção</button>
+          <button v-if="run.resourceKind === 'CORRECTION_RUN' && run.pickupMode === 'CUSTOMER_PICKUP' && run.status === 'PENDING'" class="mt-1 rounded border px-2 py-1" :disabled="incidentBusy" @click="completeCorrectionCustomerPickup(run)">Confirmar retirada pelo cliente</button>
+        </div>
+      </section>
       <hr class="my-2" />
       <p class="flex justify-between text-sm"><span>Subtotal</span><span>{{ formatBRL(detail.subtotalCents) }}</span></p>
       <p v-if="detail.deliveryFeeCents != null" class="flex justify-between text-sm"><span>Entrega</span><span>{{ formatBRL(detail.deliveryFeeCents) }}</span></p>

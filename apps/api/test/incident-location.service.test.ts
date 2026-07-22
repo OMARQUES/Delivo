@@ -30,6 +30,23 @@ describe('evaluateLocationProof', () => {
     expect(evaluateLocationProof({ sample: { lat: -23.5, lng: -46.6, accuracyM: 8, sampleTimestamp: 'nope' }, target: store, now, enforced: true }).failCode).toBe('LOCATION_STALE')
   })
 
+  it('fails closed when the sample timestamp is materially in the future', () => {
+    const future = { ...sampleAt(-23.5, -46.6, 8, 0), sampleTimestamp: new Date(now.getTime() + 6_000).toISOString() }
+    expect(evaluateLocationProof({ sample: future, target: store, now, enforced: true }).failCode).toBe('LOCATION_STALE')
+  })
+
+  it('fails closed without a target when enforcement is enabled', () => {
+    const result = evaluateLocationProof({ sample: sampleAt(-23.5, -46.6, 8, 5), target: null, now, enforced: true })
+    expect(result.accepted).toBe(false)
+    expect(result.failCode).toBe('LOCATION_REQUIRED')
+  })
+
+  it('allows an explicit targetless source capture while still checking freshness and accuracy', () => {
+    const result = evaluateLocationProof({ sample: sampleAt(-23.5, -46.6, 8, 5), target: null, now, enforced: true, allowTargetless: true })
+    expect(result.accepted).toBe(true)
+    expect(result.failCode).toBeNull()
+  })
+
   it('records the failure reason but accepts when enforcement is off (local/staging bypass)', () => {
     const result = evaluateLocationProof({ sample: sampleAt(-23.9, -47.0, 8, 5), target: store, now, enforced: false })
     expect(result.accepted).toBe(true)

@@ -52,6 +52,29 @@ export type AttachIncidentEvidenceInput = {
   privateQuotaBytes: number
 }
 
+/** Cheap authorization gate that must run before request bytes are decoded or stored. */
+export async function authorizeIncidentEvidenceAttachment(db: Db, input: {
+  incidentId: string
+  orderId: string
+  actorUserId: string
+  actorRole: 'CUSTOMER' | 'DRIVER'
+}) {
+  const [incident] = await db.select({
+    orderId: orderIncidents.orderId,
+    customerId: orderIncidents.customerId,
+    originRole: orderIncidents.originRole,
+    originUserId: orderIncidents.originUserId,
+    closedAt: orderIncidents.closedAt,
+  }).from(orderIncidents).where(eq(orderIncidents.id, input.incidentId)).limit(1)
+  if (!incident || incident.closedAt || incident.orderId !== input.orderId) {
+    throw new IncidentEvidenceError('Incidente não encontrado', 404)
+  }
+  const allowed = input.actorRole === 'CUSTOMER'
+    ? incident.customerId === input.actorUserId
+    : incident.originRole === 'DRIVER' && incident.originUserId === input.actorUserId
+  if (!allowed) throw new IncidentEvidenceError('Sem permissão para anexar evidência', 403)
+}
+
 /**
  * Attach an already-normalized private image to an OPEN incident. Store-first lock serializes
  * the private quota; the transaction re-verifies the slot limit (≤3). Only the authoring
@@ -61,7 +84,8 @@ export async function attachIncidentEvidence(db: Db, input: AttachIncidentEviden
   return db.transaction(async (tx) => {
     const [incident] = await tx.select({
       id: orderIncidents.id, orderId: orderIncidents.orderId, storeId: orderIncidents.storeId,
-      customerId: orderIncidents.customerId, originUserId: orderIncidents.originUserId, closedAt: orderIncidents.closedAt,
+      customerId: orderIncidents.customerId, originRole: orderIncidents.originRole,
+      originUserId: orderIncidents.originUserId, closedAt: orderIncidents.closedAt,
     }).from(orderIncidents).where(eq(orderIncidents.id, input.incidentId)).limit(1)
     if (!incident || incident.closedAt) throw new IncidentEvidenceError('Incidente não encontrado', 404)
 
@@ -72,7 +96,7 @@ export async function attachIncidentEvidence(db: Db, input: AttachIncidentEviden
     // Only the incident author may attach evidence (Customer claimant or reporting Driver).
     const isAuthor = input.authorRole === 'CUSTOMER'
       ? incident.customerId === input.authorUserId
-      : incident.originUserId === input.authorUserId
+      : incident.originRole === 'DRIVER' && incident.originUserId === input.authorUserId
     if (!isAuthor) throw new IncidentEvidenceError('Sem permissão para anexar evidência', 403)
 
     const [slot] = await tx.select({ total: count() }).from(incidentEvidence)

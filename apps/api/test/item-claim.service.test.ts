@@ -12,6 +12,7 @@ import {
   incidentClaimComponents,
   ledgerEntries,
   orderItemOptions,
+  orderIncidentEvents,
   orderItems,
   orders,
   paymentOperations,
@@ -24,6 +25,7 @@ import {
   storeRespondClaim,
   valueClaimComponents,
 } from '../src/services/item-claim.service'
+import { adminResolveIncident } from '../src/services/admin-incident.service'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -70,6 +72,17 @@ describe('valueClaimComponents', () => {
 
   it('rejects an option that does not belong to the claimed item', () => {
     expect(() => valueClaimComponents(order, items, options, [{ kind: 'OPTION', orderItemId: 'i2', orderItemOptionId: 'op1', quantity: 1 }])).toThrow()
+  })
+
+  it('rejects duplicate and overlapping full-item/option components defensively', () => {
+    expect(() => valueClaimComponents(order, items, options, [
+      { kind: 'ITEM', orderItemId: 'i1', quantity: 1 },
+      { kind: 'ITEM', orderItemId: 'i1', quantity: 1 },
+    ])).toThrow()
+    expect(() => valueClaimComponents(order, items, options, [
+      { kind: 'ITEM', orderItemId: 'i1', quantity: 1 },
+      { kind: 'OPTION', orderItemId: 'i1', orderItemOptionId: 'op1', quantity: 1 },
+    ])).toThrow()
   })
 })
 
@@ -134,6 +147,26 @@ describe('openItemClaim', () => {
     await expect(openItemClaim(testDb, { orderId: f.orderId, actorUserId: f.customerId, type: 'ITEM_WRONG', preference: 'REFUND', components: [{ kind: 'ITEM', orderItemId: f.itemId, quantity: 1 }], requestId: 'c-b', appEnv: 'local' }))
       .rejects.toMatchObject({ code: 'INCIDENT_ALREADY_ACTIVE' })
   })
+
+  it('replays the exact open after progression and rejects changed intent with the same key', async () => {
+    const f = await makeDeliveredOrder({ approvedPayment: true })
+    const input = {
+      orderId: f.orderId, actorUserId: f.customerId, type: 'ITEM_MISSING' as const,
+      preference: 'REFUND' as const,
+      components: [{ kind: 'ITEM' as const, orderItemId: f.itemId, quantity: 1 }],
+      requestId: 'claim-replay', appEnv: 'local' as const,
+    }
+    const first = await openItemClaim(testDb, input)
+    await storeRespondClaim(testDb, {
+      orderId: f.orderId, incidentId: first.incident.id, storeUserId: f.storeOwnerId,
+      decision: 'CONTEST', requestId: 'store-progress',
+    })
+    const replay = await openItemClaim(testDb, input)
+    expect(replay.incident.id).toBe(first.incident.id)
+    expect(replay.incident.state).toBe('AWAITING_ADMIN')
+    await expect(openItemClaim(testDb, { ...input, preference: 'REDELIVERY' }))
+      .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' })
+  })
 })
 
 describe('storeRespondClaim', () => {
@@ -187,9 +220,39 @@ describe('dispute and timeout', () => {
     const { incident } = await openItemClaim(testDb, { orderId: f.orderId, actorUserId: f.customerId, type: 'ITEM_MISSING', preference: 'REFUND', components: [{ kind: 'ITEM', orderItemId: f.itemId, quantity: 1 }], requestId: 'c6', appEnv: 'local' })
     const timedOut = await escalateStoreResponseTimeout(testDb, incident.id)
     expect(timedOut?.state).toBe('AWAITING_ADMIN')
-    const disputed = await disputeClaim(testDb, { orderId: f.orderId, incidentId: incident.id, customerUserId: f.customerId, requestId: 'd1' })
+    expect((await testDb.select().from(orderIncidentEvents).where(eq(orderIncidentEvents.incidentId, incident.id)))
+      .some((event) => event.code === 'STORE_RESPONSE_TIMEOUT')).toBe(true)
+
+    const correction = await makeDeliveredOrder({ approvedPayment: true })
+    const opened = await openItemClaim(testDb, { orderId: correction.orderId, actorUserId: correction.customerId, type: 'ITEM_WRONG', preference: 'REDELIVERY', components: [{ kind: 'ITEM', orderItemId: correction.itemId, quantity: 1 }], requestId: 'c7', appEnv: 'local' })
+    await storeRespondClaim(testDb, { orderId: correction.orderId, incidentId: opened.incident.id, storeUserId: correction.storeOwnerId, decision: 'START_CORRECTION', requestId: 'r7' })
+    const disputed = await disputeClaim(testDb, { orderId: correction.orderId, incidentId: opened.incident.id, customerUserId: correction.customerId, requestId: 'd1' })
     expect(disputed.incident.state).toBe('AWAITING_ADMIN')
     // Proceeds remain held throughout the dispute.
     expect(disputed.incident.holdsStoreProceeds).toBe(true)
+  })
+
+  it('ADMIN exact refund uses the frozen value and debits the Store exactly once', async () => {
+    const f = await makeDeliveredOrder({ approvedPayment: true })
+    const { incident } = await openItemClaim(testDb, {
+      orderId: f.orderId, actorUserId: f.customerId, type: 'ITEM_MISSING', preference: 'REFUND',
+      components: [{ kind: 'ITEM', orderItemId: f.itemId, quantity: 1 }], requestId: 'admin-refund-claim', appEnv: 'local',
+    })
+    await storeRespondClaim(testDb, {
+      orderId: f.orderId, incidentId: incident.id, storeUserId: f.storeOwnerId,
+      decision: 'CONTEST', requestId: 'admin-refund-contest',
+    })
+    const admin = await createVerifiedTestUser({
+      name: 'Admin', email: `claim-admin-${crypto.randomUUID()}@t.local`, role: 'ADMIN',
+    })
+    const input = {
+      incidentId: incident.id, adminUserId: admin.id, command: 'REFUND_EXACT' as const,
+      responsibility: 'STORE' as const, note: 'revisão administrativa', requestId: 'admin-refund-decision',
+    }
+    const first = await adminResolveIncident(testDb, input)
+    expect(first).toMatchObject({ refundable: 1000, incident: { state: 'FINANCIAL_PROCESSING' } })
+    expect((await testDb.select().from(paymentOperations)).map((row) => row.amountCents)).toEqual([1000])
+    expect((await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, f.orderId)))
+      .filter((row) => row.type === 'STORE_ITEM_REFUND_DEBIT').map((row) => row.amountCents)).toEqual([-1000])
   })
 })

@@ -10,7 +10,7 @@ export type CustomerHandoffCodeMode = (typeof CUSTOMER_HANDOFF_CODE_MODES)[numbe
 export const PICKUP_CONFIRMATION_MODES = ['CLICK', 'QR', 'NONE'] as const
 export type PickupConfirmationMode = (typeof PICKUP_CONFIRMATION_MODES)[number]
 
-export const HANDOFF_ATTEMPT_PURPOSES = ['DELIVERY', 'CUSTOMER_PICKUP'] as const
+export const HANDOFF_ATTEMPT_PURPOSES = ['DELIVERY', 'CUSTOMER_PICKUP', 'CORRECTION_DELIVERY', 'CORRECTION_CUSTOMER_PICKUP'] as const
 export type HandoffAttemptPurpose = (typeof HANDOFF_ATTEMPT_PURPOSES)[number]
 
 export const HANDOFF_OVERRIDE_REASONS = [

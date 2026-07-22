@@ -67,6 +67,9 @@ export const orderIncidents = pgTable(
     /** Null only for SYSTEM-originated incidents. */
     originUserId: uuid('origin_user_id').references(() => users.id, { onDelete: 'set null' }),
     customerPreference: customerRemedyPreference('customer_preference'),
+    /** Optional Customer-owned alternative for the next corrective delivery. */
+    correctionAddressId: uuid('correction_address_id')
+      .references(() => customerAddresses.id, { onDelete: 'set null' }),
     selectedResolution: storeClaimDecision('selected_resolution'),
     responsibility: incidentResponsibility('responsibility'),
     /** Full Store proceeds held from payout while true (claim window / active claim). */
@@ -206,6 +209,22 @@ export const incidentFulfillmentRuns = pgTable(
   ],
 )
 
+/** Per-Driver refusal hides one still-open recovery offer without mutating other candidates. */
+export const incidentFulfillmentRunRefusals = pgTable(
+  'incident_fulfillment_run_refusals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id').notNull().references(() => incidentFulfillmentRuns.id, { onDelete: 'cascade' }),
+    driverUserId: uuid('driver_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    requestKey: text('request_key').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('incident_fulfillment_run_refusals_driver_unique').on(t.runId, t.driverUserId),
+    uniqueIndex('incident_fulfillment_run_refusals_request_unique').on(t.runId, t.requestKey),
+  ],
+)
+
 /** One-time source-to-rescuer transfer challenge. Token/PIN never persisted. */
 export const rescueTransferChallenges = pgTable(
   'rescue_transfer_challenges',
@@ -213,6 +232,7 @@ export const rescueTransferChallenges = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     runId: uuid('run_id').notNull().references(() => incidentFulfillmentRuns.id, { onDelete: 'cascade' }),
     custodyGeneration: uuid('custody_generation').notNull(),
+    requestKey: text('request_key').notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -220,6 +240,7 @@ export const rescueTransferChallenges = pgTable(
   (t) => [
     uniqueIndex('rescue_transfer_challenge_active_unique').on(t.runId, t.custodyGeneration)
       .where(sql`${t.consumedAt} is null`),
+    uniqueIndex('rescue_transfer_challenge_request_unique').on(t.runId, t.requestKey),
     index('rescue_transfer_challenge_expiry_idx').on(t.expiresAt),
   ],
 )
@@ -267,6 +288,8 @@ export const incidentFulfillmentItems = pgTable(
       .references(() => incidentFulfillmentOrders.id, { onDelete: 'cascade' }),
     /** Always an original order item; never a product/option absent from the snapshot. */
     orderItemId: uuid('order_item_id').notNull().references(() => orderItems.id, { onDelete: 'restrict' }),
+    /** Null for a whole-item component; otherwise an original option/add-on of orderItemId. */
+    orderItemOptionId: uuid('order_item_option_id').references(() => orderItemOptions.id, { onDelete: 'restrict' }),
     quantity: integer('quantity').notNull(),
     nameSnapshot: text('name_snapshot').notNull(),
     unitValueCents: integer('unit_value_cents').notNull(),
@@ -275,6 +298,10 @@ export const incidentFulfillmentItems = pgTable(
   (t) => [
     index('incident_fulfillment_items_run_idx').on(t.runId),
     index('incident_fulfillment_items_order_idx').on(t.fulfillmentOrderId),
+    uniqueIndex('incident_fulfillment_items_full_unique').on(t.runId, t.orderItemId)
+      .where(sql`${t.orderItemOptionId} is null`),
+    uniqueIndex('incident_fulfillment_items_option_unique').on(t.runId, t.orderItemId, t.orderItemOptionId)
+      .where(sql`${t.orderItemOptionId} is not null`),
     check('incident_fulfillment_items_quantity_positive', sql`${t.quantity} > 0`),
     check('incident_fulfillment_items_value_valid', sql`${t.unitValueCents} >= 0`),
   ],
@@ -311,6 +338,8 @@ export const incidentRouteChangeProposals = pgTable(
     deadlineLeasedUntil: timestamp('deadline_leased_until', { withTimezone: true }),
     responseWindowMinutes: integer('response_window_minutes'),
     requestKey: text('request_key').notNull(),
+    decisionRequestKey: text('decision_request_key'),
+    decidedByDriverId: uuid('decided_by_driver_id').references(() => users.id, { onDelete: 'set null' }),
     /** Set when an audited ADMIN override permits a second completed change. */
     adminOverrideAt: timestamp('admin_override_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -346,6 +375,8 @@ export const deliveryLocationProofs = pgTable(
     targetLat: doublePrecision('target_lat'),
     targetLng: doublePrecision('target_lng'),
     targetRef: text('target_ref'),
+    /** Idempotency key for foreground proof commands; never contains coordinates. */
+    requestKey: text('request_key'),
     /** Server-calculated distance to target (meters). */
     distanceM: real('distance_m'),
     accuracyM: real('accuracy_m').notNull(),
@@ -367,6 +398,9 @@ export const deliveryLocationProofs = pgTable(
     index('delivery_location_proofs_order_idx').on(t.orderId),
     index('delivery_location_proofs_incident_idx').on(t.incidentId),
     index('delivery_location_proofs_run_idx').on(t.runId),
+    uniqueIndex('delivery_location_proofs_request_unique')
+      .on(t.actorUserId, t.purpose, t.requestKey)
+      .where(sql`${t.requestKey} is not null`),
     index('delivery_location_proofs_purge_idx').on(t.purgeAfterAt).where(sql`${t.purgedAt} is null`),
     // Coordinates present until purged.
     check(

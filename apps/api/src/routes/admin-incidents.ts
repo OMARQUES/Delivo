@@ -18,12 +18,14 @@ import {
   listAdminIncidents,
 } from '../services/admin-incident.service'
 import { projectIncidentForAdmin } from '../services/incident-projection.service'
+import { readRescueSourcePoint } from '../services/rescue-transfer.service'
 
 export const adminIncidentRoutes = createRouter()
 adminIncidentRoutes.use('/admin/incidents', authMiddleware, requireRole('ADMIN'))
 adminIncidentRoutes.use('/admin/incidents/*', authMiddleware, requireRole('ADMIN'))
 
 const UUID = z.string().uuid()
+const RequestSchema = z.object({ requestId: z.string().min(1).max(200) }).strict()
 
 function mapError(error: unknown): never {
   if (error instanceof IncidentError) throw new HTTPException(error.status, { message: JSON.stringify({ error: error.message, code: error.code }) })
@@ -64,7 +66,26 @@ adminIncidentRoutes.get('/admin/incidents/:incidentId', async (c) => {
   return c.json({
     incident: projectIncidentForAdmin(detail.incident),
     events: detail.events.map((e) => ({ code: e.code, actorRole: e.actorRole, createdAt: e.createdAt.toISOString() })),
+    evidence: detail.evidence.map((e) => ({ ...e, createdAt: e.createdAt.toISOString() })),
+    rescueRunId: detail.rescueRunId,
   }, 200)
+})
+
+// Exact rescue coordinates are deliberately excluded from queue/detail DTOs. ADMIN must
+// perform this separate, audited read while the rescue remains active.
+adminIncidentRoutes.post('/admin/incidents/:incidentId/rescue-source-point', async (c) => {
+  const incidentId = c.req.param('incidentId')
+  if (!UUID.safeParse(incidentId).success) throw new HTTPException(400, { message: 'Incidente inválido' })
+  const body = await parseJson(c, RequestSchema)
+  const detail = await getAdminIncidentDetail(c.get('db'), incidentId, c.get('auth')!.sub, `source-context:${body.requestId}`).catch(mapError)
+  if (!detail.rescueRunId) throw new HTTPException(404, { message: 'Ponto de resgate indisponível' })
+  const point = await readRescueSourcePoint(c.get('db'), {
+    runId: detail.rescueRunId,
+    actorUserId: c.get('auth')!.sub,
+    actorRole: 'ADMIN',
+    requestId: body.requestId,
+  }).catch(mapError)
+  return c.json(point, 200)
 })
 
 adminIncidentRoutes.post('/admin/incidents/:incidentId/commands', async (c) => {

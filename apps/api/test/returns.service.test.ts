@@ -18,7 +18,7 @@ import { updateStore } from '../src/services/store.service'
 import { confirmLink, inviteDriver } from '../src/services/store-driver.service'
 import { startShift } from '../src/services/shift.service'
 import { decideActiveShiftTerms, proposeActiveShiftTerms } from '../src/services/shift-proposal.service'
-import { ledgerEntries, orders, paymentOperations, payments, users } from '../src/db/schema'
+import { deliveryLocationProofs, ledgerEntries, orders, paymentOperations, payments, users } from '../src/db/schema'
 
 const storeInput: StoreFixtureInput = {
   name: 'Loja Retorno', slug: 'loja-retorno', category: 'MERCADO', phone: '4433334444', city: 'C',
@@ -120,6 +120,21 @@ describe('devolução após falha', () => {
 })
 
 describe('chegada e meia-taxa', () => {
+  it('fails closed before mutating arrival and replays the same accepted request', async () => {
+    const order = await makeOrder()
+    await requestDriver(testDb, storeId, order.id)
+    await acceptDelivery(testDb, driverId, order.id)
+    const far = { lat: -24.5, lng: -52.9, accuracyM: 10, sampleTimestamp: new Date().toISOString() }
+    await expect(confirmArrival(testDb, driverId, order.id, { location: far, requestId: 'arr-far' }))
+      .rejects.toMatchObject({ message: 'LOCATION_OUT_OF_RANGE' })
+    expect((await testDb.select().from(orders).where(eq(orders.id, order.id)))[0]!.driverArrivedAt).toBeNull()
+
+    const near = { lat: -23.55, lng: -51.9, accuracyM: 10, sampleTimestamp: new Date().toISOString() }
+    await confirmArrival(testDb, driverId, order.id, { location: near, requestId: 'arr-replay' })
+    await expect(confirmArrival(testDb, driverId, order.id, { location: far, requestId: 'arr-replay' })).resolves.toBeTruthy()
+    expect(await testDb.select().from(deliveryLocationProofs).where(eq(deliveryLocationProofs.orderId, order.id))).toHaveLength(1)
+  })
+
   it('paga metade arredondada ao freelance desvinculado depois da chegada', async () => {
     const order = await makeOrder()
     await requestDriver(testDb, storeId, order.id)
