@@ -2810,13 +2810,55 @@ cart/payment transitions are atomic; partial failure/cancellation has a defined
 financial outcome.
 **Verification evidence:** intentionally deferred.
 
-### NATIVE-APP-01 — Capacitor/native notification strategy
+### NATIVE-APP-01 — Three-app Capacitor distribution strategy
 
 **Status:** `PROPOSED`
-**Priority:** P2 after web flows and `PUSH-STAGING-01`.
+**Priority:** P2 after the shared operational contracts, `SEC-SESSIONS-01`, and
+`PUSH-STAGING-01` are stable.
+**Objective:** distribute the product as three independently installable mobile
+applications for Customer, Store, and Driver without rewriting the product in three
+native-language codebases.
+**Scope:** define and implement three Capacitor application targets with independent
+application/bundle IDs, names, icons, Firebase/APNs clients, deep-link namespaces,
+permissions, signing, store listings, release tracks, environment configuration, and
+revocation/update lifecycle. Product UI and domain logic remain Vue/TypeScript and reuse
+the existing shared contracts, services, components, and design system where appropriate.
+ADMIN remains web-only unless a later task establishes a concrete mobile need.
+**Governing decisions (2026-07-22):** the previous assumption of a Driver-only native
+wrapper is superseded. Customer, Store, and Driver each receive a distinct app/binary,
+but this does not require duplicated repositories or three unrelated implementations.
+The implementation plan must evaluate the smallest maintainable build structure: shared
+packages plus separate entry points/configurations, or separate thin app packages when
+permissions and lifecycle genuinely differ. Capacitor is the default shell; native code
+is introduced only through reviewed plugins/bridges for capabilities that web code cannot
+provide safely, such as background location, native Push/deep links, secure storage, or a
+future certified SoftPOS SDK. Web/PWA delivery remains supported and uses the same API and
+typed event contracts. No app may treat Push, local storage, or a native callback as the
+authoritative business state.
+**Dependencies:** stable authentication/session topology, Customer/Store/Driver role and
+incident flows, Push catalog and staging smoke, API deep-link targets, and explicit
+background-location/offline contracts. `DSP-LIVE-02`, `DRIVER-SAFETY-OFFLINE-01`, and
+`PUSH-OVERLAY-01` may be implemented alongside the native shells after their shared server
+contracts are settled. `PAY-COLLECT-02` must select a compatible PSP before any SoftPOS
+bridge is committed, but it does not block a first app release without contactless payment.
+**Acceptance criteria:**
 
-**Scope gate:** decide native packaging, background push, deep links, token
-lifecycle, store distribution, and polling fallback in a dedicated design.
+- [ ] Customer, Store, and Driver produce distinct signed installable artifacts with no
+      role switching into another product app.
+- [ ] Each artifact registers only its own Push client, deep links only to authorized
+      routes, and has a least-privilege permission manifest.
+- [ ] Authentication, device revocation, environment separation, logout, reinstall,
+      upgrade, expired session, background/foreground Push, and unavailable-plugin paths
+      are tested per app.
+- [ ] Shared business behavior is imported rather than copied; app-specific native code
+      is thin, reviewed, and never contains provider/server secrets.
+- [ ] Browser/PWA clients continue to work, and authoritative API revalidation remains
+      mandatory before any mutation reached from a notification or deep link.
+- [ ] Android/iOS build, signing, privacy disclosures, store release/rollback, crash
+      reporting, and supported OS/device policies have documented owners and smoke gates.
+
+**Verification evidence:** product direction recorded; detailed implementation plan and
+provider/platform decisions remain pending.
 
 ### PUSH-OVERLAY-01 — Custom contextual notification overlays
 
