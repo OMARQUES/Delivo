@@ -2793,6 +2793,14 @@ one-time six-digit code as fallback, and the rescue Driver must prove proximity 
 Driver's authority, and activates the relay leg. A broken/unavailable original device
 requires an audited ADMIN override; no Driver can self-override production geofencing.
 The approved non-production-only geofence switch may also facilitate this smoke path.
+Exact incident/geofence/rescue coordinates are purpose-limited. During active work, only
+the directly involved Driver and authorized ADMIN may read the exact rescue point; Store
+receives operational state/ETA rather than that location, and Customer never receives it.
+Interfaces hide exact coordinates immediately at closure. The backend retains them only
+for ADMIN dispute evidence until 90 days after incident closure, then purges latitude/
+longitude while preserving minimal audit fields (accepted/rejected proof, calculated
+distance, reported accuracy/sample age, and timestamps). Logs and Push remain coordinate-
+free throughout.
 `UNSAFE_DELIVERY` may stop an assigned route immediately without destination geofence,
 contact timer, or mandatory photo: the Driver is never required to approach, remain near,
 or photograph a dangerous situation. Before custody it releases the assignment; after
