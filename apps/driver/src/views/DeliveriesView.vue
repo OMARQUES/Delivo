@@ -54,6 +54,7 @@ type Delivery = {
   driverReturnedAt: string | null
   returnEvidence?: ReturnEvidenceDescriptor[]
   returnPhotoCount?: number
+  conversationUnreadCount: number
 }
 type PickupProof = { mode: 'CLICK' | 'QR' | 'NONE'; pin: string; requiresQrScan: boolean }
 
@@ -323,6 +324,7 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
       <ul class="mt-2 space-y-2">
         <li v-for="o in pendingReturns" :key="o.id" class="rounded border border-yellow-300 bg-white p-3">
           <p class="font-semibold">{{ o.storeName }}</p>
+          <RouterLink :to="`/entregas/${o.id}/conversas`" class="text-sm underline">Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }} não lidas)</span></RouterLink>
           <p class="text-xs text-gray-500">{{ o.storeAddressText }}</p>
           <p v-if="o.returnPhotoCount" class="mt-1 text-xs text-gray-600">{{ o.returnPhotoCount }} foto(s) anexada(s)</p>
           <div v-if="o.returnEvidence?.length" class="mt-2 flex flex-wrap gap-2">
@@ -370,6 +372,7 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
         </li>
         <li v-for="o in toCollect" :key="o.id" class="rounded border p-3">
           <p class="font-semibold">{{ o.storeName }}</p>
+          <RouterLink :to="`/entregas/${o.id}/conversas`" class="text-sm underline">Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }} não lidas)</span></RouterLink>
           <p class="text-xs text-gray-500">Coleta: {{ o.storeAddressText }} · {{ ORDER_STATUS_LABELS[o.status] }}</p>
           <p v-if="o.addressText" class="text-xs text-gray-500">
             Entrega: {{ o.addressText }}<template v-if="o.addressReference"> · {{ o.addressReference }}</template>
@@ -400,6 +403,7 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
       <ul class="mt-2 space-y-2">
         <li v-for="o in toDeliver" :key="o.id" class="rounded border border-green-500 p-3">
           <p class="font-semibold">{{ o.customerName }}</p>
+          <RouterLink :to="`/entregas/${o.id}/conversas`" class="text-sm underline">Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }} não lidas)</span></RouterLink>
           <p class="text-xs text-gray-500">
             Entrega: {{ o.addressText }}<template v-if="o.addressReference"> · {{ o.addressReference }}</template>
           </p>
@@ -428,6 +432,7 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
       <ul class="mt-2 space-y-1 text-sm">
         <li v-for="o in history" :key="o.id" class="flex justify-between gap-2 rounded border p-2">
           <span>{{ o.storeName }} -> {{ o.customerName }} · {{ ORDER_STATUS_LABELS[o.status] }}<span v-if="o.returnedAt" class="mt-1 block text-xs text-green-700">Devolução confirmada · pagamento liberado</span></span>
+          <RouterLink :to="`/entregas/${o.id}/conversas`" class="underline">Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }})</span></RouterLink>
           <span>{{ o.deliveryFeeCents != null ? formatBRL(o.deliveryFeeCents) : '-' }}</span>
         </li>
       </ul>

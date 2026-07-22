@@ -1,0 +1,51 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { createAdaptiveRefresh, operationalPollingEnabled, operationalPollingIntervalMs, SUPPORT_ESCALATION_REASONS, type AdaptiveRefreshController, type OrderConversationKind, type RefreshRunContext } from '@delivery/shared'
+import { getChannelMessages, listChannels, markChannelRead, openEscalation, sendChannelMessage, type ChannelSummary, type ConversationMessage } from '../lib/conversations'
+import { pushHealth, subscribePushHealth } from '../lib/push'
+
+const props = defineProps<{ orderId: string }>()
+const channels = ref<ChannelSummary[]>([]); const activeKind = ref<OrderConversationKind | null>(null)
+const messages = ref<ConversationMessage[]>([]); const nextCursor = ref<string | null>(null)
+const draft = ref(''); const error = ref(''); const status = ref(''); const sending = ref(false)
+const escalationText = ref(''); const escalationReason = ref<(typeof SUPPORT_ESCALATION_REASONS)[number]>('ORDER_DELAY'); const showEscalation = ref(false)
+const active = computed(() => channels.value.find((channel) => channel.kind === activeKind.value) ?? null)
+const draftLength = computed(() => Array.from(draft.value.trim().normalize('NFC')).length)
+const escalationLength = computed(() => Array.from(escalationText.value.trim().normalize('NFC')).length)
+let coordinator: AdaptiveRefreshController | undefined; let disposeHealth: (() => void) | undefined
+const labels: Record<OrderConversationKind, string> = { CUSTOMER_STORE: 'Cliente e loja', CUSTOMER_DRIVER: 'Cliente', STORE_DRIVER: 'Loja' }
+
+async function loadMessages(kind: OrderConversationKind, ctx?: RefreshRunContext) {
+  const page = await getChannelMessages(props.orderId, kind); if (ctx?.isStale()) return
+  messages.value = page.messages; nextCursor.value = page.nextCursor
+  if (document.visibilityState === 'visible' && page.messages.at(-1)) await markChannelRead(props.orderId, kind, page.messages.at(-1)!.id).catch(() => {})
+}
+async function load(ctx: RefreshRunContext) {
+  try { const next = await listChannels(props.orderId); if (ctx.isStale()) return; channels.value = next; activeKind.value ??= next[0]?.kind ?? null; if (activeKind.value) await loadMessages(activeKind.value, ctx); error.value = '' }
+  catch (cause) { if (!ctx.isStale()) error.value = cause instanceof Error ? cause.message : 'Erro ao carregar conversas' }
+}
+function refresh() { return coordinator?.refresh() ?? Promise.resolve() }
+async function select(kind: OrderConversationKind) { activeKind.value = kind; await loadMessages(kind) }
+async function older() { if (!activeKind.value || !nextCursor.value) return; const page = await getChannelMessages(props.orderId, activeKind.value, nextCursor.value); messages.value = [...page.messages, ...messages.value]; nextCursor.value = page.nextCursor }
+async function send() { if (!activeKind.value || sending.value || draftLength.value < 1 || draftLength.value > 1_000) return; sending.value = true; try { await sendChannelMessage(props.orderId, activeKind.value, crypto.randomUUID(), draft.value); draft.value = ''; status.value = 'Mensagem enviada.'; await loadMessages(activeKind.value) } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao enviar' } finally { sending.value = false } }
+async function escalate() { if (!activeKind.value || escalationLength.value < 10 || escalationLength.value > 1_000) return; try { await openEscalation(props.orderId, activeKind.value, crypto.randomUUID(), escalationReason.value, escalationText.value); showEscalation.value = false; escalationText.value = ''; status.value = 'Atendimento aberto.'; await refresh() } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao abrir atendimento' } }
+function onPush(event: Event) { const detail = (event as CustomEvent<{ topic?: string; orderId?: string }>).detail; if (detail?.topic === 'order-conversations' && detail.orderId === props.orderId) void refresh() }
+onMounted(() => { coordinator = createAdaptiveRefresh({ load, intervalMs: operationalPollingIntervalMs(import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS), pollingEnabled: operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING), pushHealth }); void coordinator.start(); disposeHealth = subscribePushHealth(() => coordinator?.syncHealth()); window.addEventListener('delivery:push', onPush) })
+onBeforeUnmount(() => { coordinator?.dispose(); disposeHealth?.(); window.removeEventListener('delivery:push', onPush) })
+</script>
+
+<template>
+  <section class="space-y-3" aria-label="Conversas do pedido">
+    <p role="note" class="rounded bg-yellow-50 p-2 text-sm">Não compartilhe telefone, e-mail, senhas, dados de pagamento ou códigos.</p>
+    <div class="flex flex-wrap gap-2" role="tablist"><button v-for="channel in channels" :key="channel.kind" type="button" role="tab" :aria-selected="channel.kind === activeKind" class="rounded border p-2" @click="select(channel.kind)">{{ labels[channel.kind] }}<span v-if="channel.unreadCount"> ({{ channel.unreadCount }})</span></button></div>
+    <p v-if="error" role="alert">{{ error }} <button type="button" class="underline" @click="refresh">Tentar novamente</button></p>
+    <button v-if="nextCursor" type="button" class="underline" @click="older">Carregar mensagens anteriores</button>
+    <ul class="space-y-2"><li v-for="message in messages" :key="message.id" class="rounded border p-2"><strong>{{ message.own ? 'Você' : message.senderRole }}</strong><p class="whitespace-pre-wrap break-words">{{ message.purged ? 'Conteúdo removido' : message.text }}</p></li><li v-if="messages.length === 0">Nenhuma mensagem.</li></ul>
+    <form v-if="active?.writable" @submit.prevent="send"><label for="driver-message">Mensagem</label><textarea id="driver-message" v-model="draft" class="block w-full rounded border p-2" :aria-describedby="'driver-message-limit'" /><small id="driver-message-limit">{{ draftLength }}/1000</small><button type="submit" :disabled="sending || draftLength < 1 || draftLength > 1000" class="block rounded bg-black px-3 py-2 text-white">Enviar</button></form>
+    <p v-else>Esta conversa está somente para leitura.</p>
+    <p v-if="active?.escalationOpen">Atendimento com suporte aberto.</p>
+    <button v-else-if="!showEscalation" type="button" class="underline" @click="showEscalation = true">Falar com suporte</button>
+    <form v-else @submit.prevent="escalate"><label for="driver-reason">Motivo</label><select id="driver-reason" v-model="escalationReason"><option v-for="reason in SUPPORT_ESCALATION_REASONS" :key="reason">{{ reason }}</option></select><label for="driver-escalation">Descrição</label><textarea id="driver-escalation" v-model="escalationText" class="block w-full rounded border p-2" /><button type="submit" :disabled="escalationLength < 10 || escalationLength > 1000">Abrir atendimento</button></form>
+    <p aria-live="polite">{{ status }}</p>
+  </section>
+</template>

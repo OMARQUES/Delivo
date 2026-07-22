@@ -290,6 +290,7 @@ export async function disableAllWebPushRegistrations(): Promise<void> {
   await Promise.allSettled([
     webPushFor('CUSTOMER').disable(),
     webPushFor('STORE').disable(),
+    webPushFor('ADMIN').disable(),
   ])
 }
 

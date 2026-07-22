@@ -54,6 +54,7 @@ type Order = {
     items: { nameSnapshot: string; oldQuantity: number; newQuantity: number }[]
   } | null
   events: { status: OrderStatus; createdAt: string; note: string | null }[]
+  conversationUnreadCount: number
 }
 
 const route = useRoute()
@@ -218,6 +219,9 @@ async function confirmHandoff() {
     <p v-if="error" class="text-red-600">{{ error }}</p>
     <template v-if="order">
       <h1 class="text-xl font-bold">Pedido — {{ order.storeName }}</h1>
+      <RouterLink v-if="order.status !== 'AWAITING_PAYMENT'" :to="`/pedido/${order.id}/conversas`" class="inline-block underline">
+        Conversas<span v-if="order.conversationUnreadCount"> ({{ order.conversationUnreadCount }} não lidas)</span>
+      </RouterLink>
       <a
         v-if="order.storePhone"
         :href="`https://wa.me/55${order.storePhone}`"

@@ -2151,8 +2151,11 @@ implementation plan written. Implementation underway on `feat/order-communicatio
   Push recipients. Focused API gate: 83/83; Web Push/conversation/router: 28/28;
   Driver conversation: 1/1; API/Web/Driver/shared typechecks and `git diff --check`
   clean.
-- Task 5 underway: four placeholder surfaces and existing-card unread actions are
-  implemented; complete frontend/full-repository gate and migration-from-zero remain.
+- Task 5 complete locally: Customer, Store, Driver, and ADMIN placeholder routes;
+  channel tabs/history/send/read/escalation; Admin queue/reply/close/Push opt-in;
+  inert text/XSS regressions; event-first refresh with no new timer; set-based unread
+  badges on hot/cold order surfaces. Focused UI/guard/Push tests 29/29; API lifecycle/
+  dispatch/support 41/41; API/Web/Driver/shared typechecks and diff check clean.
 - Remaining: Task 6 full gate, migration-from-zero recheck, sanitized runbook, and
   manual multi-role smoke. No deploy/reset/provider mutation authorized or executed.
 

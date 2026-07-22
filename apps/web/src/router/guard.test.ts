@@ -58,4 +58,20 @@ describe('route guards', () => {
     await router.push('/admin/financeiro')
     expect(router.currentRoute.value.name).toBe('admin-finance')
   })
+
+  it('guards each conversation surface by its owning role', async () => {
+    const auth = useAuthStore()
+    auth.$patch({
+      user: { id: 'c', name: 'Cliente', role: 'CUSTOMER', status: 'ACTIVE', phone: null, email: 'customer@example.test' },
+      accessToken: 'a', refreshToken: 'r',
+    })
+    await router.push('/pedido/00000000-0000-4000-8000-000000000001/conversas')
+    expect(router.currentRoute.value.name).toBe('order-conversations')
+    await router.push('/loja/pedidos/00000000-0000-4000-8000-000000000001/conversas')
+    expect(router.currentRoute.value.name).toBe('home')
+
+    auth.$patch({ user: { ...auth.user!, role: 'ADMIN' }, accessToken: 'a', refreshToken: 'r' })
+    await router.push('/admin/atendimentos')
+    expect(router.currentRoute.value.name).toBe('admin-support')
+  })
 })

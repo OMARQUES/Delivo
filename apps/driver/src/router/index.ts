@@ -14,6 +14,7 @@ export const router = createRouter({
       children: [
         { path: '', name: 'available', component: () => import('../views/AvailableView.vue') },
         { path: 'entregas', name: 'deliveries', component: () => import('../views/DeliveriesView.vue') },
+        { path: 'entregas/:orderId/conversas', name: 'order-conversations', component: () => import('../views/OrderConversationsView.vue') },
         { path: 'financeiro', name: 'finance', component: () => import('../views/FinanceView.vue') },
         { path: 'lojas', name: 'stores', component: () => import('../views/StoresView.vue') },
         { path: 'vagas', name: 'offers', component: () => import('../views/OffersView.vue') },

@@ -24,6 +24,11 @@ export const router = createRouter({
           component: () => import('../views/store/StoreOrdersView.vue'),
         },
         {
+          path: 'pedidos/:orderId/conversas',
+          name: 'store-order-conversations',
+          component: () => import('../views/store/StoreOrderConversationsView.vue'),
+        },
+        {
           path: 'perfil',
           name: 'store-profile',
           component: () => import('../views/store/StoreProfileView.vue'),
@@ -91,6 +96,16 @@ export const router = createRouter({
           name: 'admin-handoff',
           component: () => import('../views/admin/AdminHandoffView.vue'),
         },
+        {
+          path: 'atendimentos',
+          name: 'admin-support',
+          component: () => import('../views/admin/AdminSupportQueueView.vue'),
+        },
+        {
+          path: 'atendimentos/:escalationId',
+          name: 'admin-support-detail',
+          component: () => import('../views/admin/AdminSupportDetailView.vue'),
+        },
       ],
     },
     { path: '/busca', name: 'search', component: () => import('../views/SearchView.vue') },
@@ -98,6 +113,7 @@ export const router = createRouter({
     { path: '/pedidos', name: 'my-orders', component: () => import('../views/MyOrdersView.vue'), meta: { requiresAuth: true } },
     { path: '/perfil', name: 'customer-profile', component: () => import('../views/CustomerProfileView.vue'), meta: { requiresRole: ['CUSTOMER'] } },
     { path: '/pedido/:orderId', name: 'order-tracking', component: () => import('../views/OrderTrackingView.vue'), meta: { requiresAuth: true } },
+    { path: '/pedido/:orderId/conversas', name: 'order-conversations', component: () => import('../views/OrderConversationsView.vue'), meta: { requiresRole: ['CUSTOMER'] } },
     // deep-link da loja: exemplo.com.br/NomeDaLoja — SEMPRE por último
     {
       path: '/:storeSlug',

@@ -9,7 +9,6 @@ import { listAvailableBatches, listShiftBatches } from './batch.service'
 import { getActiveShift, listDriverRecentShifts } from './shift.service'
 import { listDriverLinks } from './store-driver.service'
 import { listDriverAuthorizations } from './shift-proposal.service'
-import { unreadCountsByOrder } from './order-communication.service'
 
 /**
  * One bounded session context for the persistent Driver layout: availability/pix,
@@ -65,10 +64,5 @@ export async function getDriverDeliveries(db: Db, driverUserId: string) {
     listDriverDeliveries(db, driverUserId, 'active'),
     listDriverDeliveries(db, driverUserId, 'returns'),
   ])
-  const orderIds = [...new Set([...active, ...returns].map((row) => row.id))]
-  const unread = await unreadCountsByOrder(db, { userId: driverUserId, role: 'DRIVER', storeId: null }, orderIds, new Date())
-  return {
-    active: active.map((row) => ({ ...row, conversationUnreadCount: unread[row.id] ?? 0 })),
-    returns: returns.map((row) => ({ ...row, conversationUnreadCount: unread[row.id] ?? 0 })),
-  }
+  return { active, returns }
 }

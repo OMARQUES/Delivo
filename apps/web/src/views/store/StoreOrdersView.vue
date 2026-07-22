@@ -53,6 +53,7 @@ type OrderRow = {
   returnedAt: string | null
   driverReturnedAt: string | null
   returnEvidence: ReturnEvidenceDescriptor[]
+  conversationUnreadCount: number
 }
 type Batch = {
   id: string
@@ -514,6 +515,7 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
             </template>
           </div>
           <button class="mt-2 rounded bg-black px-3 py-2 text-white" @click="confirmReturn(o)">Confirmar devolução</button>
+          <RouterLink :to="`/loja/pedidos/${o.id}/conversas`" class="ml-2 underline">Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }})</span></RouterLink>
         </li>
       </ul>
     </section>
@@ -623,6 +625,9 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
               @click="releaseDriver(o)"
             >Desvincular entregador</button>
             <button class="rounded border px-2 py-1" @click="openDetail(o)">Detalhes</button>
+            <RouterLink :to="`/loja/pedidos/${o.id}/conversas`" class="rounded border px-2 py-1 underline">
+              Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }})</span>
+            </RouterLink>
             <button
               v-if="!['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED'].includes(o.status)"
               class="rounded border border-red-400 px-2 py-1 text-red-600"
@@ -658,6 +663,7 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
       <ul class="mt-2 space-y-1 text-sm">
         <li v-for="o in doneHistory" :key="o.id" class="flex justify-between gap-2 rounded border p-2">
           <span>{{ o.customerName }} · {{ ORDER_STATUS_LABELS[o.status] }}<span v-if="o.returnedAt" class="block text-xs text-green-700">Devolução confirmada</span></span>
+          <RouterLink :to="`/loja/pedidos/${o.id}/conversas`" class="underline">Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }})</span></RouterLink>
           <span>{{ formatBRL(o.totalCents) }}</span>
         </li>
       </ul>

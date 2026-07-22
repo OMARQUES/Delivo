@@ -13,7 +13,7 @@ import {
   invalidatePickupAssignment,
   snapshotOrderPickupAssignment,
 } from './pickup-handoff.service'
-import { markOrderConversationsTerminal, openDriverConversations, revokeDriverConversations } from './order-communication.service'
+import { markOrderConversationsTerminal, openDriverConversations, revokeDriverConversations, unreadCountsByOrder } from './order-communication.service'
 import { enqueueDriverOfferInvalidation, enqueueDriverPushEvent, enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export class DispatchError extends Error {
@@ -414,12 +414,17 @@ export async function listDriverDeliveries(db: Db, driverUserId: string, scope: 
     .orderBy(desc(orders.createdAt))
     .limit(scope === 'active' ? 50 : scope === 'done' ? 30 : 500)
   // SEC-MEDIA-01: descritores carregados em uma query só (sem N+1).
-  const evidence = scope === 'done'
-    ? new Map<string, ReturnEvidenceDescriptor[]>()
-    : await listReturnEvidenceDescriptors(db, rows.map((row) => row.order.id))
-  return rows.map((row) => scope === 'returns'
-    ? toDriverReturnDelivery(row, evidence.get(row.order.id) ?? [])
-    : scope === 'done'
-    ? toDriverHistoryDelivery(row)
-    : toActiveDriverDelivery(row, [], evidence.get(row.order.id) ?? []))
+  const orderIds = rows.map((row) => row.order.id)
+  const [evidence, unread] = await Promise.all([
+    scope === 'done' ? Promise.resolve(new Map<string, ReturnEvidenceDescriptor[]>()) : listReturnEvidenceDescriptors(db, orderIds),
+    unreadCountsByOrder(db, { userId: driverUserId, role: 'DRIVER', storeId: null }, orderIds, new Date()),
+  ])
+  return rows.map((row) => ({
+    ...(scope === 'returns'
+      ? toDriverReturnDelivery(row, evidence.get(row.order.id) ?? [])
+      : scope === 'done'
+        ? toDriverHistoryDelivery(row)
+        : toActiveDriverDelivery(row, [], evidence.get(row.order.id) ?? [])),
+    conversationUnreadCount: unread[row.order.id] ?? 0,
+  }))
 }

@@ -5,7 +5,7 @@ import { formatBRL, ORDER_STATUS_LABELS, type OrderStatus } from '@delivery/shar
 import { api } from '../lib/api'
 import CustomerPushControl from '../components/CustomerPushControl.vue'
 
-type Order = { id: string; status: OrderStatus; totalCents: number; createdAt: string; fulfillment: string }
+type Order = { id: string; status: OrderStatus; totalCents: number; createdAt: string; fulfillment: string; conversationUnreadCount: number }
 const orders = ref<Order[]>([])
 const loading = ref(true)
 let loadInFlight: Promise<void> | null = null
@@ -61,6 +61,9 @@ const dt = (iso: string) =>
             </span>
           </span>
           <span class="font-semibold">{{ formatBRL(o.totalCents) }}</span>
+        </RouterLink>
+        <RouterLink v-if="o.status !== 'AWAITING_PAYMENT'" :to="`/pedido/${o.id}/conversas`" class="ml-3 text-sm underline">
+          Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }} não lidas)</span>
         </RouterLink>
       </li>
     </ul>
