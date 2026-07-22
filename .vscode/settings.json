@@ -1,0 +1,16 @@
+{
+  "files.watcherExclude": {
+    "**/.claude/worktrees/**": true,
+    "**/.worktrees/**": true,
+    "**/node_modules/**": true,
+    "**/dist/**": true,
+    "**/.wrangler/**": true
+  },
+  "search.exclude": {
+    "**/.claude/worktrees/**": true,
+    "**/.worktrees/**": true,
+    "**/node_modules/**": true,
+    "**/dist/**": true,
+    "**/.wrangler/**": true
+  }
+}

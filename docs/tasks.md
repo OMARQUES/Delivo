@@ -3310,6 +3310,24 @@ identity remain separate design decisions.
 
 **Verification evidence:** pending design approval and implementation plan.
 
+### DEV-WATCH-01 — Bound workspace file watchers
+
+**Status:** `DONE`
+**Priority:** P0 developer-environment unblocker.
+**Objective:** prevent repository-local generated worktrees and build/dependency
+artifacts from exhausting Linux `inotify` capacity and blocking Vite startup.
+**Scope:** workspace-local VS Code watcher/search exclusions only. Vite remains on
+native filesystem events; no polling fallback or application runtime change.
+**Governing decision:** exclude `.claude/worktrees`, `.worktrees`, `node_modules`,
+`dist`, and `.wrangler`; preserve every worktree and user file.
+**Acceptance criteria:** VS Code no longer watches repository-local worktree copies;
+normal `pnpm dev:web` and `pnpm dev:driver` can start without `ENOSPC`; JSON config
+is valid. Host-wide `inotify` tuning remains optional defense in depth.
+**Verification evidence (2026-07-22):** investigation found host limit
+`fs.inotify.max_user_watches=125692`; two VS Code processes held 66,155 and 59,238
+watches while `.claude/worktrees` contained 159,212 files. Workspace exclusions were
+added without deleting worktrees or changing Vite behavior.
+
 ---
 
 ## Completed security and staging baseline
