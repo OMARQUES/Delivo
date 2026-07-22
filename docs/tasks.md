@@ -2761,6 +2761,11 @@ private canonical WebP. Only the authoring Driver, owning Store, and an authoriz
 read it through audited private endpoints; Customer and unrelated actors receive generic
 denial. Evidence expires 90 days after incident closure. No public media path, raw object
 key, filename trust, client-only validation, replacement, or user deletion is permitted.
+Store's damaged-goods response reuses the already approved claim-response setting: 10
+minutes in test/staging and 60 minutes in production, snapshotted when a complete incident
+with its required evidence is submitted. Store may accept or contest. Timeout never accepts
+loss by silence; it escalates to ADMIN review. Customer receives only a generic processing
+state and can never read the Driver's private evidence through this flow.
 An intact-cargo rescue opens a general-pool offer automatically so recovery does not wait
 for Store action. Store and Customer receive generic notifications. Until a rescue Driver
 accepts, Store may atomically retarget the offer to `OWN` or `SPECIFIC`; acceptance freezes
