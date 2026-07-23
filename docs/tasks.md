@@ -1278,9 +1278,23 @@ with discarded staging data.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 
-**Status:** `READY`
+**Status:** `IN_PROGRESS`
 **Priority:** P1
 **Origin:** remaining SEC-11 and SEC-18 scope.
+
+**Implementation evidence (branch `feat/secure-session-lifecycle`, worktree-isolated):**
+
+- Baseline before edits (commit `f901071`, clean worktree): shared 250 tests (28
+  files); API selected 107 tests (9 files: tokens, auth.service, auth.routes,
+  security-session.service, password-recovery.service, push-devices.routes,
+  push-device-concurrency, identity-audit, identity-cleanup); web selected 32 tests
+  (3 files: lib/api, stores/auth, router/guard); driver selected 17 tests (2 files:
+  lib/api, stores/auth). All green.
+- Task 1 (shared contracts + server policy): shared `session.schema.test.ts` 20
+  tests; API `session-policy.test.ts` 7 tests; shared full suite 270; shared+API
+  typecheck clean; `git diff --check` clean. Legacy `RefreshSchema` in `auth.schema.ts`
+  is intentionally left until Task 4 (its only consumer `routes/auth.ts` is rewritten
+  there); the frozen empty `BrowserRefreshSchema` already exists in `session.schema.ts`.
 
 **Objective:** extend atomic refresh rotation with bounded, user-visible session
 management and remove long-lived bearer material from script-readable browser
