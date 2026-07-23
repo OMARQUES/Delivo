@@ -1,7 +1,9 @@
 import { defineStore } from 'pinia'
-import { api, setTokenProvider } from '../lib/api'
-import { disableAllWebPushRegistrations } from '../lib/push'
+import { createBrowserSessionCoordinator, type BrowserSessionCoordinator, type BroadcastChannelLike } from '@delivery/shared'
 import { normalizePassword, passwordCodePointLength } from '@delivery/shared'
+import { api, setTokenProvider, type ApiError } from '../lib/api'
+import { readWebCsrfToken } from '../lib/csrf'
+import { disableAllWebPushRegistrations } from '../lib/push'
 
 export type SessionUser = {
   id: string
@@ -12,30 +14,28 @@ export type SessionUser = {
   email: string
 }
 
-type AuthResponse = { user: SessionUser; accessToken: string; refreshToken: string }
+/** Frozen browser session response — refresh/CSRF are cookies, never JSON. */
+export type BrowserSession = { user: SessionUser; accessToken: string; accessExpiresAt: string }
 export type VerificationFlow = { verificationId: string; expiresAt: string; resendAt: string }
 export type ConfirmationResult =
-  | { kind: 'CUSTOMER_SESSION'; user: SessionUser; accessToken: string; refreshToken: string }
+  | { kind: 'CUSTOMER_SESSION'; user: SessionUser; accessToken: string; accessExpiresAt: string }
   | { kind: 'DRIVER_PENDING_APPROVAL'; user: SessionUser }
   | { kind: 'EMAIL_VERIFIED' }
   | { kind: 'PASSWORD_SETUP_REQUIRED'; passwordSetupTicket: string; expiresAt: string }
 
 type VerificationTiming = { expiresAt?: string; resendAt?: string }
 
-const STORAGE_KEY = 'delivery.auth'
+// Legacy pre-cookie key, erased unconditionally on startup.
+const LEGACY_STORAGE_KEY = 'delivery.auth'
 const FLOW_PREFIX = 'delivery.auth.verification.'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-type Persisted = { user: SessionUser; accessToken: string; refreshToken: string }
 
-/** Single-flight: só um refresh em voo; 401s paralelos aguardam a mesma promise. */
-let refreshInFlight: Promise<boolean> | null = null
-
-function isActiveSession(value: unknown): value is AuthResponse {
+function isBrowserSession(value: unknown): value is BrowserSession {
   if (!value || typeof value !== 'object') return false
-  const candidate = value as Partial<AuthResponse>
-  return Boolean(candidate.user && candidate.user.status === 'ACTIVE')
-    && typeof candidate.accessToken === 'string' && candidate.accessToken.length > 0
-    && typeof candidate.refreshToken === 'string' && candidate.refreshToken.length > 0
+  const c = value as Partial<BrowserSession>
+  return Boolean(c.user && c.user.status === 'ACTIVE')
+    && typeof c.accessToken === 'string' && c.accessToken.length > 0
+    && typeof c.accessExpiresAt === 'string' && c.accessExpiresAt.length > 0
 }
 
 function flowKey(verificationId: string) {
@@ -56,10 +56,7 @@ function assertConfirmationResult(value: unknown): ConfirmationResult {
   if (!value || typeof value !== 'object') throw new Error('Resposta de verificação inválida')
   const result = value as Partial<ConfirmationResult> & Record<string, unknown>
   if (result.kind === 'CUSTOMER_SESSION') {
-    if (
-      !exactKeys(result, ['kind', 'user', 'accessToken', 'refreshToken'])
-      || !isActiveSession(result)
-    ) {
+    if (!exactKeys(result, ['kind', 'user', 'accessToken', 'accessExpiresAt']) || !isBrowserSession(result)) {
       throw new Error('Resposta de verificação inválida')
     }
     return result as Extract<ConfirmationResult, { kind: 'CUSTOMER_SESSION' }>
@@ -93,10 +90,7 @@ export function saveVerificationTiming(flow: VerificationFlow) {
   if (!validTimestamp(flow.expiresAt) || !validTimestamp(flow.resendAt)) {
     throw new Error('Fluxo de verificação inválido')
   }
-  sessionStorage.setItem(flowKey(flow.verificationId), JSON.stringify({
-    expiresAt: flow.expiresAt,
-    resendAt: flow.resendAt,
-  }))
+  sessionStorage.setItem(flowKey(flow.verificationId), JSON.stringify({ expiresAt: flow.expiresAt, resendAt: flow.resendAt }))
 }
 
 export function loadVerificationTiming(verificationId: string): VerificationTiming | null {
@@ -127,74 +121,74 @@ export function clearVerificationTiming(verificationId: string) {
   }
 }
 
-function load(): Persisted | null {
+/** Erase any pre-cookie persisted auth. Called unconditionally on startup. */
+export function eraseLegacyAuthStorage() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-    const saved = JSON.parse(raw) as Persisted
-    if (isActiveSession(saved)) return saved
-    localStorage.removeItem(STORAGE_KEY)
-    return null
+    localStorage.removeItem(LEGACY_STORAGE_KEY)
   } catch {
-    localStorage.removeItem(STORAGE_KEY)
-    return null
+    // storage may be unavailable; nothing to erase
   }
 }
 
+let coordinator: BrowserSessionCoordinator<BrowserSession> | null = null
+
+/** Test-only: drop the module coordinator so suites do not leak state across cases. */
+export function __resetAuthCoordinator() {
+  coordinator?.close()
+  coordinator = null
+}
+
+function csrfHeaders(): Record<string, string> {
+  const token = readWebCsrfToken()
+  return token ? { 'X-CSRF-Token': token } : {}
+}
+
 export const useAuthStore = defineStore('auth', {
-  state: () => {
-    const saved = load()
-    return {
-      user: saved?.user ?? null,
-      accessToken: saved?.accessToken ?? null,
-      refreshToken: saved?.refreshToken ?? null,
-      // Raw setup ticket is deliberately memory-only. Never persist this state.
-      passwordSetupTicket: null as string | null,
-      passwordSetupExpiresAt: null as string | null,
-    }
-  },
+  state: () => ({
+    user: null as SessionUser | null,
+    accessToken: null as string | null,
+    accessExpiresAt: null as string | null,
+    /** True once the startup restore attempt has resolved (guards the router). */
+    restored: false,
+    // Raw setup ticket is deliberately memory-only. Never persist this state.
+    passwordSetupTicket: null as string | null,
+    passwordSetupExpiresAt: null as string | null,
+  }),
   getters: {
     isAuthenticated: (s) => Boolean(s.accessToken && s.user),
     role: (s) => s.user?.role ?? null,
   },
   actions: {
-    persist() {
-      if (this.user && this.accessToken && this.refreshToken) {
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({ user: this.user, accessToken: this.accessToken, refreshToken: this.refreshToken }),
-        )
-      } else {
-        localStorage.removeItem(STORAGE_KEY)
-      }
-    },
-    setSession(r: AuthResponse) {
-      if (!isActiveSession(r)) throw new Error('Resposta de autenticação inválida')
+    setSession(r: BrowserSession) {
+      if (!isBrowserSession(r)) throw new Error('Resposta de autenticação inválida')
       this.user = r.user
       this.accessToken = r.accessToken
-      this.refreshToken = r.refreshToken
-      this.persist()
+      this.accessExpiresAt = r.accessExpiresAt
     },
-    async replaceSession(r: AuthResponse) {
+    async replaceSession(r: BrowserSession) {
       if (this.user && (this.user.id !== r.user.id || this.user.role !== r.user.role)) {
         await disableAllWebPushRegistrations().catch(() => undefined)
-        this.clear()
       }
       this.setSession(r)
+      coordinator?.broadcastLogin(r)
     },
-    clear() {
+    /** Apply session state broadcast by another tab (no HTTP). */
+    applyRemote(state: BrowserSession | null) {
+      if (state && isBrowserSession(state)) this.setSession(state)
+      else this.clearMemory()
+    },
+    clearMemory() {
       this.user = null
       this.accessToken = null
-      this.refreshToken = null
+      this.accessExpiresAt = null
       this.clearPasswordSetup()
-      this.persist()
     },
     clearPasswordSetup() {
       this.passwordSetupTicket = null
       this.passwordSetupExpiresAt = null
     },
     async login(email: string, password: string, turnstileToken?: string) {
-      const r = await api<AuthResponse>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, turnstileToken }) })
+      const r = await api<BrowserSession>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, turnstileToken }) })
       await this.replaceSession(r)
     },
     async registerCustomer(input: { name: string; phone?: string; email: string; password: string; acceptedTerms: boolean; turnstileToken: string; acceptPasswordRisk?: boolean }) {
@@ -211,9 +205,7 @@ export const useAuthStore = defineStore('auth', {
         method: 'POST', body: JSON.stringify({ verificationId, code }),
       }))
       if (result.kind === 'CUSTOMER_SESSION') {
-        if (result.user.role !== 'CUSTOMER') {
-          throw new Error('Resposta de autenticação inválida')
-        }
+        if (result.user.role !== 'CUSTOMER') throw new Error('Resposta de autenticação inválida')
         await this.replaceSession(result)
       } else if (result.kind === 'PASSWORD_SETUP_REQUIRED') {
         this.passwordSetupTicket = result.passwordSetupTicket
@@ -223,29 +215,17 @@ export const useAuthStore = defineStore('auth', {
       return result
     },
     async setupInitialPassword(newPassword: string, acceptPasswordRisk = false): Promise<void> {
-      const expiresAt = this.passwordSetupExpiresAt
-        ? Date.parse(this.passwordSetupExpiresAt)
-        : Number.NaN
-      if (
-        !this.passwordSetupTicket
-        || !Number.isFinite(expiresAt)
-        || expiresAt <= Date.now()
-      ) {
+      const expiresAt = this.passwordSetupExpiresAt ? Date.parse(this.passwordSetupExpiresAt) : Number.NaN
+      if (!this.passwordSetupTicket || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
         this.clearPasswordSetup()
         throw new Error('Fluxo inválido ou expirado.')
       }
       const normalizedPassword = normalizePassword(newPassword)
       const passwordLength = passwordCodePointLength(normalizedPassword)
-      if (passwordLength < 15 || passwordLength > 128) {
-        throw new Error('Senha deve ter de 15 a 128 caracteres.')
-      }
+      if (passwordLength < 15 || passwordLength > 128) throw new Error('Senha deve ter de 15 a 128 caracteres.')
       await api<void>('/auth/password-setup', {
         method: 'POST',
-        body: JSON.stringify({
-          passwordSetupTicket: this.passwordSetupTicket,
-          newPassword: normalizedPassword,
-          acceptPasswordRisk,
-        }),
+        body: JSON.stringify({ passwordSetupTicket: this.passwordSetupTicket, newPassword: normalizedPassword, acceptPasswordRisk }),
       })
       this.clearPasswordSetup()
     },
@@ -259,44 +239,58 @@ export const useAuthStore = defineStore('auth', {
     async updateContactPhone(phone: string | null) {
       if (!this.user || this.user.role !== 'CUSTOMER') throw new Error('Sessão de cliente necessária')
       const response = await api<{ phone: string | null }>('/auth/me/contact', {
-        method: 'PATCH',
-        body: JSON.stringify({ phone }),
+        method: 'PATCH', headers: csrfHeaders(), body: JSON.stringify({ phone }),
       })
       this.user = { ...this.user, phone: response.phone }
-      this.persist()
       return response.phone
     },
+    /** Single refresh attempt via the multi-tab coordinator. */
     async tryRefresh(): Promise<boolean> {
-      if (!this.refreshToken) return false
-      if (refreshInFlight) return refreshInFlight
-      refreshInFlight = (async () => {
-        try {
-          const r = await api<AuthResponse>('/auth/refresh', {
-            method: 'POST',
-            body: JSON.stringify({ refreshToken: this.refreshToken }),
-          })
-          this.setSession(r)
-          return true
-        } catch {
-          this.clear()
-          return false
-        } finally {
-          refreshInFlight = null
-        }
-      })()
-      return refreshInFlight
+      if (!coordinator) return this.requestRefresh().then((o) => o.status === 'refreshed')
+      return coordinator.refresh()
+    },
+    /** The coordinator's refresh worker: cookie rotation with an exact {} body + CSRF. */
+    async requestRefresh(): Promise<{ status: 'refreshed'; state: BrowserSession } | { status: 'concurrent' } | { status: 'unauthenticated' }> {
+      try {
+        const r = await api<BrowserSession>('/auth/refresh', { method: 'POST', headers: csrfHeaders(), body: JSON.stringify({}) })
+        this.setSession(r)
+        return { status: 'refreshed', state: r }
+      } catch (error) {
+        if ((error as ApiError).status === 409) return { status: 'concurrent' }
+        this.clearMemory()
+        return { status: 'unauthenticated' }
+      }
+    },
+    /** Startup restore: one refresh attempt so an authenticated reload skips the login redirect. */
+    async restore(): Promise<void> {
+      await this.requestRefresh().catch(() => undefined)
+      this.restored = true
     },
     async logout() {
-      const rt = this.refreshToken
       await disableAllWebPushRegistrations().catch(() => undefined)
-      if (rt) await api('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken: rt }) }).catch(() => {})
-      this.clear()
+      // Confirmed server revocation before clearing local memory.
+      await api('/auth/logout', { method: 'POST', headers: csrfHeaders() }).catch(() => {})
+      this.clearMemory()
+      coordinator?.broadcastLogout()
     },
   },
 })
 
-/** Liga o store ao api client (chamar 1x no main.ts após createPinia). */
+/** Wire the store to the API client and the multi-tab coordinator (call once in main.ts). */
 export function wireAuthToApi() {
   const store = useAuthStore()
+  const locks = typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined
+  const createChannel = typeof BroadcastChannel !== 'undefined'
+    ? (name: string) => new BroadcastChannel(name) as unknown as BroadcastChannelLike
+    : undefined
+  coordinator = createBrowserSessionCoordinator<BrowserSession>({
+    channelName: 'delivery.web.session',
+    lockName: 'delivery.web.refresh',
+    requestRefresh: () => store.requestRefresh(),
+    applyRemoteState: (state) => store.applyRemote(state),
+    locks,
+    createChannel,
+  })
+  coordinator.open()
   setTokenProvider({ getAccessToken: () => store.accessToken, tryRefresh: () => store.tryRefresh() })
 }

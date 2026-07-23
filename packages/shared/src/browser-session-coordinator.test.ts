@@ -13,7 +13,7 @@ function makeBus() {
   class FakeChannel implements BroadcastChannelLike {
     onmessage: ((event: { data: unknown }) => void) | null = null
     closed = false
-    constructor() { channels.push(this) }
+    constructor(readonly name: string) { channels.push(this) }
     postMessage(message: unknown) {
       for (const other of channels) {
         if (other !== this && !other.closed) other.onmessage?.({ data: message })
@@ -21,7 +21,7 @@ function makeBus() {
     }
     close() { this.closed = true }
   }
-  return { create: (_name: string) => new FakeChannel() }
+  return { create: (name: string) => new FakeChannel(name) }
 }
 
 const immediateLocks = {

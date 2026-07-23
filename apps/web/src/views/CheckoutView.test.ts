@@ -35,7 +35,7 @@ function button(wrapper: VueWrapper, label: string) {
 
 function apiMock(contactStatus = 200) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = new URL(String(input)).pathname
+    const path = new URL(String(input), 'http://localhost').pathname
     const method = init?.method ?? 'GET'
     if (path === '/me/addresses') {
       return new Response(JSON.stringify([{
@@ -60,14 +60,14 @@ function apiMock(contactStatus = 200) {
 
 function orderBodies(fetchMock: ReturnType<typeof apiMock>) {
   return fetchMock.mock.calls
-    .filter(([input, init]) => new URL(String(input)).pathname === '/orders' && init?.method === 'POST')
+    .filter(([input, init]) => new URL(String(input), 'http://localhost').pathname === '/orders' && init?.method === 'POST')
     .map(([, init]) => JSON.parse(String(init?.body)) as { idempotencyKey: string })
 }
 
 async function mountCheckout(fetchMock: ReturnType<typeof apiMock>) {
   vi.stubGlobal('fetch', fetchMock)
   const auth = useAuthStore()
-  auth.setSession({ user: { ...customer }, accessToken: 'access', refreshToken: 'refresh' })
+  auth.setSession({ user: { ...customer }, accessToken: 'access', accessExpiresAt: new Date(Date.now() + 300_000).toISOString() })
   const cart = useCartStore()
   cart.$patch({
     storeSlug: 'store-1',
@@ -100,7 +100,7 @@ describe('CheckoutView optional contact prompt', () => {
     await button(wrapper, 'Confirmar pedido').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="contact-prompt"]').exists()).toBe(true)
-    expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input)).pathname === '/orders' && init?.method === 'POST')).toBe(false)
+    expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input), 'http://localhost').pathname === '/orders' && init?.method === 'POST')).toBe(false)
 
     await button(wrapper, 'Agora não').trigger('click')
     await flushPromises()
@@ -117,8 +117,9 @@ describe('CheckoutView optional contact prompt', () => {
     await flushPromises()
 
     expect(auth.user?.phone).toBe('44999998888')
-    expect(JSON.parse(localStorage.getItem('delivery.auth')!).user.phone).toBe('44999998888')
-    const contactCall = fetchMock.mock.calls.find(([input]) => new URL(String(input)).pathname === '/auth/me/contact')
+    // Session is memory-only now — the updated phone must NOT be persisted to storage.
+    expect(localStorage.getItem('delivery.auth')).toBeNull()
+    const contactCall = fetchMock.mock.calls.find(([input]) => new URL(String(input), 'http://localhost').pathname === '/auth/me/contact')
     expect(JSON.parse(String(contactCall?.[1]?.body))).toEqual({ phone: '(44) 99999-8888' })
     expect(replace).toHaveBeenCalledWith('/pedido/order-1')
   })
@@ -134,7 +135,7 @@ describe('CheckoutView optional contact prompt', () => {
     expect(wrapper.text()).toContain('Serviço indisponível')
     expect(replace).not.toHaveBeenCalled()
     expect(auth.user?.phone).toBeNull()
-    expect(JSON.parse(localStorage.getItem('delivery.auth')!).user.phone).toBeNull()
+    expect(localStorage.getItem('delivery.auth')).toBeNull()
 
     await button(wrapper, 'Continuar sem telefone').trigger('click')
     await flushPromises()
@@ -151,7 +152,7 @@ describe('CheckoutView optional contact prompt', () => {
     await button(wrapper, 'Agora não').trigger('click')
     await flushPromises()
 
-    expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input)).pathname === '/orders' && init?.method === 'POST')).toBe(false)
+    expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input), 'http://localhost').pathname === '/orders' && init?.method === 'POST')).toBe(false)
     expect(replace).not.toHaveBeenCalled()
   })
 
@@ -166,7 +167,7 @@ describe('CheckoutView optional contact prompt', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Preencha os dados do cartão')
-    expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input)).pathname === '/orders' && init?.method === 'POST')).toBe(false)
+    expect(fetchMock.mock.calls.some(([input, init]) => new URL(String(input), 'http://localhost').pathname === '/orders' && init?.method === 'POST')).toBe(false)
     expect(replace).not.toHaveBeenCalled()
   })
 
@@ -175,7 +176,7 @@ describe('CheckoutView optional contact prompt', () => {
     const originalFetch = fetchMock.getMockImplementation()!
     let orderCalls = 0
     fetchMock.mockImplementation(async (input, init) => {
-      const path = new URL(String(input)).pathname
+      const path = new URL(String(input), 'http://localhost').pathname
       if (path === '/orders' && init?.method === 'POST') {
         orderCalls += 1
         if (orderCalls === 1) {
@@ -207,7 +208,7 @@ describe('CheckoutView optional contact prompt', () => {
     const originalFetch = fetchMock.getMockImplementation()!
     let orderCalls = 0
     fetchMock.mockImplementation(async (input, init) => {
-      const path = new URL(String(input)).pathname
+      const path = new URL(String(input), 'http://localhost').pathname
       if (path === '/orders' && init?.method === 'POST') {
         orderCalls += 1
         if (orderCalls === 1) throw new TypeError('network unavailable')

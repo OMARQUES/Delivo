@@ -10,7 +10,7 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {} }),
 }))
 
-const tokens = { accessToken: 'acc-1', refreshToken: 'ref-1' }
+const tokens = { accessToken: 'acc-1', accessExpiresAt: new Date(Date.now() + 300_000).toISOString() }
 const user = { id: 'u1', name: 'Ana', role: 'CUSTOMER', status: 'ACTIVE', phone: '44', email: 'ana@email.com' }
 
 beforeEach(() => {

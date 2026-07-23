@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import VerifyEmailView from './VerifyEmailView.vue'
+import { useAuthStore } from '../stores/auth'
 
 const routeState = vi.hoisted(() => ({ query: { id: '' } }))
 const replace = vi.hoisted(() => vi.fn())
@@ -58,7 +59,7 @@ describe('VerifyEmailView', () => {
         { status: 400 },
       ))
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        kind: 'CUSTOMER_SESSION', user, accessToken: 'access', refreshToken: 'refresh',
+        kind: 'CUSTOMER_SESSION', user, accessToken: 'access', accessExpiresAt: new Date(Date.now() + 300_000).toISOString(),
       }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mountView()
@@ -75,10 +76,12 @@ describe('VerifyEmailView', () => {
     await code.setValue('654321')
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
-    expect(localStorage.getItem('delivery.auth')).toContain('access')
+    // Session lives only in memory — nothing is persisted to storage.
+    expect(useAuthStore().isAuthenticated).toBe(true)
+    expect(localStorage.getItem('delivery.auth')).toBeNull()
     expect(sessionStorage.getItem(`delivery.auth.verification.${verificationId}`)).toBeNull()
     expect(replace).toHaveBeenCalledWith('/')
-    expect(localStorage.getItem('delivery.auth')).not.toContain('654321')
+    expect(JSON.stringify(localStorage)).not.toContain('654321')
   })
 
   it('handles adaptive Turnstile resend and stores only public timing', async () => {

@@ -21,7 +21,6 @@ describe('route guards', () => {
     auth.$patch({
       user: { id: 'u', name: 'A', role: 'CUSTOMER', status: 'ACTIVE', phone: null, email: 'customer@example.test' },
       accessToken: 'a',
-      refreshToken: 'r',
     })
     await router.push('/admin')
     expect(router.currentRoute.value.name).toBe('home')
@@ -45,7 +44,6 @@ describe('route guards', () => {
     auth.$patch({
       user: { id: 's', name: 'Loja', role: 'STORE', status: 'ACTIVE', phone: null, email: 'store@example.test' },
       accessToken: 'a',
-      refreshToken: 'r',
     })
     await router.push('/loja/financeiro')
     expect(router.currentRoute.value.name).toBe('store-finance')
@@ -53,7 +51,6 @@ describe('route guards', () => {
     auth.$patch({
       user: { id: 'a', name: 'Admin', role: 'ADMIN', status: 'ACTIVE', phone: null, email: 'admin@example.test' },
       accessToken: 'a',
-      refreshToken: 'r',
     })
     await router.push('/admin/financeiro')
     expect(router.currentRoute.value.name).toBe('admin-finance')
@@ -63,14 +60,14 @@ describe('route guards', () => {
     const auth = useAuthStore()
     auth.$patch({
       user: { id: 'c', name: 'Cliente', role: 'CUSTOMER', status: 'ACTIVE', phone: null, email: 'customer@example.test' },
-      accessToken: 'a', refreshToken: 'r',
+      accessToken: 'a',
     })
     await router.push('/pedido/00000000-0000-4000-8000-000000000001/conversas')
     expect(router.currentRoute.value.name).toBe('order-conversations')
     await router.push('/loja/pedidos/00000000-0000-4000-8000-000000000001/conversas')
     expect(router.currentRoute.value.name).toBe('home')
 
-    auth.$patch({ user: { ...auth.user!, role: 'ADMIN' }, accessToken: 'a', refreshToken: 'r' })
+    auth.$patch({ user: { ...auth.user!, role: 'ADMIN' }, accessToken: 'a' })
     await router.push('/admin/atendimentos')
     expect(router.currentRoute.value.name).toBe('admin-support')
   })

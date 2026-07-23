@@ -29,8 +29,9 @@ describe('api errors', () => {
 
     await api('/health', { credentials: 'omit' })
 
+    // Same-origin relative base — no VITE_API_URL. `credentials: include` always wins.
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://localhost:8787/health',
+      '/health',
       expect.objectContaining({ credentials: 'include' }),
     )
   })
