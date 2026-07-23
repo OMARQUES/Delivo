@@ -1,9 +1,12 @@
 # Secure Browser Session Lifecycle Design
 
 **Task:** `SEC-SESSIONS-01`
-**Status:** Approved design; implementation plan pending
+**Status:** Approved design; executable implementation plan ready
 **Date:** 2026-07-22
 **Scope:** browser sessions for Web (Customer, Store, Admin) and Driver
+
+**Implementation plan:**
+[`2026-07-22-secure-session-lifecycle.md`](../plans/2026-07-22-secure-session-lifecycle.md)
 
 ## 1. Goal
 
@@ -449,7 +452,8 @@ An isolated bounded cron stage performs idempotent cleanup in dependency order:
 
 1. expired step-up grants;
 2. refresh-token hashes more than 7 days beyond family absolute expiry;
-3. revoked/expired session rows older than 30 days, after dependent rows are gone;
+3. revoked/expired session rows at least 30 days old and only after dependent
+   refresh hashes have completed their absolute-expiry-plus-seven-day window;
 4. existing identity security events older than 90 days.
 
 The stage uses bounded batches and does not block email, Push, payment or incident

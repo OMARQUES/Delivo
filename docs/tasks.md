@@ -1299,6 +1299,13 @@ Cloudflare RPC entrypoints (`WebBrowserApi`, `DriverBrowserApi`); this supersede
 earlier interim HMAC-gateway idea because the binding capability is a smaller,
 unforgeable boundary with no additional shared secret.
 
+**Executable implementation plan:**
+[`2026-07-22-secure-session-lifecycle.md`](superpowers/plans/2026-07-22-secure-session-lifecycle.md).
+The plan is written for an agent with no chat history, mandates an isolated
+`feat/secure-session-lifecycle` worktree, inline execution without subagents,
+task-level TDD/review/commits, migration-from-zero, full local gates and a strict
+external-action boundary. `READY` authorizes neither implementation nor deployment.
+
 **Approved decisions:** 5-minute memory-only access token; refresh only in distinct
 Web/Driver `__Host-*; Secure; HttpOnly; SameSite=Strict; Path=/` cookies; hashed
 session-bound CSRF token plus exact Origin/Referer and Fetch Metadata validation;
@@ -1342,8 +1349,9 @@ authorization.
       and authorized multi-browser local/staging smokes pass before `DONE`.
 
 **Verification still required:** no implementation is authorized or present. The
-executable implementation plan, isolated branch/worktree commits, automated gate,
-cookie-jar evidence and separately authorized staging browser smoke remain required.
+isolated branch/worktree commits, migration-from-zero, automated gate, sanitized
+local cookie/browser evidence and separately authorized staging browser smoke remain
+required.
 
 ### SEC-PROVIDER-LIMITS-01 — External call budgets and deadlines
 
