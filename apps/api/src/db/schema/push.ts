@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
-import { boolean, check, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { boolean, check, foreignKey, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { PUSH_CLIENTS } from '@delivery/shared'
+import { authSessions } from './auth-sessions'
 import { orders } from './orders'
 import { users } from './users'
 
@@ -12,6 +13,8 @@ export const pushTargetKind = pgEnum('push_target_kind', ['FCM_FID'])
 export const pushDevices = pgTable('push_devices', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  // SEC-SESSIONS-01: every device is bound to the owning auth session.
+  sessionId: uuid('session_id').notNull(),
   client: pushClient('client').notNull(),
   installationId: text('installation_id').notNull(),
   targetKind: pushTargetKind('target_kind').notNull().default('FCM_FID'),
@@ -27,6 +30,11 @@ export const pushDevices = pgTable('push_devices', {
   uniqueIndex('push_devices_user_installation_unique').on(t.userId, t.installationId),
   uniqueIndex('push_devices_target_unique').on(t.targetId).where(sql`${t.targetId} is not null`),
   check('push_devices_enabled_target_check', sql`not ${t.enabled} or ${t.targetId} is not null`),
+  foreignKey({
+    columns: [t.sessionId, t.userId],
+    foreignColumns: [authSessions.id, authSessions.userId],
+    name: 'push_devices_session_fk',
+  }).onDelete('cascade'),
 ])
 
 export const pushOutbox = pgTable('push_outbox', {

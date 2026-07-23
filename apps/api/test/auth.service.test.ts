@@ -192,12 +192,25 @@ describe('loginUser', () => {
 })
 
 describe('refresh rotation', () => {
-  it('rotates: old token single-use, reuse kills family', async () => {
+  it('rotates single-use with a 5s concurrency grace, then replay kills the family', async () => {
     const r = await createVerifiedTestAccount(testDb, ana, SECRET)
     const rotated = await rotateRefreshToken(testDb, r.refreshToken!, SECRET)
     expect(rotated.refreshToken).not.toBe(r.refreshToken)
-    await expect(rotateRefreshToken(testDb, r.refreshToken!, SECRET)).rejects.toThrow(AuthError)
-    await expect(rotateRefreshToken(testDb, rotated.refreshToken, SECRET)).rejects.toThrow(AuthError)
+
+    // Reusing the just-consumed token inside the grace window is a benign multi-tab
+    // race: REFRESH_CONCURRENT, no mutation, and the successor stays valid.
+    await expect(rotateRefreshToken(testDb, r.refreshToken!, SECRET))
+      .rejects.toMatchObject({ status: 409, code: 'REFRESH_CONCURRENT' })
+    const rotated2 = await rotateRefreshToken(testDb, rotated.refreshToken, SECRET)
+    expect(rotated2.refreshToken).not.toBe(rotated.refreshToken)
+
+    // Reusing a consumed token after the grace window is a replay: revoke the family,
+    // invalidating even the current successor.
+    const later = new Date(Date.now() + 10_000)
+    await expect(rotateRefreshToken(testDb, r.refreshToken!, SECRET, later))
+      .rejects.toMatchObject({ status: 401 })
+    await expect(rotateRefreshToken(testDb, rotated2.refreshToken, SECRET, later))
+      .rejects.toMatchObject({ status: 401 })
   })
 
   it('revoke kills the family', async () => {

@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
-import { registerPushDevice } from '../src/push/device.service'
+import { closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, testDb, truncateAll, registerTestPushDevice } from './helpers/test-db'
 import { pushOutbox, users } from '../src/db/schema'
 import { createCategory, createProduct } from '../src/services/catalog.service'
 import { updateStore } from '../src/services/store.service'
@@ -45,13 +44,13 @@ beforeEach(async () => {
     role: 'DRIVER', acceptedTerms: true,
   }, 'secret')).user.id
   await testDb.update(users).set({ status: 'ACTIVE' }).where(eq(users.id, driverId))
-  await registerPushDevice(testDb, customerId, 'CUSTOMER', {
+  await registerTestPushDevice(testDb, customerId, 'CUSTOMER', {
     installationId: 'customer-browser', client: 'CUSTOMER_WEB', fid: 'fid_customer_push_abcdefgh',
   })
-  await registerPushDevice(testDb, ownerId, 'STORE', {
+  await registerTestPushDevice(testDb, ownerId, 'STORE', {
     installationId: 'store-browser', client: 'STORE_WEB', fid: 'fid_store_push_abcdefghijk',
   })
-  await registerPushDevice(testDb, driverId, 'DRIVER', {
+  await registerTestPushDevice(testDb, driverId, 'DRIVER', {
     installationId: 'driver-browser', client: 'DRIVER_WEB', fid: 'fid_driver_push_abcdefghij',
   })
   addressId = (await createAddress(testDb, customerId, {

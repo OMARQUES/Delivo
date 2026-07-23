@@ -4,13 +4,13 @@ import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
 import * as schema from '../src/db/schema'
 import { pushDevices, pushOutbox } from '../src/db/schema'
-import { registerPushDevice } from '../src/push/device.service'
 import {
   closeTestDb,
   createActiveStoreTestFixture,
   migrateTestDb,
   testDb,
   truncateAll,
+  registerTestPushDevice,
 } from './helpers/test-db'
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/delivery_test'
@@ -46,8 +46,8 @@ describe('push FID ownership concurrency', () => {
     const fid = 'fid_shared_concurrent_01'
 
     const results = await Promise.all([
-      registerPushDevice(dbA, first.ownerUserId, 'STORE', { installationId: 'browser-first', client: 'STORE_WEB', fid }),
-      registerPushDevice(dbB, second.ownerUserId, 'STORE', { installationId: 'browser-second', client: 'STORE_WEB', fid }),
+      registerTestPushDevice(dbA, first.ownerUserId, 'STORE', { installationId: 'browser-first', client: 'STORE_WEB', fid }),
+      registerTestPushDevice(dbB, second.ownerUserId, 'STORE', { installationId: 'browser-second', client: 'STORE_WEB', fid }),
     ])
 
     expect(results).toHaveLength(2)
@@ -64,10 +64,10 @@ describe('push FID ownership concurrency', () => {
 
   it('releases old target on rotation while retaining the installation row', async () => {
     const owner = await store('rotation')
-    const first = await registerPushDevice(testDb, owner.ownerUserId, 'STORE', {
+    const first = await registerTestPushDevice(testDb, owner.ownerUserId, 'STORE', {
       installationId: 'browser-rotation', client: 'STORE_WEB', fid: 'fid_rotation_old_01',
     })
-    const second = await registerPushDevice(testDb, owner.ownerUserId, 'STORE', {
+    const second = await registerTestPushDevice(testDb, owner.ownerUserId, 'STORE', {
       installationId: 'browser-rotation', client: 'STORE_WEB', fid: 'fid_rotation_new_01',
     })
     expect(second.id).toBe(first.id)
@@ -78,18 +78,18 @@ describe('push FID ownership concurrency', () => {
 
   it('serializes concurrent cross-rotation without deadlock or duplicate ownership', async () => {
     const [first, second] = await Promise.all([store('cross-first'), store('cross-second')])
-    await registerPushDevice(testDb, first.ownerUserId, 'STORE', {
+    await registerTestPushDevice(testDb, first.ownerUserId, 'STORE', {
       installationId: 'browser-cross-first', client: 'STORE_WEB', fid: 'fid_cross_first_01',
     })
-    await registerPushDevice(testDb, second.ownerUserId, 'STORE', {
+    await registerTestPushDevice(testDb, second.ownerUserId, 'STORE', {
       installationId: 'browser-cross-second', client: 'STORE_WEB', fid: 'fid_cross_second_01',
     })
 
     await Promise.all([
-      registerPushDevice(dbA, first.ownerUserId, 'STORE', {
+      registerTestPushDevice(dbA, first.ownerUserId, 'STORE', {
         installationId: 'browser-cross-first', client: 'STORE_WEB', fid: 'fid_cross_second_01',
       }),
-      registerPushDevice(dbB, second.ownerUserId, 'STORE', {
+      registerTestPushDevice(dbB, second.ownerUserId, 'STORE', {
         installationId: 'browser-cross-second', client: 'STORE_WEB', fid: 'fid_cross_first_01',
       }),
     ])
@@ -102,7 +102,7 @@ describe('push FID ownership concurrency', () => {
   it('disables old-owner queued work when a FID moves accounts', async () => {
     const [first, second] = await Promise.all([store('account-a'), store('account-b')])
     const fid = 'fid_account_switch_01'
-    const device = await registerPushDevice(testDb, first.ownerUserId, 'STORE', {
+    const device = await registerTestPushDevice(testDb, first.ownerUserId, 'STORE', {
       installationId: 'browser-account-a', client: 'STORE_WEB', fid,
     })
     await testDb.insert(pushOutbox).values({
@@ -113,7 +113,7 @@ describe('push FID ownership concurrency', () => {
       reasonCode: 'CUSTOMER_FAST',
     })
 
-    await registerPushDevice(testDb, second.ownerUserId, 'STORE', {
+    await registerTestPushDevice(testDb, second.ownerUserId, 'STORE', {
       installationId: 'browser-account-b', client: 'STORE_WEB', fid,
     })
 

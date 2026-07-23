@@ -28,7 +28,11 @@ pushRoutes.openapi(createRoute({
   responses: { 201: { description: 'Dispositivo registrado', content: { 'application/json': { schema: Out } } } },
 }), async (c) => {
   const auth = c.get('auth')!
-  return c.json(await registerPushDevice(c.get('db'), auth.sub, auth.role, c.req.valid('json')).catch(rethrow), 201)
+  return c.json(
+    await registerPushDevice(c.get('db'), auth.sub, auth.role, auth.sessionId, auth.clientKind, c.req.valid('json'))
+      .catch(rethrow),
+    201,
+  )
 })
 
 pushRoutes.openapi(createRoute({

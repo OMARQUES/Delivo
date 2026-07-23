@@ -54,6 +54,10 @@ export const POLICIES = Object.freeze({
   loginFailureIdentity15Minutes: policy({ scope: 'login-failure-identity-15m', subjectKind: 'identity', limit: 5, windowMs: 15 * MINUTE, retentionMs: HOUR }),
   loginFailureIdentityHour: policy({ scope: 'login-failure-identity-hour', subjectKind: 'identity', limit: 10, windowMs: HOUR, retentionMs: DAY, cooldownMs: 15 * MINUTE }),
 
+  // SEC-SESSIONS-01: authenticated step-up attempts per session/user. Counts every
+  // attempt so brute force of the current password is bounded; recent-auth bypass keeps
+  // legitimate frequency far below this.
+  stepUpFailureSession10Minutes: policy({ scope: 'stepup-session-10m', subjectKind: 'opaque', limit: 5, windowMs: 10 * MINUTE, retentionMs: HOUR, cooldownMs: 10 * MINUTE }),
   refreshFingerprint10Minutes: policy({ scope: 'refresh-fingerprint-10m', subjectKind: 'opaque', limit: 10, windowMs: 10 * MINUTE, retentionMs: HOUR }),
   refreshIp10Minutes: policy({ scope: 'refresh-ip-10m', subjectKind: 'opaque', limit: 60, windowMs: 10 * MINUTE, retentionMs: HOUR }),
 

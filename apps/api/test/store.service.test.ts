@@ -1,8 +1,7 @@
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { pushDevices, pushOutbox, stores } from '../src/db/schema'
-import { registerPushDevice } from '../src/push/device.service'
-import { createActiveStoreTestFixture, type StoreFixtureInput, migrateTestDb, truncateAll, testDb, closeTestDb } from './helpers/test-db'
+import { createActiveStoreTestFixture, type StoreFixtureInput, migrateTestDb, truncateAll, testDb, closeTestDb, registerTestPushDevice } from './helpers/test-db'
 import {
   getStoreByOwner, getStoreBySlug, listPublicStores,
   setStoreSecurityStatus, updateStore, StoreError,
@@ -81,7 +80,7 @@ describe('setStoreSecurityStatus', () => {
 
   it('suspension and closure revoke store FIDs and queued work without reactivation', async () => {
     const store = await createActiveStoreTestFixture(input)
-    const device = await registerPushDevice(testDb, store.ownerUserId, 'STORE', {
+    const device = await registerTestPushDevice(testDb, store.ownerUserId, 'STORE', {
       installationId: 'suspended-store-device',
       client: 'STORE_WEB',
       fid: 'fid_suspended_store_01',

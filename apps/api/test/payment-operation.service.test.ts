@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq, inArray } from 'drizzle-orm'
-import { createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb, type StoreFixtureInput } from './helpers/test-db'
+import { createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb, type StoreFixtureInput, registerTestPushDevice } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
 import { payments, paymentOperations, orders, pushOutbox } from '../src/db/schema'
@@ -9,7 +9,6 @@ import { claimDueOperations, claimPaymentOperationById, enqueuePaymentOperation,
 import { processPaymentOperation } from '../src/payments/operation.service'
 import type { PaymentProvider, ProviderOrderSnapshot } from '../src/payments/provider'
 import { PaymentProviderError } from '../src/payments/provider'
-import { registerPushDevice } from '../src/push/device.service'
 
 const storeInput: StoreFixtureInput = { name: 'Pizzaria', slug: 'pizzaria', category: 'PIZZARIA', phone: '4433334444', city: 'C', addressText: 'Rua A, 1', lat: -23.55, lng: -51.9, owner: { name: 'João', email: 'joao@email.com', password: 'senha123' } }
 let customerId: string
@@ -21,7 +20,7 @@ beforeEach(async () => {
   const store = await createActiveStoreTestFixture(storeInput)
   await updateStore(testDb, store.id, { openingHours: Array.from({ length: 7 }, (_, dow) => ({ dow, open: '00:00', close: '23:59' })), deliveryFeeMode: 'FIXED', deliveryFixedFeeCents: 0, minOrderCents: 1000 })
   customerId = (await createVerifiedTestAccount(testDb, { name: 'Ana', phone: '44999998888', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, 'test-secret')).user.id
-  await registerPushDevice(testDb, customerId, 'CUSTOMER', {
+  await registerTestPushDevice(testDb, customerId, 'CUSTOMER', {
     installationId: 'operation-customer-browser', client: 'CUSTOMER_WEB', fid: 'fid_operation_customer_abcdefgh',
   })
   const category = await createCategory(testDb, store.id, { name: 'Pizzas' })

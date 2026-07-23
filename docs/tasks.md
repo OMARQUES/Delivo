@@ -1295,6 +1295,22 @@ with discarded staging data.
   typecheck clean; `git diff --check` clean. Legacy `RefreshSchema` in `auth.schema.ts`
   is intentionally left until Task 4 (its only consumer `routes/auth.ts` is rewritten
   there); the frozen empty `BrowserRefreshSchema` already exists in `session.schema.ts`.
+- Tasks 2+3+push-of-5 (MERGED by user decision on 2026-07-23, because Task 2's enforced
+  refresh→session FK and `push_devices.sessionId` NOT NULL cannot pass Task 2's own test
+  gate without the Task 3/5 writers): first-class `auth_sessions`, `session_step_up_grants`,
+  `refresh_tokens` generation + composite FK, `push_devices.sessionId` composite FK;
+  destructive dev migration `0051_secure_session_lifecycle` (deletes legacy
+  push_outbox/push_devices/refresh_tokens in dependency order — business data preserved);
+  5-minute access tokens; `session-lifecycle.service` (createBrowserSessionInTx with role/
+  client enforcement, immutable absolute + capped idle, deterministic least-active cap
+  eviction, central family/all-user revocation disabling bound Push + step-up grants);
+  generation-based rotation with a 5s concurrency grace and outside-grace replay family
+  revocation; session-first `resolveLivePrincipal`; `session-step-up.service` (password
+  step-up with per-session/user rate limit, single-use purpose/session/version-bound
+  grants); session-bound Push registration. Migration-from-zero + idempotent second run
+  proven on disposable `delivery_session_migration_test` (dropped after); full API suite
+  135 files / 1555 tests green; API typecheck + repo lint clean. Task 5's alerts/cleanup/
+  sensitive-change call-site centralization and the cookie/CSRF transport (Task 4) remain.
 
 **Objective:** extend atomic refresh rotation with bounded, user-visible session
 management and remove long-lived bearer material from script-readable browser

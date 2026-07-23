@@ -6,7 +6,7 @@ export type SessionDevice = {
   deviceClass: SessionDeviceClass
 }
 
-const UNKNOWN_DEVICE: SessionDevice = {
+export const UNKNOWN_SESSION_DEVICE: SessionDevice = {
   browserFamily: 'UNKNOWN',
   osFamily: 'UNKNOWN',
   deviceClass: 'UNKNOWN',
@@ -51,7 +51,7 @@ function bound<T extends string>(value: T): T {
  * User-Agent is never returned or stored; no fingerprinting dependency is used.
  */
 export function normalizeSessionDevice(userAgent: string | null | undefined): SessionDevice {
-  if (!userAgent || !userAgent.trim()) return { ...UNKNOWN_DEVICE }
+  if (!userAgent || !userAgent.trim()) return { ...UNKNOWN_SESSION_DEVICE }
   const ua = userAgent.toLowerCase()
   const osFamily = detectOs(ua)
   return {

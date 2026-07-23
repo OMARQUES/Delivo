@@ -2,9 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { and, eq } from 'drizzle-orm'
 import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb,
-  type StoreFixtureInput, testDb, truncateAll,
+  registerTestPushDevice, type StoreFixtureInput, testDb, truncateAll,
 } from './helpers/test-db'
-import { orderConversations, orders, pushDevices, pushOutbox } from '../src/db/schema'
+import { orderConversations, orders, pushOutbox } from '../src/db/schema'
 import { openSupportEscalation, sendChannelMessage, type CommActor } from '../src/services/order-communication.service'
 import { isPushStillRelevant, type PushOutboxRow } from '../src/push/relevance.service'
 import { buildPushPayload } from '../src/push/event-catalog'
@@ -39,8 +39,9 @@ beforeEach(async () => {
   customerActor = { userId: customerId, role: 'CUSTOMER', storeId: null }
   storeActor = { userId: storeOwnerId, role: 'STORE', storeId }
   driverActor = { userId: driverId, role: 'DRIVER', storeId: null }
+  const pushClientRole = { CUSTOMER_WEB: 'CUSTOMER', STORE_WEB: 'STORE', DRIVER_WEB: 'DRIVER', ADMIN_WEB: 'ADMIN' } as const
   for (const [userId, client] of [[customerId, 'CUSTOMER_WEB'], [storeOwnerId, 'STORE_WEB'], [driverId, 'DRIVER_WEB'], [adminId, 'ADMIN_WEB']] as const) {
-    await testDb.insert(pushDevices).values({ userId, client, installationId: `inst-${userId}`, targetId: `fid-${userId}` })
+    await registerTestPushDevice(testDb, userId, pushClientRole[client], { installationId: `inst-${userId}`, client, fid: `fid-${userId}` })
   }
 })
 afterAll(closeTestDb)

@@ -30,6 +30,11 @@ export function clientAllowsRole(client: BrowserClientKind, role: SessionRole): 
   return POLICY[client]?.[role] !== undefined
 }
 
+/** The single browser client kind that serves a given role. */
+export function browserClientForRole(role: SessionRole): BrowserClientKind {
+  return role === 'DRIVER' ? 'DRIVER_WEB' : 'WEB'
+}
+
 export function sessionPolicy(role: SessionRole, client: BrowserClientKind): SessionPolicy {
   const policy = POLICY[client]?.[role]
   if (!policy) {

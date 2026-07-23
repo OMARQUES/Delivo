@@ -8,6 +8,7 @@ import {
   type StoreFixtureInput,
   testDb,
   truncateAll,
+  registerTestPushDevice,
 } from './helpers/test-db'
 import { createAddress } from '../src/services/address.service'
 import { createCategory, createProduct } from '../src/services/catalog.service'
@@ -24,7 +25,6 @@ import {
   verifyAndCompleteCustomerHandoff,
 } from '../src/services/handoff-completion.service'
 import { deriveCustomerHandoffCode, resolveHandoffCodeSecret } from '../src/security/handoff-crypto'
-import { registerPushDevice } from '../src/push/device.service'
 import {
   handoffCodeAttempts,
   ledgerEntries,
@@ -73,7 +73,7 @@ beforeEach(async () => {
   addressId = (await createAddress(testDb, customerId, { addressText: 'Rua B, 22', lat: -23.56, lng: -51.9 })).id
   const cat = await createCategory(testDb, storeId, { name: 'Pizzas' })
   productId = (await createProduct(testDb, storeId, { categoryId: cat.id, name: 'Pizza', basePriceCents: 3000, isAvailable: true })).id
-  await registerPushDevice(testDb, customerId, 'CUSTOMER', { installationId: 'cust-browser', client: 'CUSTOMER_WEB', fid: 'fid_customer_completion_abcd' })
+  await registerTestPushDevice(testDb, customerId, 'CUSTOMER', { installationId: 'cust-browser', client: 'CUSTOMER_WEB', fid: 'fid_customer_completion_abcd' })
   const d = await createVerifiedTestAccount(testDb, { ...ana, name: 'Duda', phone: '44911111111', role: 'DRIVER' }, 'test-secret')
   driverId = d.user.id
   await testDb.update(users).set({ status: 'ACTIVE' }).where(eq(users.id, driverId))

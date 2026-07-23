@@ -73,6 +73,7 @@ describe('rate limit policies', () => {
       loginIp15Minutes: { scope: 'login-ip-15m', limit: 30, windowMs: 900_000, retentionMs: 3_600_000 },
       loginFailureIdentity15Minutes: { scope: 'login-failure-identity-15m', limit: 5, windowMs: 900_000, retentionMs: 3_600_000 },
       loginFailureIdentityHour: { scope: 'login-failure-identity-hour', limit: 10, windowMs: 3_600_000, retentionMs: 86_400_000, cooldownMs: 900_000 },
+      stepUpFailureSession10Minutes: { scope: 'stepup-session-10m', limit: 5, windowMs: 600_000, retentionMs: 3_600_000, cooldownMs: 600_000 },
       refreshFingerprint10Minutes: { scope: 'refresh-fingerprint-10m', limit: 10, windowMs: 600_000, retentionMs: 3_600_000 },
       refreshIp10Minutes: { scope: 'refresh-ip-10m', limit: 60, windowMs: 600_000, retentionMs: 3_600_000 },
       orderQuoteUserMinute: { scope: 'order-quote-user-minute', limit: 30, windowMs: 60_000, retentionMs: 3_600_000 },
@@ -117,7 +118,7 @@ describe('rate limit policies', () => {
         'loginFailureIdentity15Minutes',
         'loginFailureIdentityHour',
       ])
-    expect(Object.values(POLICIES).filter((value) => value.subjectKind === 'opaque')).toHaveLength(39)
+    expect(Object.values(POLICIES).filter((value) => value.subjectKind === 'opaque')).toHaveLength(40)
 
     expect(Object.isFrozen(POLICIES)).toBe(true)
     for (const policy of Object.values(POLICIES)) {

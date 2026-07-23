@@ -2,6 +2,7 @@ import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import type { PushClient } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import { pushDevices, pushOutbox } from '../db/schema'
+import { browserClientForRole, type BrowserClientKind, type SessionRole } from '../security/session-policy'
 
 export type RegisterPushDeviceInput = {
   installationId: string
@@ -17,6 +18,13 @@ const CLIENT_ROLE: Record<PushClient, 'CUSTOMER' | 'STORE' | 'DRIVER' | 'ADMIN'>
   STORE_WEB: 'STORE',
   DRIVER_WEB: 'DRIVER',
   ADMIN_WEB: 'ADMIN',
+}
+// Which browser session kind each push client may bind to.
+const PUSH_CLIENT_SESSION_KIND: Record<PushClient, BrowserClientKind> = {
+  CUSTOMER_WEB: 'WEB',
+  STORE_WEB: 'WEB',
+  ADMIN_WEB: 'WEB',
+  DRIVER_WEB: 'DRIVER_WEB',
 }
 
 export class PushDeviceError extends Error {
@@ -71,13 +79,37 @@ export async function disablePushDevicesForPrincipal(
   for (const device of devices) await disablePushDeviceTarget(tx, device.id, failureClass, now)
 }
 
+/** Disable every enabled device bound to any of the given sessions. */
+export async function disablePushDevicesForSessions(
+  tx: DbTransaction,
+  sessionIds: string[],
+  failureClass: string,
+  now = new Date(),
+) {
+  if (sessionIds.length === 0) return
+  const devices = await tx.select({ id: pushDevices.id }).from(pushDevices)
+    .where(and(inArray(pushDevices.sessionId, sessionIds), eq(pushDevices.enabled, true)))
+    .for('update')
+  for (const device of devices) await disablePushDeviceTarget(tx, device.id, failureClass, now)
+}
+
 export async function registerPushDevice(
   db: Db,
   userId: string,
   role: string,
+  sessionId: string,
+  clientKind: BrowserClientKind,
   rawInput: RegisterPushDeviceInput,
 ) {
   const input = validate(rawInput, role)
+  // SEC-SESSIONS-01: role, session client kind and push client must all agree, so a
+  // device can never bind to a session of the wrong kind.
+  if (browserClientForRole(role as SessionRole) !== clientKind) {
+    throw new PushDeviceError('Sessão incompatível com o perfil', 403)
+  }
+  if (PUSH_CLIENT_SESSION_KIND[input.client] !== clientKind) {
+    throw new PushDeviceError('Cliente push incompatível com a sessão', 403)
+  }
   const now = new Date()
   return db.transaction(async (tx) => {
     const installationLabel = `push-installation:${userId}:${input.installationId}`
@@ -107,6 +139,7 @@ export async function registerPushDevice(
 
     const [device] = await tx.insert(pushDevices).values({
       userId,
+      sessionId,
       client: input.client,
       installationId: input.installationId,
       targetKind: 'FCM_FID',
@@ -120,6 +153,8 @@ export async function registerPushDevice(
     }).onConflictDoUpdate({
       target: [pushDevices.userId, pushDevices.installationId],
       set: {
+        // Re-registration moves the same installation to the current session.
+        sessionId,
         client: input.client,
         targetKind: 'FCM_FID',
         targetId: input.fid,

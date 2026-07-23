@@ -2,11 +2,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { eq } from 'drizzle-orm'
 import type { Env } from '../src/env'
 import { orders, pushDevices, pushOutbox, users } from '../src/db/schema'
-import { registerPushDevice } from '../src/push/device.service'
 import { dispatchDuePushOutbox, enqueueOrderCancellationPush } from '../src/push/outbox.service'
 import { enqueuePushEvent } from '../src/push/enqueue.service'
 import type { PushPayload } from '../src/push/fcm-sender'
-import { closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
+import { closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, testDb, truncateAll, registerTestPushDevice } from './helpers/test-db'
 
 const env = { FIREBASE_PROJECT_ID: 'project', FIREBASE_SERVICE_ACCOUNT: '{}' } as unknown as Env
 
@@ -19,8 +18,8 @@ async function cancellationFixture() {
   const customer = await createVerifiedTestAccount(testDb, { name: 'Customer', email: `customer-${crypto.randomUUID()}@test.local`, phone: '44777777777', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, 'secret')
   const driver = await createVerifiedTestAccount(testDb, { name: 'Driver', email: `driver-${crypto.randomUUID()}@test.local`, phone: '44999999999', password: 'senha123', role: 'DRIVER', acceptedTerms: true }, 'secret')
   await testDb.update(users).set({ status: 'ACTIVE' }).where(eq(users.id, driver.user.id))
-  await registerPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'store_dispatch_01', client: 'STORE_WEB', fid: 'fid_store_dispatch_01' })
-  await registerPushDevice(testDb, driver.user.id, 'DRIVER', { installationId: 'driver_dispatch_01', client: 'DRIVER_WEB', fid: 'fid_driver_dispatch_01' })
+  await registerTestPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'store_dispatch_01', client: 'STORE_WEB', fid: 'fid_store_dispatch_01' })
+  await registerTestPushDevice(testDb, driver.user.id, 'DRIVER', { installationId: 'driver_dispatch_01', client: 'DRIVER_WEB', fid: 'fid_driver_dispatch_01' })
   const [order] = await testDb.insert(orders).values({ storeId: store.id, customerId: customer.user.id, fulfillment: 'DELIVERY', paymentMethod: 'CASH', subtotalCents: 1000, deliveryFeeCents: 500, totalCents: 1500, driverId: driver.user.id, idempotencyKey: crypto.randomUUID() }).returning({ id: orders.id })
   const ids = await testDb.transaction((tx) => enqueueOrderCancellationPush(tx, {
     orderId: order!.id, storeOwnerId: store.ownerUserId, driverId: driver.user.id,

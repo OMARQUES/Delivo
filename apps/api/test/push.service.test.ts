@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
-import { migrateTestDb, truncateAll, testDb, closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount } from './helpers/test-db'
+import { migrateTestDb, truncateAll, testDb, closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount, registerTestPushDevice } from './helpers/test-db'
 import { orders, pushDevices, pushOutbox, users } from '../src/db/schema'
-import { registerPushDevice, unregisterPushDevice } from '../src/push/device.service'
+import { unregisterPushDevice } from '../src/push/device.service'
 import { enqueueDriverOfferPush, enqueueOrderCancellationPush } from '../src/push/outbox.service'
 import { ensureDriverProfile, setAvailability } from '../src/services/dispatch.service'
 
@@ -13,8 +13,8 @@ afterAll(closeTestDb)
 describe('push device and cancellation outbox', () => {
   it('scopes device client, rotates FID idempotently, and unregisters queued work safely', async () => {
     const store = await createActiveStoreTestFixture({ name: 'Push Store', slug: `push-${crypto.randomUUID().slice(0, 8)}`, category: 'PIZZARIA', phone: '44999999999', city: 'C', addressText: 'Rua A', lat: -23.5, lng: -51.9, owner: { name: 'Owner', email: `owner-${crypto.randomUUID()}@test.local`, password: 'senha123' } })
-    const first = await registerPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'browser-store-1', client: 'STORE_WEB', fid: 'fid_store_aaaaaaaaaaaa' })
-    const second = await registerPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'browser-store-1', client: 'STORE_WEB', fid: 'fid_store_bbbbbbbbbbbb' })
+    const first = await registerTestPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'browser-store-1', client: 'STORE_WEB', fid: 'fid_store_aaaaaaaaaaaa' })
+    const second = await registerTestPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'browser-store-1', client: 'STORE_WEB', fid: 'fid_store_bbbbbbbbbbbb' })
     expect(second.id).toBe(first.id)
     expect(await testDb.select().from(pushDevices).where(eq(pushDevices.userId, store.ownerUserId))).toHaveLength(1)
     expect((await testDb.select().from(pushDevices).where(eq(pushDevices.id, first.id)))[0]).toMatchObject({
@@ -22,7 +22,7 @@ describe('push device and cancellation outbox', () => {
       targetId: 'fid_store_bbbbbbbbbbbb',
       enabled: true,
     })
-    await expect(registerPushDevice(testDb, store.ownerUserId, 'CUSTOMER', { installationId: 'browser-store-2', client: 'STORE_WEB', fid: 'fid_store_cccccccccccc' })).rejects.toMatchObject({ status: 403 })
+    await expect(registerTestPushDevice(testDb, store.ownerUserId, 'CUSTOMER', { installationId: 'browser-store-2', client: 'STORE_WEB', fid: 'fid_store_cccccccccccc' })).rejects.toMatchObject({ status: 403 })
     await testDb.insert(pushOutbox).values({
       eventKey: 'unregister-test',
       recipientUserId: store.ownerUserId,
@@ -55,8 +55,8 @@ describe('push device and cancellation outbox', () => {
     const customer = await createVerifiedTestAccount(testDb, { name: 'Customer', email: `customer-${crypto.randomUUID()}@test.local`, phone: '44777777777', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, 'secret')
     const driver = await createVerifiedTestAccount(testDb, { name: 'Driver', email: `driver-${crypto.randomUUID()}@test.local`, phone: '44888888888', password: 'senha123', role: 'DRIVER', acceptedTerms: true }, 'secret')
     const [order] = await testDb.insert(orders).values({ storeId: store.id, customerId: customer.user.id, fulfillment: 'DELIVERY', paymentMethod: 'CASH', subtotalCents: 1000, deliveryFeeCents: 500, totalCents: 1500, driverId: driver.user.id, idempotencyKey: crypto.randomUUID() }).returning({ id: orders.id })
-    await registerPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'store-device', client: 'STORE_WEB', fid: 'fid_store_dddddddddddd' })
-    await registerPushDevice(testDb, driver.user.id, 'DRIVER', { installationId: 'driver-device', client: 'DRIVER_WEB', fid: 'fid_driver_eeeeeeeeeee' })
+    await registerTestPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'store-device', client: 'STORE_WEB', fid: 'fid_store_dddddddddddd' })
+    await registerTestPushDevice(testDb, driver.user.id, 'DRIVER', { installationId: 'driver-device', client: 'DRIVER_WEB', fid: 'fid_driver_eeeeeeeeeee' })
     const input = { orderId: order!.id, storeOwnerId: store.ownerUserId, driverId: driver.user.id, reasonCode: 'CUSTOMER_DELAYED', requiresReturn: true }
     await testDb.transaction((tx) => enqueueOrderCancellationPush(tx, input))
     await testDb.transaction((tx) => enqueueOrderCancellationPush(tx, input))
@@ -70,7 +70,7 @@ describe('push device and cancellation outbox', () => {
     await testDb.update(users).set({ status: 'ACTIVE' }).where(eq(users.id, driver.user.id))
     await ensureDriverProfile(testDb, driver.user.id)
     await setAvailability(testDb, driver.user.id, true)
-    await registerPushDevice(testDb, driver.user.id, 'DRIVER', { installationId: 'offer-driver', client: 'DRIVER_WEB', fid: 'fid_driver_fffffffffff' })
+    await registerTestPushDevice(testDb, driver.user.id, 'DRIVER', { installationId: 'offer-driver', client: 'DRIVER_WEB', fid: 'fid_driver_fffffffffff' })
     await enqueueDriverOfferPush(testDb, { storeId: store.id, target: 'GENERAL', batchId: crypto.randomUUID() })
     expect(await testDb.select({ kind: pushOutbox.kind }).from(pushOutbox)).toEqual([{ kind: 'DRIVER_OFFER' }])
   })

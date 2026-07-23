@@ -1,22 +1,28 @@
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { LoginInput } from '@delivery/shared/schemas'
 import type { Db } from '../db/client'
-import { authProviders, refreshTokens, stores, users } from '../db/schema'
+import { authProviders, authSessions, refreshTokens, stores, users } from '../db/schema'
 import type { DbTx } from '../db/types'
 import { hashPassword, performDummyPasswordVerification, verifyPassword } from '../lib/password'
 import type { PasswordHashConfig } from '../security/password-config'
+import { accessTokenExpiry, generateOpaqueToken, hashToken, signAccessToken } from '../lib/tokens'
+import { UNKNOWN_SESSION_DEVICE, type SessionDevice } from '../security/session-device'
+import { sessionPolicy } from '../security/session-policy'
 import {
-  generateRefreshToken,
-  hashToken,
-  refreshExpiry,
-  signAccessToken,
-} from '../lib/tokens'
+  browserClientForRole,
+  createBrowserSessionInTx,
+  revokeSessionFamilyInTx,
+} from './session-lifecycle.service'
+
+/** Concurrent consumed-token grace: a legitimate multi-tab race, not a replay. */
+const REFRESH_GRACE_MS = 5000
 
 /** Erro de auth com status HTTP — rotas convertem em HTTPException. */
 export class AuthError extends Error {
   constructor(
     message: string,
     public status: 400 | 401 | 403 | 409 = 401,
+    public code?: string,
   ) {
     super(message)
   }
@@ -46,28 +52,29 @@ export function toPublicUser(u: typeof users.$inferSelect): PublicUser {
   return { id: u.id, name: u.name, role: u.role, status: u.status, phone: u.phone, email: u.email }
 }
 
+/**
+ * Create a first-class browser session and its generation-zero refresh token. The
+ * client kind is derived from the role (Task 4 supplies the trusted kind and device);
+ * the raw refresh is returned but the raw CSRF stays inside the session row until the
+ * cookie boundary lands.
+ */
 export async function issueSessionTokens(
   tx: DbTx,
   user: PublicUser,
   tokenVersion: number,
   secret: string,
   now = new Date(),
-  familyId: string = crypto.randomUUID(),
+  device: SessionDevice = UNKNOWN_SESSION_DEVICE,
 ) {
-  const accessToken = await signAccessToken(
-    { sub: user.id, role: user.role, name: user.name, tokenVersion },
+  const created = await createBrowserSessionInTx(tx, {
+    user: { id: user.id, role: user.role, name: user.name },
+    tokenVersion,
+    clientKind: browserClientForRole(user.role),
+    device,
     secret,
-    familyId,
     now,
-  )
-  const refresh = await generateRefreshToken()
-  await tx.insert(refreshTokens).values({
-    userId: user.id,
-    tokenHash: refresh.hash,
-    familyId,
-    expiresAt: refreshExpiry(now),
   })
-  return { accessToken, refreshToken: refresh.token }
+  return { accessToken: created.accessToken, refreshToken: created.refreshToken }
 }
 
 type AuthReader = Pick<Db, 'select'>
@@ -153,14 +160,51 @@ export async function loginUser(db: Db, input: LoginInput, secret: string, confi
   })
 }
 
-export async function rotateRefreshToken(db: Db, rawToken: string, secret: string) {
+/**
+ * Rotate a refresh token inside one transaction. Locks the presented token and its
+ * parent session, classifies concurrency vs replay from the persisted `usedAt`, and
+ * only claims via compare-and-set. A consumed token inside the 5s grace returns
+ * REFRESH_CONCURRENT without any mutation; outside it, the family is revoked as replay.
+ */
+export async function rotateRefreshToken(db: Db, rawToken: string, secret: string, now = new Date()) {
   const hash = await hashToken(rawToken)
-  const result = await db.transaction(async (tx) => {
-    const [row] = await tx.select().from(refreshTokens).where(eq(refreshTokens.tokenHash, hash)).limit(1)
-    if (!row) throw new AuthError('Sessão inválida', 401)
+  // The replay path must COMMIT its family revocation before signalling failure, so
+  // terminal failures are returned and thrown only after the transaction resolves.
+  const outcome = await db.transaction(async (tx): Promise<
+    | { ok: true; user: PublicUser; accessToken: string; refreshToken: string; accessExpiresAt: Date }
+    | { ok: false; status: 401 | 403 | 409; code?: string; message: string }
+  > => {
+    const [row] = await tx
+      .select()
+      .from(refreshTokens)
+      .where(eq(refreshTokens.tokenHash, hash))
+      .for('update')
+      .limit(1)
+    if (!row) return { ok: false, status: 401, message: 'Sessão inválida' }
 
-    const now = new Date()
-    if (row.revokedAt || row.expiresAt < now) throw new AuthError('Sessão expirada', 401)
+    const [session] = await tx
+      .select()
+      .from(authSessions)
+      .where(and(eq(authSessions.id, row.familyId), eq(authSessions.userId, row.userId)))
+      .for('update')
+      .limit(1)
+    if (!session) return { ok: false, status: 401, message: 'Sessão inválida' }
+
+    if (row.usedAt) {
+      if (now.getTime() - row.usedAt.getTime() <= REFRESH_GRACE_MS) {
+        return { ok: false, status: 409, code: 'REFRESH_CONCURRENT', message: 'Refresh concorrente' }
+      }
+      await revokeSessionFamilyInTx(tx, session.id, 'REFRESH_REPLAY', now)
+      return { ok: false, status: 401, message: 'Sessão inválida' }
+    }
+    if (row.revokedAt || session.revokedAt) return { ok: false, status: 401, message: 'Sessão inválida' }
+    if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) {
+      return { ok: false, status: 401, message: 'Sessão expirada' }
+    }
+
+    const [user] = await tx.select().from(users).where(eq(users.id, row.userId)).limit(1)
+    if (!user) return { ok: false, status: 401, message: 'Sessão inválida' }
+    await assertLoginable(tx, user)
 
     const [claimed] = await tx
       .update(refreshTokens)
@@ -171,44 +215,52 @@ export async function rotateRefreshToken(db: Db, rawToken: string, secret: strin
         isNull(refreshTokens.revokedAt),
       ))
       .returning({ id: refreshTokens.id })
-    if (!claimed) {
-      await tx
-        .update(refreshTokens)
-        .set({ revokedAt: now })
-        .where(and(eq(refreshTokens.familyId, row.familyId), isNull(refreshTokens.revokedAt)))
-      return null
-    }
+    if (!claimed) return { ok: false, status: 409, code: 'REFRESH_CONCURRENT', message: 'Refresh concorrente' }
 
-    const [user] = await tx.select().from(users).where(eq(users.id, row.userId)).limit(1)
-    if (!user) throw new AuthError('Sessão inválida', 401)
-    await assertLoginable(tx, user)
+    const policy = sessionPolicy(user.role, session.clientKind)
+    const nextIdle = new Date(Math.min(now.getTime() + policy.idleMs, session.absoluteExpiresAt.getTime()))
+    const replacement = await generateOpaqueToken()
+    await tx.insert(refreshTokens).values({
+      userId: user.id,
+      tokenHash: replacement.hash,
+      familyId: session.id,
+      generation: row.generation + 1,
+      expiresAt: session.absoluteExpiresAt,
+    })
+    await tx
+      .update(authSessions)
+      .set({ lastActivityAt: now, idleExpiresAt: nextIdle, updatedAt: now })
+      .where(eq(authSessions.id, session.id))
 
     const pub = toPublicUser(user)
     const accessToken = await signAccessToken(
       { sub: pub.id, role: pub.role, name: pub.name, tokenVersion: user.tokenVersion },
       secret,
-      row.familyId,
+      session.id,
       now,
     )
-    const replacement = await generateRefreshToken()
-    await tx.insert(refreshTokens).values({
-      userId: pub.id,
-      tokenHash: replacement.hash,
-      familyId: row.familyId,
-      expiresAt: refreshExpiry(now),
-    })
-    return { user: pub, accessToken, refreshToken: replacement.token }
+    return { ok: true, user: pub, accessToken, refreshToken: replacement.token, accessExpiresAt: accessTokenExpiry(now) }
   })
-  if (!result) throw new AuthError('Sessão inválida', 401)
-  return result
+
+  if (!outcome.ok) throw new AuthError(outcome.message, outcome.status, outcome.code)
+  return {
+    user: outcome.user,
+    accessToken: outcome.accessToken,
+    refreshToken: outcome.refreshToken,
+    accessExpiresAt: outcome.accessExpiresAt,
+  }
 }
 
-export async function revokeRefreshToken(db: Db, rawToken: string) {
+/** Revoke the family owning a raw refresh token (best-effort logout by credential). */
+export async function revokeRefreshToken(db: Db, rawToken: string, now = new Date()) {
   const hash = await hashToken(rawToken)
-  const [row] = await db.select().from(refreshTokens).where(eq(refreshTokens.tokenHash, hash)).limit(1)
-  if (!row) return
-  await db
-    .update(refreshTokens)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(refreshTokens.familyId, row.familyId), isNull(refreshTokens.revokedAt)))
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ familyId: refreshTokens.familyId })
+      .from(refreshTokens)
+      .where(eq(refreshTokens.tokenHash, hash))
+      .limit(1)
+    if (!row) return
+    await revokeSessionFamilyInTx(tx, row.familyId, 'LOGOUT', now)
+  })
 }

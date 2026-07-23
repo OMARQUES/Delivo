@@ -2,13 +2,20 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import { migrate } from 'drizzle-orm/postgres-js/migrator'
-import { sql } from 'drizzle-orm'
+import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import postgres from 'postgres'
 import * as schema from '../../src/db/schema'
-import { authProviders, refreshTokens, users } from '../../src/db/schema'
+import { authProviders, users } from '../../src/db/schema'
 import type { UserRole, UserStatus } from '../../src/db/schema'
-import { signAccessToken } from '../../src/lib/tokens'
+import type { Db } from '../../src/db/client'
+import { browserClientForRole } from '../../src/security/session-policy'
+import { UNKNOWN_SESSION_DEVICE } from '../../src/security/session-device'
+import { createBrowserSessionInTx } from '../../src/services/session-lifecycle.service'
+import { registerPushDevice, type RegisterPushDeviceInput } from '../../src/push/device.service'
 import { hashPassword } from '../../src/lib/password'
+
+type FixtureRole = 'CUSTOMER' | 'STORE' | 'DRIVER' | 'ADMIN'
+const FIXTURE_SESSION_SECRET = 'test-session-fixture-secret'
 import type { PasswordHashConfig } from '../../src/security/password-config'
 import type { PasswordRiskChecker, PasswordSecurityContext } from '../../src/security/pwned-passwords'
 import { issueSessionTokens, toPublicUser } from '../../src/services/auth.service'
@@ -96,10 +103,15 @@ export async function identityPersistenceTextValues(): Promise<string[]> {
   return values
 }
 
-export async function createTestSession(
+/**
+ * Create a valid first-class session (auth_sessions row + generation-zero refresh) and
+ * return its access token. This is the only supported way for tests to obtain an
+ * authenticated principal; there is no legacy bare-refresh-row shortcut.
+ */
+export async function createTestSessionContext(
   principal: { sub: string; role: 'CUSTOMER' | 'STORE' | 'DRIVER' | 'ADMIN'; name: string },
   secret: string,
-) {
+): Promise<{ accessToken: string; sessionId: string; refreshToken: string }> {
   let [user] = await testDb.select().from(users).where(sql`${users.id} = ${principal.sub}`).limit(1)
   if (!user) {
     [user] = await testDb.insert(users).values({
@@ -112,18 +124,59 @@ export async function createTestSession(
     }).returning()
   }
   if (!user) throw new Error('test session user was not created')
-  const familyId = crypto.randomUUID()
-  await testDb.insert(refreshTokens).values({
-    userId: user.id,
-    familyId,
-    tokenHash: `test-${crypto.randomUUID()}`,
-    expiresAt: new Date(Date.now() + 60_000),
-  })
-  return signAccessToken(
-    { sub: user.id, role: user.role, name: user.name, tokenVersion: user.tokenVersion },
+  const created = await testDb.transaction((tx) => createBrowserSessionInTx(tx, {
+    user: { id: user.id, role: user.role, name: user.name },
+    tokenVersion: user.tokenVersion,
+    clientKind: browserClientForRole(user.role),
+    device: UNKNOWN_SESSION_DEVICE,
     secret,
-    familyId,
-  )
+    now: new Date(),
+  }))
+  return { accessToken: created.accessToken, sessionId: created.sessionId, refreshToken: created.refreshToken }
+}
+
+export async function createTestSession(
+  principal: { sub: string; role: 'CUSTOMER' | 'STORE' | 'DRIVER' | 'ADMIN'; name: string },
+  secret: string,
+): Promise<string> {
+  const { accessToken } = await createTestSessionContext(principal, secret)
+  return accessToken
+}
+
+/** Reuse the newest active session for a user, or create one if none exists. */
+export async function ensureTestSessionId(db: Db, userId: string, role: FixtureRole): Promise<string> {
+  const [existing] = await db
+    .select({ id: schema.authSessions.id })
+    .from(schema.authSessions)
+    .where(and(eq(schema.authSessions.userId, userId), isNull(schema.authSessions.revokedAt)))
+    .orderBy(desc(schema.authSessions.createdAt))
+    .limit(1)
+  if (existing) return existing.id
+  const [u] = await db.select().from(users).where(eq(users.id, userId)).limit(1)
+  const created = await db.transaction((tx) => createBrowserSessionInTx(tx, {
+    user: { id: userId, role, name: u?.name ?? 'Fixture User' },
+    tokenVersion: u?.tokenVersion ?? 0,
+    clientKind: browserClientForRole(role),
+    device: UNKNOWN_SESSION_DEVICE,
+    secret: FIXTURE_SESSION_SECRET,
+    now: new Date(),
+  }))
+  return created.sessionId
+}
+
+/**
+ * Register a push device for a user, first ensuring the user has an owning session.
+ * Session-bound registration is now mandatory, so this replaces every direct
+ * `registerPushDevice(db, userId, role, input)` fixture call.
+ */
+export async function registerTestPushDevice(
+  db: Db,
+  userId: string,
+  role: FixtureRole,
+  input: RegisterPushDeviceInput,
+) {
+  const sessionId = await ensureTestSessionId(db, userId, role)
+  return registerPushDevice(db, userId, role, sessionId, browserClientForRole(role), input)
 }
 
 type VerifiedUserInput = {

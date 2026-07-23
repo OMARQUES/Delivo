@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { pushDevices, pushOutbox } from '../src/db/schema'
-import { registerPushDevice } from '../src/push/device.service'
 import { enqueueDriverOfferInvalidation, enqueuePushEvent } from '../src/push/enqueue.service'
 import { buildPushPayload } from '../src/push/event-catalog'
 import {
@@ -10,6 +9,7 @@ import {
   migrateTestDb,
   testDb,
   truncateAll,
+  registerTestPushDevice,
 } from './helpers/test-db'
 
 beforeAll(migrateTestDb)
@@ -26,7 +26,7 @@ async function principal(role: 'CUSTOMER' | 'DRIVER', suffix: string) {
     acceptedTerms: true,
   }, 'secret')
   const client = role === 'CUSTOMER' ? 'CUSTOMER_WEB' as const : 'DRIVER_WEB' as const
-  await registerPushDevice(testDb, account.user.id, role, {
+  await registerTestPushDevice(testDb, account.user.id, role, {
     installationId: `browser-${suffix}`,
     client,
     fid: `fid_${suffix}_abcdefghijk`,
@@ -132,7 +132,7 @@ describe('generic Push event enqueue', () => {
       referenceKind: 'ORDER', referenceId, reasonCode: 'GENERAL',
     })
     const [offer] = await testDb.select().from(pushOutbox).where(eq(pushOutbox.id, offerId!))
-    await registerPushDevice(testDb, recipient.userId, 'DRIVER', {
+    await registerTestPushDevice(testDb, recipient.userId, 'DRIVER', {
       installationId: 'browser-driver-new', client: 'DRIVER_WEB', fid: 'fid_driver_new_abcdefgh',
     })
     await enqueueDriverOfferInvalidation(testDb, {

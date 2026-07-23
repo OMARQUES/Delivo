@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { orderEvents, orders, pushOutbox } from '../src/db/schema'
-import { registerPushDevice } from '../src/push/device.service'
 import { cancelOrder } from '../src/services/order-cancellation.service'
-import { closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
+import { closeTestDb, createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, testDb, truncateAll, registerTestPushDevice } from './helpers/test-db'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -13,7 +12,7 @@ describe('canonical cancellation locks', () => {
   it('keeps replay idempotent with one event and one push row', async () => {
     const store = await createActiveStoreTestFixture({ name: 'Lock Store', slug: `lock-${crypto.randomUUID()}`, category: 'PIZZARIA', phone: '44999999999', city: 'C', addressText: 'Rua', lat: -23, lng: -51, owner: { name: 'Owner', email: `owner-${crypto.randomUUID()}@test.local`, password: 'senha123' } })
     const customer = await createVerifiedTestAccount(testDb, { name: 'Customer', email: `customer-${crypto.randomUUID()}@test.local`, phone: '44999999999', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, 'secret')
-    await registerPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'lock_store_01', client: 'STORE_WEB', fid: 'fid_lock_store_01' })
+    await registerTestPushDevice(testDb, store.ownerUserId, 'STORE', { installationId: 'lock_store_01', client: 'STORE_WEB', fid: 'fid_lock_store_01' })
     const [order] = await testDb.insert(orders).values({
       storeId: store.id, customerId: customer.user.id, status: 'PENDING',
       storeAcceptanceDeadlineAt: new Date(Date.now() + 60_000), fulfillment: 'PICKUP',

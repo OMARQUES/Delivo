@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { createActiveStoreTestFixture, closeTestDb, migrateTestDb, testDb, truncateAll } from './helpers/test-db'
+import { createActiveStoreTestFixture, closeTestDb, migrateTestDb, registerTestPushDevice, testDb, truncateAll } from './helpers/test-db'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { acceptOffer, closeExpiredOffers, closeOffer, createOffer, dismissOffer, listOpenOffers, listStoreOffers } from '../src/services/offer.service'
-import { driverOffers, offerAcceptances, pushDevices, pushOutbox, storeDrivers, users } from '../src/db/schema'
+import { driverOffers, offerAcceptances, pushOutbox, storeDrivers, users } from '../src/db/schema'
 import { listDriverLinks, listStoreDrivers } from '../src/services/store-driver.service'
 import { startShift } from '../src/services/shift.service'
 
@@ -43,9 +43,8 @@ describe('serviço de ofertas', () => {
 
   it('enqueues vacancy Push for active eligible Drivers', async () => {
     for (const [index, userId] of drivers.entries()) {
-      await testDb.insert(pushDevices).values({
-        userId, client: 'DRIVER_WEB', installationId: `vacancy-install-${index}`,
-        targetId: `vacancy-fid-${index}`,
+      await registerTestPushDevice(testDb, userId, 'DRIVER', {
+        installationId: `vacancy-install-${index}`, client: 'DRIVER_WEB', fid: `vacancy-fid-${index}`,
       })
     }
     const offer = await weekly(storeA)
@@ -57,7 +56,7 @@ describe('serviço de ofertas', () => {
 
   it('invalidates vacancy Push when closed or when dated recurrence expires', async () => {
     for (const [index, userId] of drivers.entries()) {
-      await testDb.insert(pushDevices).values({ userId, client: 'DRIVER_WEB', installationId: `close-install-${index}`, targetId: `close-fid-${index}` })
+      await registerTestPushDevice(testDb, userId, 'DRIVER', { installationId: `close-install-${index}`, client: 'DRIVER_WEB', fid: `close-fid-${index}` })
     }
     const open = await weekly(storeA)
     await closeOffer(testDb, storeA, open.id)

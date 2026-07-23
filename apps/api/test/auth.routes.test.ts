@@ -52,7 +52,6 @@ vi.mock('../src/lib/password', async () => {
 
 import { app } from '../src/app'
 import { authMiddleware, requireRole } from '../src/middleware/auth'
-import { signAccessToken } from '../src/lib/tokens'
 import { errorHandler } from '../src/middleware/error-handler'
 import { EmailDeliveryError } from '../src/email/resend-sender'
 import {
@@ -844,15 +843,17 @@ describe('PATCH /auth/me/contact', () => {
 })
 
 describe('POST /auth/refresh + /auth/logout', () => {
-  it('refresh rotates; reuse kills family; logout revokes the active access session', async () => {
+  it('refresh rotates with a benign reuse grace; logout revokes the active access session', async () => {
     await seedAccount()
     const login = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
     const { refreshToken } = (await login.json()) as AuthBody
     const r1 = await post('/auth/refresh', { refreshToken })
     expect(r1.status).toBe(200)
     const { refreshToken: rt2 } = (await r1.json()) as AuthBody
-    expect((await post('/auth/refresh', { refreshToken })).status).toBe(401)
-    expect((await post('/auth/refresh', { refreshToken: rt2 })).status).toBe(401)
+    // Reusing the just-consumed token inside the grace window is a benign multi-tab
+    // race: 409 REFRESH_CONCURRENT, and the successor stays valid.
+    expect((await post('/auth/refresh', { refreshToken })).status).toBe(409)
+    expect((await post('/auth/refresh', { refreshToken: rt2 })).status).toBe(200)
     const login2 = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
     const { refreshToken: rt3, accessToken: access3 } = (await login2.json()) as AuthBody
     expect((await app.request('/auth/me', { headers: { Authorization: `Bearer ${access3}` } }, env)).status).toBe(200)
@@ -875,7 +876,7 @@ describe('POST /auth/refresh + /auth/logout', () => {
     expect((await app.request('/auth/me', { headers: { Authorization: `Bearer ${accessB}` } }, env)).status).toBe(401)
   })
 
-  it('concurrent refresh reuse revokes the full session family', async () => {
+  it('concurrent refresh reuse is a benign race that spares the session family', async () => {
     await seedAccount()
     const login = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
     const { refreshToken } = (await login.json()) as AuthBody
@@ -884,9 +885,11 @@ describe('POST /auth/refresh + /auth/logout', () => {
       post('/auth/refresh', { refreshToken }),
     ])
     expect(responses.filter((response) => response.status === 200)).toHaveLength(1)
+    expect(responses.filter((response) => response.status === 409)).toHaveLength(1)
     const winner = responses.find((response) => response.status === 200)
     const body = await winner!.json() as AuthBody
-    expect((await post('/auth/refresh', { refreshToken: body.refreshToken })).status).toBe(401)
+    // The winner's successor is still valid — the family was NOT revoked.
+    expect((await post('/auth/refresh', { refreshToken: body.refreshToken })).status).toBe(200)
   })
 
   it('rate-limited refresh does not mark the token used or revoke its family', async () => {
@@ -918,23 +921,7 @@ describe('requireRole unit', () => {
   mini.get('/admin/ping', (c) => c.json({ ok: true }))
 
   async function tokenFor(role: 'CUSTOMER' | 'ADMIN') {
-    const [user] = await testDb.insert(users).values({
-      name: role,
-      role,
-      status: 'ACTIVE',
-      email: `${role}-${crypto.randomUUID()}@test.local`,
-      emailVerifiedAt: new Date(),
-    }).returning()
-    if (!user) throw new Error('test user was not created')
-    const familyId = crypto.randomUUID()
-    await testDb.insert(refreshTokens).values({
-      userId: user.id, familyId, tokenHash: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000),
-    })
-    return signAccessToken(
-      { sub: user.id, role, name: user.name, tokenVersion: user.tokenVersion },
-      env.JWT_SECRET,
-      familyId,
-    )
+    return createTestSession({ sub: crypto.randomUUID(), role, name: role }, env.JWT_SECRET)
   }
 
   it('403 wrong role, 200 right role', async () => {

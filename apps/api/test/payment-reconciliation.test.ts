@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb, type StoreFixtureInput } from './helpers/test-db'
+import { createActiveStoreTestFixture, createVerifiedTestAccount, migrateTestDb, truncateAll, testDb, closeTestDb, type StoreFixtureInput, registerTestPushDevice } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
 import { updateStore } from '../src/services/store.service'
@@ -12,7 +12,6 @@ import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { runPaymentReconciliation, type ReconciliationOptions, type ReconciliationStage } from '../src/payments/reconciliation.service'
 import { PaymentProviderError, type PaymentProvider, type ProviderOrderSnapshot } from '../src/payments/provider'
 import { enqueuePaymentOperation } from '../src/payments/operation-queue.service'
-import { registerPushDevice } from '../src/push/device.service'
 import { applyProviderSnapshot } from '../src/payments/transition.service'
 
 const storeInput: StoreFixtureInput = { name: 'Pizzaria', slug: 'pizzaria', category: 'PIZZARIA', phone: '4433334444', city: 'C', addressText: 'Rua A, 1', lat: -23.55, lng: -51.9, owner: { name: 'João', email: 'recon-store@test.local', password: 'senha123' } }
@@ -25,7 +24,7 @@ beforeEach(async () => {
   const store = await createActiveStoreTestFixture(storeInput)
   await updateStore(testDb, store.id, { openingHours: Array.from({ length: 7 }, (_, dow) => ({ dow, open: '00:00', close: '23:59' })), deliveryFeeMode: 'FIXED', deliveryFixedFeeCents: 0, minOrderCents: 1000 })
   customerId = (await createVerifiedTestAccount(testDb, { name: 'Recon', phone: '44999998888', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, 'test-secret')).user.id
-  await registerPushDevice(testDb, customerId, 'CUSTOMER', {
+  await registerTestPushDevice(testDb, customerId, 'CUSTOMER', {
     installationId: 'recon-customer-browser', client: 'CUSTOMER_WEB', fid: 'fid_recon_customer_abcdefgh',
   })
   const category = await createCategory(testDb, store.id, { name: 'Pizzas' })
