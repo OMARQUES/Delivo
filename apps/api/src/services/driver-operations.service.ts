@@ -10,7 +10,10 @@ import { getActiveShift, listDriverRecentShifts } from './shift.service'
 import { listDriverLinks } from './store-driver.service'
 import { listDriverAuthorizations } from './shift-proposal.service'
 import { listDriverRescueRuns } from './rescue-transfer.service'
-import { listDriverCorrectionRuns } from './incident-fulfillment.service'
+import {
+  listAssignedDriverCorrectionRuns,
+  listDriverCorrectionRuns,
+} from './incident-fulfillment.service'
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { incidentRouteChangeProposals, orderIncidents } from '../db/schema'
 
@@ -69,11 +72,12 @@ export async function getDriverOpportunities(db: Db, driverUserId: string) {
  * Both datasets are independently tenant-scoped by `driverUserId` and bounded.
  */
 export async function getDriverDeliveries(db: Db, driverUserId: string) {
-  const [active, returns] = await Promise.all([
+  const [active, returns, correctionRuns] = await Promise.all([
     listDriverDeliveries(db, driverUserId, 'active'),
     listDriverDeliveries(db, driverUserId, 'returns'),
+    listAssignedDriverCorrectionRuns(db, driverUserId),
   ])
-  if (active.length === 0) return { active, returns }
+  if (active.length === 0) return { active, returns, correctionRuns }
   const orderIds = active.map((order) => order.id)
   const [incidents, proposals] = await Promise.all([
     db.select({
@@ -110,5 +114,6 @@ export async function getDriverDeliveries(db: Db, driverUserId: string) {
       }
     }),
     returns,
+    correctionRuns,
   }
 }

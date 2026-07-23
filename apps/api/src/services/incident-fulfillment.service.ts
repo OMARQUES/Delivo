@@ -1,8 +1,14 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
-import { type ItemClaimType, calcDeliveryFee, haversineKm } from '@delivery/shared'
+import {
+  type ItemClaimType,
+  type LocationSample,
+  calcDeliveryFee,
+  haversineKm,
+} from '@delivery/shared'
 import type { Db } from '../db/client'
 import {
   customerAddresses,
+  deliveryLocationProofs,
   drivers,
   driverShifts,
   incidentFulfillmentItems,
@@ -30,6 +36,15 @@ import {
 import { deriveCustomerHandoffCode, timingSafeEqual } from '../security/handoff-crypto'
 import { markOrderConversationsTerminal, reopenCustomerStoreConversation } from './order-communication.service'
 import { enqueuePushEvent } from '../push/enqueue.service'
+import {
+  invalidatePickupAssignment,
+  snapshotCorrectionPickupAssignment,
+} from './pickup-handoff.service'
+import {
+  assertProofAccepted,
+  evaluateLocationProof,
+  persistLocationProof,
+} from './incident-location.service'
 
 const OUT_OR_DELIVERED = new Set(['OUT_FOR_DELIVERY', 'DELIVERED'])
 
@@ -337,6 +352,34 @@ async function enqueueCorrectionDriverRefresh(
   })
 }
 
+async function enqueueCorrectionStateRefresh(
+  tx: Tx,
+  input: {
+    orderId: string
+    storeId: string
+    customerId: string
+    driverId: string | null
+    occurrenceId: string
+  },
+) {
+  const [store] = await tx.select({ ownerUserId: stores.ownerUserId }).from(stores)
+    .where(eq(stores.id, input.storeId)).limit(1)
+  const recipients = [
+    input.driverId ? { userId: input.driverId, client: 'DRIVER_WEB' as const } : null,
+    store?.ownerUserId ? { userId: store.ownerUserId, client: 'STORE_WEB' as const } : null,
+    { userId: input.customerId, client: 'CUSTOMER_WEB' as const },
+  ].filter((recipient): recipient is NonNullable<typeof recipient> => recipient !== null)
+  await enqueuePushEvent(tx, {
+    kind: 'INCIDENT_UPDATED',
+    occurrenceId: input.occurrenceId,
+    referenceKind: 'ORDER',
+    referenceId: input.orderId,
+    orderId: input.orderId,
+    reasonCode: 'CORRECTION_RUN_UPDATED',
+    recipients,
+  })
+}
+
 async function assertCorrectionDriverEligible(
   tx: Tx,
   run: typeof incidentFulfillmentRuns.$inferSelect,
@@ -363,13 +406,17 @@ async function assertCorrectionDriverEligible(
   }
 }
 
-/** Assign a Driver to a pending/offered corrective run (simplified accept model). */
+function correctionAssignmentMode(target: 'GENERAL' | 'OWN' | 'SPECIFIC' | null) {
+  return target === 'GENERAL' ? 'GENERAL_POOL' as const : 'SHIFT' as const
+}
+
+/** Assign a Driver and freeze the effective Store pickup policy for this run generation. */
 export async function assignCorrectionRun(db: Db, input: { runId: string; driverUserId: string; requestId: string }) {
   return db.transaction(async (tx) => {
     const [membership] = await tx.select({ orderId: incidentFulfillmentOrders.orderId }).from(incidentFulfillmentOrders)
       .where(eq(incidentFulfillmentOrders.runId, input.runId)).limit(1)
     if (!membership) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção sem pedido associado')
-    await lockOrder(tx, membership.orderId)
+    const commercialOrder = await lockOrder(tx, membership.orderId)
     const [run] = await tx.select().from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, input.runId)).for('update')
     if (!run || run.kind !== 'CORRECTIVE') throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção não encontrada')
     if (run.status === 'ASSIGNED' && run.assignedDriverId === input.driverUserId) {
@@ -389,8 +436,18 @@ export async function assignCorrectionRun(db: Db, input: { runId: string; driver
       incidentId: run.incidentId, orderId: membership.orderId, actorRole: 'DRIVER', actorUserId: input.driverUserId,
       code: 'CORRECTION_ASSIGNED', requestKey: input.requestId,
     })
+    const pickup = await snapshotCorrectionPickupAssignment(
+      tx,
+      run.id,
+      correctionAssignmentMode(run.dispatchTarget),
+    )
     const [updated] = await tx.update(incidentFulfillmentRuns)
-      .set({ status: 'ASSIGNED', assignedDriverId: input.driverUserId, assignmentGeneration: crypto.randomUUID() })
+      .set({
+        status: 'ASSIGNED',
+        assignedDriverId: input.driverUserId,
+        assignmentGeneration: pickup.generation,
+        pickupConfirmationModeSnapshot: pickup.mode,
+      })
       .where(and(eq(incidentFulfillmentRuns.id, input.runId), inArray(incidentFulfillmentRuns.status, ['PENDING', 'OFFERED'])))
       .returning()
     if (!updated) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Corrida mudou — recarregue')
@@ -399,12 +456,19 @@ export async function assignCorrectionRun(db: Db, input: { runId: string; driver
     // would revoke the original Driver. Customer↔Store remains open for the remedy;
     // correction-driver communication needs a future run-scoped channel contract.
     await enqueueCorrectionDriverRefresh(tx, membership.orderId, updated.storeId, updated, `assigned:${updated.id}:${updated.assignmentGeneration}`)
+    await enqueueCorrectionStateRefresh(tx, {
+      orderId: membership.orderId,
+      storeId: updated.storeId,
+      customerId: commercialOrder.customerId,
+      driverId: input.driverUserId,
+      occurrenceId: `state:assigned:${updated.id}:${updated.assignmentGeneration}`,
+    })
     return updated
   })
 }
 
 /** Sanitized correction offers/work. Destination details are released only after assignment. */
-export async function listDriverCorrectionRuns(db: Db, driverUserId: string) {
+async function listDriverCorrectionRunRows(db: Db, driverUserId: string) {
   const [profile, activeShift, runs, refusals] = await Promise.all([
     db.select({ available: drivers.isAvailable }).from(drivers).where(eq(drivers.userId, driverUserId)).limit(1),
     db.select({ storeId: driverShifts.storeId }).from(driverShifts).where(and(
@@ -413,7 +477,10 @@ export async function listDriverCorrectionRuns(db: Db, driverUserId: string) {
     db.select().from(incidentFulfillmentRuns).where(and(
       eq(incidentFulfillmentRuns.kind, 'CORRECTIVE'),
       eq(incidentFulfillmentRuns.pickupMode, 'STORE_PICKUP'),
-      inArray(incidentFulfillmentRuns.status, ['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP']),
+      inArray(incidentFulfillmentRuns.status, [
+        'PENDING', 'OFFERED', 'ASSIGNED', 'ARRIVED_STORE',
+        'PICKED_UP', 'ARRIVED_CUSTOMER',
+      ]),
     )),
     db.select({ runId: incidentFulfillmentRunRefusals.runId }).from(incidentFulfillmentRunRefusals)
       .where(eq(incidentFulfillmentRunRefusals.driverUserId, driverUserId)),
@@ -442,13 +509,25 @@ export async function listDriverCorrectionRuns(db: Db, driverUserId: string) {
       dispatchTarget: run.dispatchTarget,
       payCents: run.payCents,
       pickupMode: run.pickupMode,
+      pickupConfirmationMode: run.pickupConfirmationModeSnapshot,
       assignedToMe,
       storeName: storeById.get(run.storeId)?.name ?? '',
       storeAddressText: storeById.get(run.storeId)?.addressText ?? '',
       orderId: assignedToMe ? membership?.orderId ?? null : null,
       destinationAddressText: assignedToMe ? membership?.destAddressText ?? null : null,
+      destinationAddressReference: assignedToMe ? membership?.destAddressReference ?? null : null,
     }
   })
+}
+
+export async function listDriverCorrectionRuns(db: Db, driverUserId: string) {
+  return (await listDriverCorrectionRunRows(db, driverUserId))
+    .filter((run) => !run.assignedToMe)
+}
+
+export async function listAssignedDriverCorrectionRuns(db: Db, driverUserId: string) {
+  return (await listDriverCorrectionRunRows(db, driverUserId))
+    .filter((run) => run.assignedToMe)
 }
 
 export async function refuseCorrectionRun(db: Db, input: { runId: string; driverUserId: string; requestId: string }) {
@@ -474,32 +553,281 @@ export async function refuseCorrectionRun(db: Db, input: { runId: string; driver
   })
 }
 
-/** Authenticated Store click transfers custody of one assigned corrective delivery. */
-export async function storeConfirmCorrectionPickup(db: Db, input: { runId: string; storeUserId: string; requestId: string }) {
+/** Release an accepted corrective leg before custody; the same Driver cannot reclaim it. */
+export async function releaseCorrectionRun(
+  db: Db,
+  input: { runId: string; driverUserId: string; requestId: string },
+) {
+  return db.transaction(async (tx) => {
+    const [membership] = await tx.select({ orderId: incidentFulfillmentOrders.orderId })
+      .from(incidentFulfillmentOrders).where(eq(incidentFulfillmentOrders.runId, input.runId)).limit(1)
+    if (!membership) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega não encontrada')
+    const commercialOrder = await lockOrder(tx, membership.orderId)
+    const [run] = await tx.select().from(incidentFulfillmentRuns)
+      .where(eq(incidentFulfillmentRuns.id, input.runId)).for('update')
+    if (!run || run.kind !== 'CORRECTIVE') {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Reentrega não encontrada', 404)
+    }
+    const event = await recordIncidentEvent(tx, {
+      incidentId: run.incidentId,
+      orderId: membership.orderId,
+      actorRole: 'DRIVER',
+      actorUserId: input.driverUserId,
+      code: 'CORRECTION_RELEASED',
+      requestKey: input.requestId,
+    })
+    if (event.replayed && run.status === 'PENDING' && run.assignedDriverId === null) return run
+    if (run.assignedDriverId !== input.driverUserId) {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Reentrega não está atribuída a você', 403)
+    }
+    if (!['ASSIGNED', 'ARRIVED_STORE'].includes(run.status)) {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega não pode mais ser liberada')
+    }
+    await tx.insert(incidentFulfillmentRunRefusals).values({
+      runId: run.id,
+      driverUserId: input.driverUserId,
+      requestKey: input.requestId,
+    }).onConflictDoNothing()
+    await invalidatePickupAssignment(tx, { runId: run.id }, new Date())
+    const [updated] = await tx.update(incidentFulfillmentRuns).set({
+      status: 'PENDING',
+      assignedDriverId: null,
+      custodyGeneration: null,
+    }).where(and(
+      eq(incidentFulfillmentRuns.id, run.id),
+      inArray(incidentFulfillmentRuns.status, ['ASSIGNED', 'ARRIVED_STORE']),
+    )).returning()
+    if (!updated) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega mudou — recarregue')
+    await enqueueCorrectionDriverRefresh(
+      tx,
+      membership.orderId,
+      run.storeId,
+      updated,
+      `released:${run.id}:${input.requestId}`,
+    )
+    await enqueueCorrectionStateRefresh(tx, {
+      orderId: membership.orderId,
+      storeId: run.storeId,
+      customerId: commercialOrder.customerId,
+      driverId: input.driverUserId,
+      occurrenceId: `state:released:${run.id}:${input.requestId}`,
+    })
+    return updated
+  })
+}
+
+function correctionTargetRef(
+  kind: 'STORE' | 'CUSTOMER',
+  run: Pick<typeof incidentFulfillmentRuns.$inferSelect, 'id' | 'assignmentGeneration'>,
+  target: { lat: number; lng: number } | null,
+) {
+  return `${kind}:${run.id}:${run.assignmentGeneration ?? 'NONE'}:${target?.lat ?? 'MISSING'}:${target?.lng ?? 'MISSING'}`
+}
+
+async function findCorrectionLocationReplay(
+  tx: Tx,
+  input: {
+    driverUserId: string
+    runId: string
+    orderId: string
+    purpose: 'STORE_ARRIVAL' | 'CUSTOMER_ARRIVAL'
+    requestId: string
+    targetRef: string
+  },
+) {
+  const [prior] = await tx.select().from(deliveryLocationProofs).where(and(
+    eq(deliveryLocationProofs.actorUserId, input.driverUserId),
+    eq(deliveryLocationProofs.purpose, input.purpose),
+    eq(deliveryLocationProofs.requestKey, input.requestId),
+  )).limit(1)
+  if (!prior) return null
+  if (
+    prior.runId !== input.runId
+    || prior.orderId !== input.orderId
+    || prior.targetRef !== input.targetRef
+  ) {
+    throw new IncidentError('REQUEST_KEY_CONFLICT', 'Chave de requisição já usada para outra chegada')
+  }
+  return prior
+}
+
+export async function arriveCorrectionStore(
+  db: Db,
+  input: {
+    runId: string
+    driverUserId: string
+    location: LocationSample
+    requestId: string
+    enforced: boolean
+  },
+) {
+  return db.transaction(async (tx) => {
+    const [membership] = await tx.select({ orderId: incidentFulfillmentOrders.orderId })
+      .from(incidentFulfillmentOrders).where(eq(incidentFulfillmentOrders.runId, input.runId)).limit(1)
+    if (!membership) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega não encontrada')
+    const commercialOrder = await lockOrder(tx, membership.orderId)
+    const [run] = await tx.select().from(incidentFulfillmentRuns)
+      .where(eq(incidentFulfillmentRuns.id, input.runId)).for('update')
+    if (
+      !run || run.kind !== 'CORRECTIVE' || run.pickupMode !== 'STORE_PICKUP'
+      || run.assignedDriverId !== input.driverUserId
+    ) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Reentrega não está atribuída a você', 403)
+    const [store] = await tx.select({ lat: stores.lat, lng: stores.lng })
+      .from(stores).where(eq(stores.id, run.storeId)).limit(1)
+    const target = store?.lat != null && store.lng != null
+      ? { lat: store.lat, lng: store.lng }
+      : null
+    const targetRef = correctionTargetRef('STORE', run, target)
+    const prior = await findCorrectionLocationReplay(tx, {
+      driverUserId: input.driverUserId,
+      runId: run.id,
+      orderId: membership.orderId,
+      purpose: 'STORE_ARRIVAL',
+      requestId: input.requestId,
+      targetRef,
+    })
+    if (prior) return { runId: run.id, status: run.status, replayed: true }
+    if (run.status !== 'ASSIGNED') {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega não aceita chegada na loja')
+    }
+    const evaluation = evaluateLocationProof({
+      sample: input.location,
+      target,
+      now: new Date(),
+      enforced: input.enforced,
+    })
+    assertProofAccepted(evaluation, input.enforced)
+    await persistLocationProof(tx, {
+      purpose: 'STORE_ARRIVAL',
+      actorUserId: input.driverUserId,
+      orderId: membership.orderId,
+      incidentId: run.incidentId,
+      runId: run.id,
+      sample: input.location,
+      target,
+      targetRef,
+      requestKey: input.requestId,
+      evaluation,
+      bypassApplied: !input.enforced,
+    })
+    const [updated] = await tx.update(incidentFulfillmentRuns).set({ status: 'ARRIVED_STORE' })
+      .where(and(
+        eq(incidentFulfillmentRuns.id, run.id),
+        eq(incidentFulfillmentRuns.status, 'ASSIGNED'),
+      )).returning()
+    if (!updated) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega mudou — recarregue')
+    await recordIncidentEvent(tx, {
+      incidentId: run.incidentId,
+      orderId: membership.orderId,
+      actorRole: 'DRIVER',
+      actorUserId: input.driverUserId,
+      code: 'CORRECTION_ARRIVED_STORE',
+      requestKey: `event:${input.requestId}`,
+    })
+    await enqueueCorrectionDriverRefresh(
+      tx,
+      membership.orderId,
+      run.storeId,
+      updated,
+      `arrived-store:${run.id}:${input.requestId}`,
+    )
+    await enqueueCorrectionStateRefresh(tx, {
+      orderId: membership.orderId,
+      storeId: run.storeId,
+      customerId: commercialOrder.customerId,
+      driverId: input.driverUserId,
+      occurrenceId: `state:arrived-store:${run.id}:${input.requestId}`,
+    })
+    return { runId: run.id, status: updated.status, replayed: false }
+  })
+}
+
+export async function arriveCorrectionCustomer(
+  db: Db,
+  input: {
+    runId: string
+    driverUserId: string
+    location: LocationSample
+    requestId: string
+    enforced: boolean
+  },
+) {
   return db.transaction(async (tx) => {
     const [membership] = await tx.select().from(incidentFulfillmentOrders)
       .where(eq(incidentFulfillmentOrders.runId, input.runId)).limit(1)
-    if (!membership) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção sem pedido associado')
-    const order = await lockOrder(tx, membership.orderId)
-    const [store] = await tx.select({ ownerUserId: stores.ownerUserId }).from(stores).where(eq(stores.id, order.storeId)).limit(1)
-    if (!store || store.ownerUserId !== input.storeUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Loja não é dona deste pedido', 403)
-    const [run] = await tx.select().from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, input.runId)).for('update')
-    if (!run || run.kind !== 'CORRECTIVE' || run.pickupMode !== 'STORE_PICKUP' || !run.assignedDriverId) {
-      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção não está pronta para coleta')
-    }
-    const replay = await recordIncidentEvent(tx, {
-      incidentId: run.incidentId, orderId: order.id, actorRole: 'STORE', actorUserId: input.storeUserId,
-      code: 'CORRECTION_PICKUP_CONFIRMED', requestKey: input.requestId,
+    if (!membership) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega não encontrada')
+    const commercialOrder = await lockOrder(tx, membership.orderId)
+    const [run] = await tx.select().from(incidentFulfillmentRuns)
+      .where(eq(incidentFulfillmentRuns.id, input.runId)).for('update')
+    if (
+      !run || run.kind !== 'CORRECTIVE' || run.pickupMode !== 'STORE_PICKUP'
+      || run.assignedDriverId !== input.driverUserId
+    ) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Reentrega não está atribuída a você', 403)
+    const target = membership.destLat != null && membership.destLng != null
+      ? { lat: membership.destLat, lng: membership.destLng }
+      : null
+    const targetRef = correctionTargetRef('CUSTOMER', run, target)
+    const prior = await findCorrectionLocationReplay(tx, {
+      driverUserId: input.driverUserId,
+      runId: run.id,
+      orderId: membership.orderId,
+      purpose: 'CUSTOMER_ARRIVAL',
+      requestId: input.requestId,
+      targetRef,
     })
-    if (replay.replayed && ['PICKED_UP', 'COMPLETED'].includes(run.status)) return run
-    if (run.status !== 'ASSIGNED') throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção não está pronta para coleta')
-    const now = new Date()
-    const [updated] = await tx.update(incidentFulfillmentRuns).set({ status: 'PICKED_UP', custodyGeneration: crypto.randomUUID() })
-      .where(and(eq(incidentFulfillmentRuns.id, run.id), eq(incidentFulfillmentRuns.status, 'ASSIGNED'))).returning()
-    if (!updated) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção mudou — recarregue')
-    await tx.update(incidentFulfillmentOrders).set({ legStatus: 'IN_TRANSIT', custodyAt: now })
-      .where(eq(incidentFulfillmentOrders.runId, run.id))
-    return updated
+    if (prior) return { runId: run.id, status: run.status, replayed: true }
+    if (run.status !== 'PICKED_UP') {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega não está em rota')
+    }
+    const evaluation = evaluateLocationProof({
+      sample: input.location,
+      target,
+      now: new Date(),
+      enforced: input.enforced,
+    })
+    assertProofAccepted(evaluation, input.enforced)
+    await persistLocationProof(tx, {
+      purpose: 'CUSTOMER_ARRIVAL',
+      actorUserId: input.driverUserId,
+      orderId: membership.orderId,
+      incidentId: run.incidentId,
+      runId: run.id,
+      sample: input.location,
+      target,
+      targetRef,
+      requestKey: input.requestId,
+      evaluation,
+      bypassApplied: !input.enforced,
+    })
+    const [updated] = await tx.update(incidentFulfillmentRuns).set({ status: 'ARRIVED_CUSTOMER' })
+      .where(and(
+        eq(incidentFulfillmentRuns.id, run.id),
+        eq(incidentFulfillmentRuns.status, 'PICKED_UP'),
+      )).returning()
+    if (!updated) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reentrega mudou — recarregue')
+    await recordIncidentEvent(tx, {
+      incidentId: run.incidentId,
+      orderId: membership.orderId,
+      actorRole: 'DRIVER',
+      actorUserId: input.driverUserId,
+      code: 'CORRECTION_ARRIVED_CUSTOMER',
+      requestKey: `event:${input.requestId}`,
+    })
+    await enqueueCorrectionDriverRefresh(
+      tx,
+      membership.orderId,
+      run.storeId,
+      updated,
+      `arrived-customer:${run.id}:${input.requestId}`,
+    )
+    await enqueueCorrectionStateRefresh(tx, {
+      orderId: membership.orderId,
+      storeId: run.storeId,
+      customerId: commercialOrder.customerId,
+      driverId: input.driverUserId,
+      occurrenceId: `state:arrived-customer:${run.id}:${input.requestId}`,
+    })
+    return { runId: run.id, status: updated.status, replayed: false }
   })
 }
 
@@ -509,7 +837,10 @@ export async function storeConfirmCorrectionPickup(db: Db, input: { runId: strin
  */
 async function completeCorrectionRunTx(tx: Tx, input: { runId: string }) {
   const [run] = await tx.select().from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, input.runId)).for('update')
-  if (!run || run.kind !== 'CORRECTIVE' || run.status !== 'PICKED_UP') {
+  const ready = run?.pickupMode === 'STORE_PICKUP'
+    ? run.status === 'ARRIVED_CUSTOMER'
+    : run?.pickupMode === 'CUSTOMER_PICKUP' && run.status === 'PICKED_UP'
+  if (!run || run.kind !== 'CORRECTIVE' || !ready) {
     throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção não está pronta para conclusão')
   }
   // Both callers lock the commercial order before locking the run. Do not acquire an
@@ -542,6 +873,7 @@ function correctionCodeEquals(left: string, right: string) {
 
 async function verifyCorrectionCode(tx: Tx, input: {
   order: typeof orders.$inferSelect
+  runId: string
   actorId: string
   purpose: 'CORRECTION_DELIVERY' | 'CORRECTION_CUSTOMER_PICKUP'
   submittedCode: string
@@ -552,12 +884,14 @@ async function verifyCorrectionCode(tx: Tx, input: {
     .from(users).where(eq(users.id, input.order.customerId)).for('update').limit(1)
   if (!customer) throw new IncidentError('INCIDENT_NOT_FOUND', 'Cliente não encontrado', 404)
   let [attempt] = await tx.select().from(handoffCodeAttempts).where(and(
-    eq(handoffCodeAttempts.orderId, input.order.id), eq(handoffCodeAttempts.purpose, input.purpose),
+    eq(handoffCodeAttempts.orderId, input.order.id), eq(handoffCodeAttempts.runId, input.runId),
+    eq(handoffCodeAttempts.purpose, input.purpose),
     eq(handoffCodeAttempts.actorId, input.actorId), eq(handoffCodeAttempts.codeVersion, customer.version),
   )).limit(1)
   if (!attempt) {
     ;[attempt] = await tx.insert(handoffCodeAttempts).values({
-      orderId: input.order.id, purpose: input.purpose, actorId: input.actorId, codeVersion: customer.version,
+      orderId: input.order.id, runId: input.runId, purpose: input.purpose,
+      actorId: input.actorId, codeVersion: customer.version,
     }).returning()
   }
   if (attempt!.lockedUntil && attempt!.lockedUntil.getTime() > input.now.getTime()) return false
@@ -600,9 +934,12 @@ export async function completeCorrectionWithCode(db: Db, input: {
       if (replay.replayed) return { result: 'COMPLETED' as const }
       throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção já foi concluída')
     }
-    if (run.status !== 'PICKED_UP') throw new IncidentError('INCIDENT_STATE_CHANGED', 'Correção não está pronta para conclusão')
+    if (run.status !== 'ARRIVED_CUSTOMER') {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Confirme a chegada ao cliente antes da entrega')
+    }
     const valid = await verifyCorrectionCode(tx, {
-      order, actorId: input.driverUserId, purpose: 'CORRECTION_DELIVERY', submittedCode: input.submittedCode,
+      order, runId: run.id, actorId: input.driverUserId,
+      purpose: 'CORRECTION_DELIVERY', submittedCode: input.submittedCode,
       secret: input.secret, now: input.now,
     })
     if (!valid) return { result: 'INVALID_OR_LOCKED' as const }
@@ -645,7 +982,8 @@ export async function completeCorrectionCustomerPickupWithCode(db: Db, input: {
     }
     if (run.status !== 'PENDING') throw new IncidentError('INCIDENT_STATE_CHANGED', 'Retirada corretiva não está pronta')
     const valid = await verifyCorrectionCode(tx, {
-      order, actorId: input.storeUserId, purpose: 'CORRECTION_CUSTOMER_PICKUP', submittedCode: input.submittedCode,
+      order, runId: run.id, actorId: input.storeUserId,
+      purpose: 'CORRECTION_CUSTOMER_PICKUP', submittedCode: input.submittedCode,
       secret: input.secret, now: input.now,
     })
     if (!valid) return { result: 'INVALID_OR_LOCKED' as const }

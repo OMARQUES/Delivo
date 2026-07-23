@@ -24,6 +24,7 @@ import {
 import { customerAddresses, driverRequestTarget, orderItemOptions, orderItems, orders } from './orders'
 import { stores } from './stores'
 import { users } from './users'
+import { pickupConfirmationMode } from './handoff-enums'
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -190,6 +191,7 @@ export const incidentFulfillmentRuns = pgTable(
     payCents: integer('pay_cents').notNull().default(0),
     assignmentGeneration: uuid('assignment_generation'),
     custodyGeneration: uuid('custody_generation'),
+    pickupConfirmationModeSnapshot: pickupConfirmationMode('pickup_confirmation_mode_snapshot'),
     pickupMode: recoveryPickupMode('pickup_mode'),
     recoveryMode: recoveryMode('recovery_mode'),
     responseDeadlineAt: timestamp('response_deadline_at', { withTimezone: true }),

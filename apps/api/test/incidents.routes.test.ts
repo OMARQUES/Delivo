@@ -116,7 +116,9 @@ describe('incident routes', () => {
     const detail = await request(`/store/me/orders/${f.order.id}/incidents`, {}, f.storeToken)
     expect(detail.status).toBe(200)
     const detailBody = await detail.json() as { incidents: Array<{ claimComponents?: Array<{ itemName: string; quantity: number }> }> }
-    expect(detailBody.incidents[0]?.claimComponents).toEqual([{ itemName: 'Burger', optionLabel: null, quantity: 1 }])
+    expect(detailBody.incidents[0]?.claimComponents).toEqual([
+      expect.objectContaining({ itemName: 'Burger', optionLabel: null, quantity: 1 }),
+    ])
   })
 
   it('does not let the Customer bypass the Store response by disputing immediately', async () => {

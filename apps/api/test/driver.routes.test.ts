@@ -183,7 +183,7 @@ describe('driver flow via HTTP', () => {
 
     const otherDriver = await req('/driver/deliveries/operations', {}, driver2Token)
     expect(otherDriver.status).toBe(200)
-    expect(await otherDriver.json()).toEqual({ active: [], returns: [] })
+    expect(await otherDriver.json()).toEqual({ active: [], returns: [], correctionRuns: [] })
 
     for (const to of ['PREPARING', 'READY']) {
       await storeUpdateOrderStatus(testDb, storeId, order.id, to as OrderStatus, customerId)

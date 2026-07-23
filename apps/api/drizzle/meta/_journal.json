@@ -358,6 +358,13 @@
       "when": 1784749533757,
       "tag": "0050_sudden_mole_man",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1784817564425,
+      "tag": "0051_stale_tombstone",
+      "breakpoints": true
     }
   ]
 }

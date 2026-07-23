@@ -25,16 +25,25 @@ import { openItemClaim, storeRespondClaim } from '../src/services/item-claim.ser
 import { deriveCustomerHandoffCode } from '../src/security/handoff-crypto'
 import {
   assignCorrectionRun,
+  arriveCorrectionCustomer,
+  arriveCorrectionStore,
   createCorrectionRun,
   completeCorrectionWithCode,
   completeCorrectionCustomerPickupWithCode,
   failCorrectionRun,
   listDriverCorrectionRuns,
+  listAssignedDriverCorrectionRuns,
   proactiveCorrection,
   proposeCorrectionAddress,
   refuseCorrectionRun,
-  storeConfirmCorrectionPickup,
+  releaseCorrectionRun,
 } from '../src/services/incident-fulfillment.service'
+import {
+  consumePickupQr,
+  getDriverCorrectionPickupProof,
+  getStoreCorrectionPickupProof,
+  storeConfirmCorrectionPickupProof,
+} from '../src/services/pickup-handoff.service'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -58,6 +67,54 @@ async function setupInCorrection() {
   const { incident } = await openItemClaim(testDb, { orderId: order!.id, actorUserId: customer.id, type: 'ITEM_WRONG', preference: 'REDELIVERY', components: [{ kind: 'ITEM', orderItemId: item!.id, quantity: 1 }], requestId: 'claim-1', appEnv: 'local' })
   await storeRespondClaim(testDb, { orderId: order!.id, incidentId: incident.id, storeUserId: store.ownerUserId, decision: 'START_CORRECTION', requestId: 'resp-1' })
   return { store, customer, order: order!, item: item!, incidentId: incident.id }
+}
+
+async function collectCorrectionAtStore(input: {
+  runId: string
+  driverId: string
+  storeId: string
+  storeOwnerId: string
+}) {
+  const [store] = await testDb.select({ lat: stores.lat, lng: stores.lng })
+    .from(stores).where(eq(stores.id, input.storeId))
+  await arriveCorrectionStore(testDb, {
+    runId: input.runId,
+    driverUserId: input.driverId,
+    location: {
+      lat: store!.lat,
+      lng: store!.lng,
+      accuracyM: 5,
+      sampleTimestamp: new Date().toISOString(),
+    },
+    requestId: `arrive-store-${input.runId}`,
+    enforced: true,
+  })
+  return storeConfirmCorrectionPickupProof(
+    testDb,
+    input.storeId,
+    input.runId,
+    'CLICK',
+    input.storeOwnerId,
+  )
+}
+
+async function arriveCorrectionDestination(input: {
+  runId: string
+  driverId: string
+  order: typeof orders.$inferSelect
+}) {
+  await arriveCorrectionCustomer(testDb, {
+    runId: input.runId,
+    driverUserId: input.driverId,
+    location: {
+      lat: input.order.addressLat!,
+      lng: input.order.addressLng!,
+      accuracyM: 5,
+      sampleTimestamp: new Date().toISOString(),
+    },
+    requestId: `arrive-customer-${input.runId}`,
+    enforced: true,
+  })
 }
 
 describe('createCorrectionRun', () => {
@@ -200,7 +257,13 @@ describe('correction completion and failure', () => {
       resourceKind: 'CORRECTION_RUN', runId: run.id, status: 'PENDING', assignedToMe: false,
     })])
     await assignCorrectionRun(testDb, { runId: run.id, driverUserId: driver.id, requestId: 'accept-opportunity' })
-    await storeConfirmCorrectionPickup(testDb, { runId: run.id, storeUserId: f.store.ownerUserId, requestId: 'pickup-correction' })
+    expect(await listDriverCorrectionRuns(testDb, driver.id)).toEqual([])
+    expect(await listAssignedDriverCorrectionRuns(testDb, driver.id)).toEqual([
+      expect.objectContaining({ runId: run.id, status: 'ASSIGNED', assignedToMe: true }),
+    ])
+    await collectCorrectionAtStore({
+      runId: run.id, driverId: driver.id, storeId: f.store.id, storeOwnerId: f.store.ownerUserId,
+    })
     const [picked] = await testDb.select().from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, run.id))
     expect(picked!.status).toBe('PICKED_UP')
   })
@@ -211,18 +274,184 @@ describe('correction completion and failure', () => {
     await testDb.insert(drivers).values({ userId: driver.id, isAvailable: true })
     const run = await createCorrectionRun(testDb, { orderId: f.order.id, incidentId: f.incidentId, storeUserId: f.store.ownerUserId, pickupMode: 'STORE_PICKUP', dispatchTarget: 'GENERAL', manifest: [{ orderItemId: f.item.id, quantity: 1 }], requestId: 'run-code' })
     await assignCorrectionRun(testDb, { runId: run.id, driverUserId: driver.id, requestId: 'accept-code' })
-    await storeConfirmCorrectionPickup(testDb, { runId: run.id, storeUserId: f.store.ownerUserId, requestId: 'pickup-code' })
     const secret = new Uint8Array(32).fill(7)
+    const code = await deriveCustomerHandoffCode(secret, { customerId: f.customer.id, orderId: f.order.id, mode: 'FIXED', version: 1 })
+    await expect(completeCorrectionWithCode(testDb, {
+      runId: run.id, driverUserId: driver.id, submittedCode: code, secret,
+      now: new Date(), requestId: 'complete-before-arrival',
+    })).rejects.toMatchObject({ code: 'INCIDENT_STATE_CHANGED' })
+    await collectCorrectionAtStore({
+      runId: run.id, driverId: driver.id, storeId: f.store.id, storeOwnerId: f.store.ownerUserId,
+    })
+    await expect(completeCorrectionWithCode(testDb, {
+      runId: run.id, driverUserId: driver.id, submittedCode: code, secret,
+      now: new Date(), requestId: 'complete-before-customer-arrival',
+    })).rejects.toMatchObject({ code: 'INCIDENT_STATE_CHANGED' })
+    await arriveCorrectionDestination({ runId: run.id, driverId: driver.id, order: f.order })
 
     expect(await completeCorrectionWithCode(testDb, { runId: run.id, driverUserId: driver.id, submittedCode: '000000', secret, now: new Date(), requestId: 'complete-wrong' }))
       .toMatchObject({ result: 'INVALID_OR_LOCKED' })
-    const code = await deriveCustomerHandoffCode(secret, { customerId: f.customer.id, orderId: f.order.id, mode: 'FIXED', version: 1 })
     expect(await completeCorrectionWithCode(testDb, { runId: run.id, driverUserId: driver.id, submittedCode: code, secret, now: new Date(), requestId: 'complete-right' }))
       .toMatchObject({ result: 'COMPLETED' })
     expect(await completeCorrectionWithCode(testDb, { runId: run.id, driverUserId: driver.id, submittedCode: code, secret, now: new Date(), requestId: 'complete-right' }))
       .toMatchObject({ result: 'COMPLETED' })
     const [incident] = await testDb.select().from(orderIncidents).where(eq(orderIncidents.id, f.incidentId))
     expect(incident!.outcome).toBe('REDELIVERED')
+  })
+
+  it('releases before custody idempotently and invalidates the old Driver assignment', async () => {
+    const f = await setupInCorrection()
+    const driver = await createVerifiedTestUser({ name: 'Entregador', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER', status: 'ACTIVE' })
+    await testDb.insert(drivers).values({ userId: driver.id, isAvailable: true })
+    const run = await createCorrectionRun(testDb, {
+      orderId: f.order.id, incidentId: f.incidentId, storeUserId: f.store.ownerUserId,
+      pickupMode: 'STORE_PICKUP', dispatchTarget: 'GENERAL',
+      manifest: [{ orderItemId: f.item.id, quantity: 1 }], requestId: 'run-release',
+    })
+    await assignCorrectionRun(testDb, { runId: run.id, driverUserId: driver.id, requestId: 'accept-release' })
+    const first = await releaseCorrectionRun(testDb, { runId: run.id, driverUserId: driver.id, requestId: 'release-1' })
+    expect(first).toMatchObject({
+      status: 'PENDING', assignedDriverId: null, assignmentGeneration: null,
+      pickupConfirmationModeSnapshot: null,
+    })
+    await expect(releaseCorrectionRun(testDb, {
+      runId: run.id, driverUserId: driver.id, requestId: 'release-1',
+    })).resolves.toMatchObject({ status: 'PENDING', assignedDriverId: null })
+    await expect(assignCorrectionRun(testDb, {
+      runId: run.id, driverUserId: driver.id, requestId: 'reaccept-release',
+    })).rejects.toMatchObject({ code: 'INCIDENT_NOT_ALLOWED' })
+  })
+
+  it('uses a one-time run-scoped QR only after Store arrival', async () => {
+    const f = await setupInCorrection()
+    await testDb.update(stores).set({ pickupConfirmationMode: 'QR' }).where(eq(stores.id, f.store.id))
+    const driver = await createVerifiedTestUser({ name: 'Entregador', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER', status: 'ACTIVE' })
+    await testDb.insert(drivers).values({ userId: driver.id, isAvailable: true })
+    const run = await createCorrectionRun(testDb, {
+      orderId: f.order.id, incidentId: f.incidentId, storeUserId: f.store.ownerUserId,
+      pickupMode: 'STORE_PICKUP', dispatchTarget: 'GENERAL',
+      manifest: [{ orderItemId: f.item.id, quantity: 1 }], requestId: 'run-qr',
+    })
+    await assignCorrectionRun(testDb, { runId: run.id, driverUserId: driver.id, requestId: 'accept-qr' })
+    const secret = new Uint8Array(32).fill(3)
+    await expect(getStoreCorrectionPickupProof(testDb, f.store.id, run.id, secret, new Date()))
+      .rejects.toMatchObject({ status: 409 })
+    await expect(getStoreCorrectionPickupProof(testDb, crypto.randomUUID(), run.id, secret, new Date()))
+      .rejects.toMatchObject({ status: 404 })
+    const otherDriver = await createVerifiedTestUser({
+      name: 'Outro entregador',
+      email: `other-${crypto.randomUUID()}@t.local`,
+      role: 'DRIVER',
+      status: 'ACTIVE',
+    })
+    await testDb.insert(drivers).values({ userId: otherDriver.id, isAvailable: true })
+    await expect(arriveCorrectionStore(testDb, {
+      runId: run.id,
+      driverUserId: otherDriver.id,
+      location: { lat: -23.5, lng: -46.6, accuracyM: 5, sampleTimestamp: new Date().toISOString() },
+      requestId: 'cross-driver-arrival',
+      enforced: true,
+    })).rejects.toMatchObject({ code: 'INCIDENT_NOT_ALLOWED' })
+    await expect(arriveCorrectionStore(testDb, {
+      runId: run.id,
+      driverUserId: driver.id,
+      location: { lat: -22.5, lng: -45.6, accuracyM: 5, sampleTimestamp: new Date().toISOString() },
+      requestId: 'out-of-range-arrival',
+      enforced: true,
+    })).rejects.toMatchObject({ code: 'LOCATION_OUT_OF_RANGE' })
+    await arriveCorrectionStore(testDb, {
+      runId: run.id, driverUserId: driver.id,
+      location: { lat: -23.5, lng: -46.6, accuracyM: 5, sampleTimestamp: new Date().toISOString() },
+      requestId: 'arrive-store-qr', enforced: true,
+    })
+    await expect(getDriverCorrectionPickupProof(testDb, driver.id, run.id, secret))
+      .resolves.toMatchObject({ mode: 'QR', requiresQrScan: true })
+    const proof = await getStoreCorrectionPickupProof(testDb, f.store.id, run.id, secret, new Date())
+    expect(proof.qrToken).toBeTruthy()
+    await expect(consumePickupQr(testDb, driver.id, proof.qrToken!, secret, new Date()))
+      .resolves.toEqual({ resource: 'CORRECTION_RUN', collected: 1 })
+    await expect(consumePickupQr(testDb, driver.id, proof.qrToken!, secret, new Date()))
+      .rejects.toMatchObject({ status: 409 })
+  })
+
+  it('isolates code-attempt lockouts between corrective runs of the same order', async () => {
+    const f = await setupInCorrection()
+    const driver = await createVerifiedTestUser({
+      name: 'Entregador',
+      email: `d-${crypto.randomUUID()}@t.local`,
+      role: 'DRIVER',
+      status: 'ACTIVE',
+    })
+    await testDb.insert(drivers).values({ userId: driver.id, isAvailable: true })
+    const secret = new Uint8Array(32).fill(5)
+    const code = await deriveCustomerHandoffCode(secret, {
+      customerId: f.customer.id,
+      orderId: f.order.id,
+      mode: 'FIXED',
+      version: 1,
+    })
+    const first = await createCorrectionRun(testDb, {
+      orderId: f.order.id,
+      incidentId: f.incidentId,
+      storeUserId: f.store.ownerUserId,
+      pickupMode: 'STORE_PICKUP',
+      dispatchTarget: 'GENERAL',
+      manifest: [{ orderItemId: f.item.id, quantity: 1 }],
+      requestId: 'run-attempt-lock-1',
+    })
+    await assignCorrectionRun(testDb, {
+      runId: first.id,
+      driverUserId: driver.id,
+      requestId: 'accept-attempt-lock-1',
+    })
+    await collectCorrectionAtStore({
+      runId: first.id,
+      driverId: driver.id,
+      storeId: f.store.id,
+      storeOwnerId: f.store.ownerUserId,
+    })
+    await arriveCorrectionDestination({ runId: first.id, driverId: driver.id, order: f.order })
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await completeCorrectionWithCode(testDb, {
+        runId: first.id,
+        driverUserId: driver.id,
+        submittedCode: '000000',
+        secret,
+        now: new Date(),
+        requestId: `wrong-run-1-${attempt}`,
+      })
+    }
+    await failCorrectionRun(testDb, { runId: first.id })
+
+    const second = await createCorrectionRun(testDb, {
+      orderId: f.order.id,
+      incidentId: f.incidentId,
+      storeUserId: f.store.ownerUserId,
+      pickupMode: 'STORE_PICKUP',
+      dispatchTarget: 'GENERAL',
+      manifest: [{ orderItemId: f.item.id, quantity: 1 }],
+      requestId: 'run-attempt-lock-2',
+    })
+    await assignCorrectionRun(testDb, {
+      runId: second.id,
+      driverUserId: driver.id,
+      requestId: 'accept-attempt-lock-2',
+    })
+    await collectCorrectionAtStore({
+      runId: second.id,
+      driverId: driver.id,
+      storeId: f.store.id,
+      storeOwnerId: f.store.ownerUserId,
+    })
+    await arriveCorrectionDestination({ runId: second.id, driverId: driver.id, order: f.order })
+    await expect(completeCorrectionWithCode(testDb, {
+      runId: second.id,
+      driverUserId: driver.id,
+      submittedCode: code,
+      secret,
+      now: new Date(),
+      requestId: 'right-run-2',
+    })).resolves.toEqual({ result: 'COMPLETED' })
   })
 
   it('completes a corrective Customer pickup only with the current code', async () => {
@@ -251,7 +480,10 @@ describe('correction completion and failure', () => {
     await testDb.insert(drivers).values({ userId: driver.id, isAvailable: true })
     const run = await createCorrectionRun(testDb, { orderId: f.order.id, incidentId: f.incidentId, storeUserId: f.store.ownerUserId, pickupMode: 'STORE_PICKUP', dispatchTarget: 'GENERAL', manifest: [{ orderItemId: f.item.id, quantity: 1 }], requestId: 'run-c' })
     await assignCorrectionRun(testDb, { runId: run.id, driverUserId: driver.id, requestId: 'accept-ledger' })
-    await storeConfirmCorrectionPickup(testDb, { runId: run.id, storeUserId: f.store.ownerUserId, requestId: 'pickup-c' })
+    await collectCorrectionAtStore({
+      runId: run.id, driverId: driver.id, storeId: f.store.id, storeOwnerId: f.store.ownerUserId,
+    })
+    await arriveCorrectionDestination({ runId: run.id, driverId: driver.id, order: f.order })
     const secret = new Uint8Array(32).fill(9)
     const code = await deriveCustomerHandoffCode(secret, { customerId: f.customer.id, orderId: f.order.id, mode: 'FIXED', version: 1 })
     await completeCorrectionWithCode(testDb, { runId: run.id, driverUserId: driver.id, submittedCode: code, secret, now: new Date(), requestId: 'complete-ledger' })

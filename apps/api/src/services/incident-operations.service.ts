@@ -155,6 +155,7 @@ export async function listOrderIncidentOperations(db: Db, orderId: string, viewe
         status: run.status,
         legStatus: membership.legStatus,
         pickupMode: run.pickupMode,
+        pickupConfirmationMode: run.pickupConfirmationModeSnapshot,
         dispatchTarget: run.dispatchTarget,
         assigned: run.assignedDriverId != null,
         ...(viewer === 'STORE' ? { payCents: run.payCents } : {}),

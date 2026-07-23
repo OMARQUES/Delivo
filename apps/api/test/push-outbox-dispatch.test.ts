@@ -49,14 +49,16 @@ describe('push outbox dispatcher', () => {
   })
 
   it('rechecks principal eligibility without contacting FCM', async () => {
-    const { store, ids } = await cancellationFixture()
+    const { store } = await cancellationFixture()
+    const [storeDelivery] = await testDb.select({ id: pushOutbox.id }).from(pushOutbox)
+      .where(eq(pushOutbox.recipientUserId, store.ownerUserId))
     await testDb.update(users).set({ status: 'BLOCKED' }).where(eq(users.id, store.ownerUserId))
     const auth = vi.fn(async () => ({ kind: 'READY', bearer: 'bearer' } as const))
     const send = vi.fn(async () => ({ kind: 'SENT' } as const))
-    await dispatchDuePushOutbox(testDb, env, { ids: [ids[0]!], limit: 10, externalRequestBudget: 11, concurrency: 3, getAccessToken: auth, sendMessage: send })
+    await dispatchDuePushOutbox(testDb, env, { ids: [storeDelivery!.id], limit: 10, externalRequestBudget: 11, concurrency: 3, getAccessToken: auth, sendMessage: send })
     expect(auth).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
-    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.id, ids[0]!)))[0]?.status).toBe('DISABLED')
+    expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.id, storeDelivery!.id)))[0]?.status).toBe('DISABLED')
   })
 
   it('disables a current-state event that became stale before FCM', async () => {

@@ -111,7 +111,7 @@ function requireOrderId(orderId: string | null | undefined): string {
 }
 
 type PickupPinInput = {
-  resourceType: 'ORDER' | 'BATCH'
+  resourceType: 'ORDER' | 'BATCH' | 'CORRECTION_RUN'
   resourceId: string
   assignmentGeneration: string
 }

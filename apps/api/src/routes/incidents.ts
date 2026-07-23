@@ -23,6 +23,7 @@ import {
   RescueTransferCodeSchema,
   RescueTransferQrSchema,
   StoreRespondClaimSchema,
+  StorePickupConfirmSchema,
   WaiveReturnSchema,
   resolveGeofenceEnforcement,
 } from '@delivery/shared'
@@ -33,13 +34,15 @@ import { IncidentError } from '../services/incident.service'
 import { disputeClaim, openItemClaim, storeRespondClaim } from '../services/item-claim.service'
 import {
   assignCorrectionRun,
+  arriveCorrectionCustomer,
+  arriveCorrectionStore,
   completeCorrectionCustomerPickupWithCode,
   completeCorrectionWithCode,
   createCorrectionRun,
   proposeCorrectionAddress,
   proactiveCorrection,
   refuseCorrectionRun,
-  storeConfirmCorrectionPickup,
+  releaseCorrectionRun,
 } from '../services/incident-fulfillment.service'
 import {
   driverDecideAddressChange,
@@ -70,6 +73,13 @@ import { readLimitedArrayBuffer } from '../security/request-body'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 import { listIncidentClaimComponents, listOrderIncidentOperations } from '../services/incident-operations.service'
 import { getPlatformSettings, resolveIncidentSettings } from '../services/platform-settings.service'
+import {
+  driverCollectCorrection,
+  getDriverCorrectionPickupProof,
+  getStoreCorrectionPickupProof,
+  PickupHandoffError,
+  storeConfirmCorrectionPickupProof,
+} from '../services/pickup-handoff.service'
 
 /** Maps a service error to a sanitized {error, code} JSON response; never leaks internals. */
 function mapError(error: unknown): never {
@@ -77,6 +87,9 @@ function mapError(error: unknown): never {
     throw new HTTPException(error.status, { message: JSON.stringify({ error: error.message, code: error.code }) })
   }
   if (error instanceof IncidentEvidenceError) {
+    throw new HTTPException(error.status, { message: error.message })
+  }
+  if (error instanceof PickupHandoffError) {
     throw new HTTPException(error.status, { message: error.message })
   }
   throw error
@@ -297,7 +310,16 @@ incidentRoutes.get('/store/me/orders/:orderId/incidents', async (c) => {
   return c.json({
     incidents: rows.map((row) => ({
       ...projectIncidentForStore(row),
-      claimComponents: claimComponents.filter((component) => component.incidentId === row.id).map(({ incidentId: _incidentId, ...component }) => component),
+      claimComponents: claimComponents
+        .filter((component) => component.incidentId === row.id)
+        .map((component) => ({
+          kind: component.kind,
+          orderItemId: component.orderItemId,
+          orderItemOptionId: component.orderItemOptionId,
+          itemName: component.itemName,
+          optionLabel: component.optionLabel,
+          quantity: component.quantity,
+        })),
       correctionAddress: row.correctionAddressId
         ? correctionAddressById.get(row.correctionAddressId) ?? null
         : null,
@@ -389,13 +411,40 @@ incidentRoutes.post('/store/me/orders/:orderId/incidents/:incidentId/waive-damag
   return c.json({ id: result.incident.id, state: result.incident.state }, 200)
 })
 
-incidentRoutes.post('/store/me/correction-runs/:runId/pickup', authMiddleware, requireRole('STORE'), async (c) => {
+incidentRoutes.post('/store/me/correction-runs/:runId/pickup-proof', authMiddleware, requireRole('STORE'), async (c) => {
   const runId = c.req.param('runId')
   if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Correção inválida' })
-  const { requestId } = await parseJson(c, RequestKeyBody)
-  const result = await storeConfirmCorrectionPickup(c.get('db'), {
-    runId, storeUserId: c.get('auth')!.sub, requestId,
-  }).catch(mapError)
+  await consumeAll(c, [POLICIES.handoffPickupProofPrincipalMinute], c.get('auth')!.sub)
+  await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+  const [store] = await c.get('db').select({ id: stores.id }).from(stores)
+    .where(eq(stores.ownerUserId, c.get('auth')!.sub)).limit(1)
+  if (!store) throw new HTTPException(404, { message: 'Loja não encontrada' })
+  const result = await getStoreCorrectionPickupProof(
+    c.get('db'),
+    store.id,
+    runId,
+    resolveHandoffCodeSecret(c.env.HANDOFF_CODE_SECRET),
+    new Date(),
+  ).catch(mapError)
+  return c.json(result, 200)
+})
+
+incidentRoutes.post('/store/me/correction-runs/:runId/pickup-confirm', authMiddleware, requireRole('STORE'), async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Correção inválida' })
+  const body = await parseJson(c, StorePickupConfirmSchema)
+  await consumeAll(c, [POLICIES.handoffPickupProofPrincipalMinute], c.get('auth')!.sub)
+  await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+  const [store] = await c.get('db').select({ id: stores.id }).from(stores)
+    .where(eq(stores.ownerUserId, c.get('auth')!.sub)).limit(1)
+  if (!store) throw new HTTPException(404, { message: 'Loja não encontrada' })
+  const result = await storeConfirmCorrectionPickupProof(
+    c.get('db'),
+    store.id,
+    runId,
+    body.method,
+    c.get('auth')!.sub,
+  ).catch(mapError)
   return c.json({ runId: result.id, status: result.status }, 200)
 })
 
@@ -560,10 +609,70 @@ incidentRoutes.post('/driver/correction-runs/:runId/refuse', async (c) => {
   return c.json(await refuseCorrectionRun(c.get('db'), { runId, driverUserId: c.get('auth')!.sub, requestId }).catch(mapError), 200)
 })
 
+incidentRoutes.post('/driver/correction-runs/:runId/release', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Correção inválida' })
+  const { requestId } = await parseJson(c, RequestKeyBody)
+  const result = await releaseCorrectionRun(c.get('db'), {
+    runId,
+    driverUserId: c.get('auth')!.sub,
+    requestId,
+  }).catch(mapError)
+  return c.json({ runId: result.id, status: result.status }, 200)
+})
+
+incidentRoutes.post('/driver/correction-runs/:runId/arrived-store', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Correção inválida' })
+  const body = await parseJson(c, CustomerArrivalSchema)
+  return c.json(await arriveCorrectionStore(c.get('db'), {
+    runId,
+    driverUserId: c.get('auth')!.sub,
+    location: body.location,
+    requestId: body.requestId,
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+  }).catch(mapError), 200)
+})
+
+incidentRoutes.get('/driver/correction-runs/:runId/pickup-proof', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Correção inválida' })
+  await consumeAll(c, [POLICIES.handoffPickupProofPrincipalMinute], c.get('auth')!.sub)
+  await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+  return c.json(await getDriverCorrectionPickupProof(
+    c.get('db'),
+    c.get('auth')!.sub,
+    runId,
+    resolveHandoffCodeSecret(c.env.HANDOFF_CODE_SECRET),
+  ).catch(mapError), 200)
+})
+
+incidentRoutes.post('/driver/correction-runs/:runId/collect', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Correção inválida' })
+  const result = await driverCollectCorrection(c.get('db'), c.get('auth')!.sub, runId).catch(mapError)
+  return c.json({ runId: result.id, status: result.status }, 200)
+})
+
+incidentRoutes.post('/driver/correction-runs/:runId/arrived-customer', async (c) => {
+  const runId = c.req.param('runId')
+  if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Correção inválida' })
+  const body = await parseJson(c, CustomerArrivalSchema)
+  return c.json(await arriveCorrectionCustomer(c.get('db'), {
+    runId,
+    driverUserId: c.get('auth')!.sub,
+    location: body.location,
+    requestId: body.requestId,
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+  }).catch(mapError), 200)
+})
+
 incidentRoutes.post('/driver/correction-runs/:runId/complete', async (c) => {
   const runId = c.req.param('runId')
   if (!UUID.safeParse(runId).success) throw new HTTPException(400, { message: 'Correção inválida' })
   const body = await parseJson(c, z.object({ code: z.string().regex(/^\d{6}$/), requestId: RequestKeySchema }).strict())
+  await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
+  await consumeAll(c, [POLICIES.handoffCodeSubmitIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
   const result = await completeCorrectionWithCode(c.get('db'), {
     runId, driverUserId: c.get('auth')!.sub, submittedCode: body.code,
     secret: resolveHandoffCodeSecret(c.env.HANDOFF_CODE_SECRET), now: new Date(), requestId: body.requestId,

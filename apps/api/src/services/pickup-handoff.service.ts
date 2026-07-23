@@ -2,11 +2,19 @@ import { and, eq, gt, inArray, isNull } from 'drizzle-orm'
 import type { DriverAssignmentMode, DriverPickupProof, PickupConfirmationMode, PickupProof } from '@delivery/shared'
 import type { OrderStatus } from '@delivery/shared/constants'
 import type { Db, DbTransaction } from '../db/client'
-import { deliveryBatches, orderHandoffEvents, orders, pickupHandoffChallenges, stores } from '../db/schema'
+import {
+  deliveryBatches,
+  incidentFulfillmentOrders,
+  incidentFulfillmentRuns,
+  orderHandoffEvents,
+  orders,
+  pickupHandoffChallenges,
+  stores,
+} from '../db/schema'
 import { addEvent } from './order-events'
 import { getPlatformSettings } from './platform-settings.service'
 import { derivePickupPin, resolveEffectivePickupMode, signPickupQrToken, verifyPickupQrToken } from '../security/handoff-crypto'
-import { enqueueOrderPushEvent } from '../push/enqueue.service'
+import { enqueueOrderPushEvent, enqueuePushEvent } from '../push/enqueue.service'
 
 // ORDER-HANDOFF-02: Store-to-Driver pickup proof. The PIN/QR are HMAC-derived and never
 // stored; the challenge row holds no token/PIN. One batch has one generation and one PIN/QR.
@@ -74,17 +82,41 @@ export async function snapshotBatchPickupAssignment(
     .where(eq(deliveryBatches.id, batchId))
 }
 
-async function consumeActiveChallenges(tx: DbTransaction, ref: { orderId?: string; batchId?: string }, now: Date): Promise<void> {
+/** Snapshots pickup policy for one corrective leg without mutating the commercial order. */
+export async function snapshotCorrectionPickupAssignment(
+  tx: DbTransaction,
+  runId: string,
+  assignmentMode: DriverAssignmentMode,
+): Promise<{ mode: PickupConfirmationMode; generation: string }> {
+  const [run] = await tx.select({ storeId: incidentFulfillmentRuns.storeId })
+    .from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, runId)).limit(1)
+  if (!run) throw new PickupHandoffError('Reentrega não encontrada', 404)
+  const mode = await resolveEffectiveMode(tx, run.storeId, assignmentMode)
+  const generation = crypto.randomUUID()
+  await tx.update(incidentFulfillmentRuns).set({
+    pickupConfirmationModeSnapshot: mode,
+    assignmentGeneration: generation,
+  }).where(eq(incidentFulfillmentRuns.id, runId))
+  return { mode, generation }
+}
+
+async function consumeActiveChallenges(
+  tx: DbTransaction,
+  ref: { orderId?: string; batchId?: string; runId?: string },
+  now: Date,
+): Promise<void> {
   const where = ref.orderId
     ? and(eq(pickupHandoffChallenges.orderId, ref.orderId), isNull(pickupHandoffChallenges.consumedAt))
-    : and(eq(pickupHandoffChallenges.batchId, ref.batchId!), isNull(pickupHandoffChallenges.consumedAt))
+    : ref.batchId
+      ? and(eq(pickupHandoffChallenges.batchId, ref.batchId), isNull(pickupHandoffChallenges.consumedAt))
+      : and(eq(pickupHandoffChallenges.runId, ref.runId!), isNull(pickupHandoffChallenges.consumedAt))
   await tx.update(pickupHandoffChallenges).set({ consumedAt: now }).where(where)
 }
 
 /** Clears the snapshot and invalidates any outstanding QR on release/cancellation/reassignment. */
 export async function invalidatePickupAssignment(
   tx: DbTransaction,
-  ref: { orderId?: string; batchId?: string },
+  ref: { orderId?: string; batchId?: string; runId?: string },
   now: Date,
 ): Promise<void> {
   if (ref.orderId) {
@@ -94,6 +126,13 @@ export async function invalidatePickupAssignment(
   if (ref.batchId) {
     await tx.update(deliveryBatches).set({ pickupConfirmationModeSnapshot: null, pickupAssignmentGeneration: null }).where(eq(deliveryBatches.id, ref.batchId))
     await consumeActiveChallenges(tx, { batchId: ref.batchId }, now)
+  }
+  if (ref.runId) {
+    await tx.update(incidentFulfillmentRuns).set({
+      pickupConfirmationModeSnapshot: null,
+      assignmentGeneration: null,
+    }).where(eq(incidentFulfillmentRuns.id, ref.runId))
+    await consumeActiveChallenges(tx, { runId: ref.runId }, now)
   }
 }
 
@@ -221,7 +260,7 @@ function ensureAssigned(mode: PickupConfirmationMode | null, generation: string 
 /** Issues or renews the single active QR challenge for a resource generation (resource locked first). */
 async function issueQrToken(
   db: Db,
-  resource: { orderId?: string; batchId?: string },
+  resource: { orderId?: string; batchId?: string; runId?: string },
   generation: string,
   secret: Uint8Array,
   now: Date,
@@ -244,7 +283,7 @@ async function issueQrToken(
         !current || !current.driverId || current.batchId || !COLLECTIBLE.includes(current.status)
         || current.mode !== 'QR' || current.generation !== generation
       ) throw new PickupHandoffError('Coleta indisponível para este pedido', 409)
-    } else {
+    } else if (resource.batchId) {
       const [current] = await tx
         .select({
           status: deliveryBatches.status,
@@ -253,14 +292,29 @@ async function issueQrToken(
           generation: deliveryBatches.pickupAssignmentGeneration,
         })
         .from(deliveryBatches)
-        .where(eq(deliveryBatches.id, resource.batchId!))
+        .where(eq(deliveryBatches.id, resource.batchId))
         .for('update')
       if (
         !current || !current.driverId || current.status !== 'ACCEPTED'
         || current.mode !== 'QR' || current.generation !== generation
       ) throw new PickupHandoffError('Coleta indisponível para este pacote', 409)
+    } else {
+      const [current] = await tx.select({
+        status: incidentFulfillmentRuns.status,
+        driverId: incidentFulfillmentRuns.assignedDriverId,
+        mode: incidentFulfillmentRuns.pickupConfirmationModeSnapshot,
+        generation: incidentFulfillmentRuns.assignmentGeneration,
+      }).from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, resource.runId!)).for('update')
+      if (
+        !current?.driverId || current.status !== 'ARRIVED_STORE'
+        || current.mode !== 'QR' || current.generation !== generation
+      ) throw new PickupHandoffError('Coleta indisponível para esta reentrega', 409)
     }
-    const matchResource = resource.orderId ? eq(pickupHandoffChallenges.orderId, resource.orderId) : eq(pickupHandoffChallenges.batchId, resource.batchId!)
+    const matchResource = resource.orderId
+      ? eq(pickupHandoffChallenges.orderId, resource.orderId)
+      : resource.batchId
+        ? eq(pickupHandoffChallenges.batchId, resource.batchId)
+        : eq(pickupHandoffChallenges.runId, resource.runId!)
     const [active] = await tx
       .select({ id: pickupHandoffChallenges.id, expiresAt: pickupHandoffChallenges.expiresAt })
       .from(pickupHandoffChallenges)
@@ -275,7 +329,13 @@ async function issueQrToken(
     const expiresAt = new Date(now.getTime() + QR_TTL_MS)
     const [created] = await tx
       .insert(pickupHandoffChallenges)
-      .values({ orderId: resource.orderId ?? null, batchId: resource.batchId ?? null, assignmentGeneration: generation, expiresAt })
+      .values({
+        orderId: resource.orderId ?? null,
+        batchId: resource.batchId ?? null,
+        runId: resource.runId ?? null,
+        assignmentGeneration: generation,
+        expiresAt,
+      })
       .returning({ id: pickupHandoffChallenges.id })
     const token = await signPickupQrToken(secret, { challengeId: created!.id, expiresAt })
     return { qrToken: token, qrExpiresAt: expiresAt }
@@ -320,6 +380,61 @@ export async function getDriverBatchPickupProof(db: Db, driverUserId: string, ba
   return { mode, pin, requiresQrScan: mode === 'QR' }
 }
 
+async function loadCorrectionForProof(db: Db, runId: string) {
+  const [run] = await db.select({
+    id: incidentFulfillmentRuns.id,
+    storeId: incidentFulfillmentRuns.storeId,
+    driverId: incidentFulfillmentRuns.assignedDriverId,
+    status: incidentFulfillmentRuns.status,
+    mode: incidentFulfillmentRuns.pickupConfirmationModeSnapshot,
+    generation: incidentFulfillmentRuns.assignmentGeneration,
+  }).from(incidentFulfillmentRuns).where(and(
+    eq(incidentFulfillmentRuns.id, runId),
+    eq(incidentFulfillmentRuns.kind, 'CORRECTIVE'),
+    eq(incidentFulfillmentRuns.pickupMode, 'STORE_PICKUP'),
+  )).limit(1)
+  if (!run) throw new PickupHandoffError('Reentrega não encontrada', 404)
+  return run
+}
+
+export async function getDriverCorrectionPickupProof(
+  db: Db,
+  driverUserId: string,
+  runId: string,
+  secret: Uint8Array,
+): Promise<DriverPickupProof> {
+  const run = await loadCorrectionForProof(db, runId)
+  if (run.driverId !== driverUserId || run.status !== 'ARRIVED_STORE') {
+    throw new PickupHandoffError('Coleta indisponível para esta reentrega', 409)
+  }
+  const { mode, generation } = ensureAssigned(run.mode, run.generation)
+  const pin = await derivePickupPin(secret, {
+    resourceType: 'CORRECTION_RUN', resourceId: run.id, assignmentGeneration: generation,
+  })
+  return { mode, pin, requiresQrScan: mode === 'QR' }
+}
+
+export async function getStoreCorrectionPickupProof(
+  db: Db,
+  storeId: string,
+  runId: string,
+  secret: Uint8Array,
+  now: Date,
+): Promise<PickupProof> {
+  const run = await loadCorrectionForProof(db, runId)
+  if (run.storeId !== storeId) throw new PickupHandoffError('Reentrega não encontrada', 404)
+  if (!run.driverId || run.status !== 'ARRIVED_STORE') {
+    throw new PickupHandoffError('Coleta indisponível para esta reentrega', 409)
+  }
+  const { mode, generation } = ensureAssigned(run.mode, run.generation)
+  const pin = await derivePickupPin(secret, {
+    resourceType: 'CORRECTION_RUN', resourceId: run.id, assignmentGeneration: generation,
+  })
+  if (mode !== 'QR') return { mode, pin, qrToken: null, qrExpiresAt: null }
+  const qr = await issueQrToken(db, { runId }, generation, secret, now)
+  return { mode, pin, qrToken: qr.qrToken, qrExpiresAt: qr.qrExpiresAt.toISOString() }
+}
+
 // ---- Collection confirmation ----
 
 /** NONE mode: the assigned Driver's own collect action. Rejects CLICK/QR resources. */
@@ -338,6 +453,112 @@ export async function driverCollectBatch(db: Db, driverUserId: string, batchId: 
     if (!batch || batch.driverId !== driverUserId || batch.status !== 'ACCEPTED') throw new PickupHandoffError('Pacote não encontrado', 404)
     if (batch.mode !== 'NONE') throw new PickupHandoffError('Confirme a coleta com a loja', 409)
     return applyBatchCollected(tx, batchId, { role: 'DRIVER', userId: driverUserId }, 'NONE')
+  })
+}
+
+async function applyCorrectionCollected(
+  tx: DbTransaction,
+  runId: string,
+  actor: { role: 'DRIVER' | 'STORE'; userId: string },
+  reason: string,
+) {
+  const [run] = await tx.select({
+    id: incidentFulfillmentRuns.id,
+    status: incidentFulfillmentRuns.status,
+  }).from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, runId)).for('update')
+  if (!run || run.status !== 'ARRIVED_STORE') {
+    throw new PickupHandoffError('Reentrega ainda não está pronta para coleta', 409)
+  }
+  const [membership] = await tx.select({ orderId: incidentFulfillmentOrders.orderId })
+    .from(incidentFulfillmentOrders).where(eq(incidentFulfillmentOrders.runId, runId)).limit(1)
+  if (!membership) throw new PickupHandoffError('Reentrega sem pedido associado', 409)
+  const [updated] = await tx.update(incidentFulfillmentRuns).set({
+    status: 'PICKED_UP',
+    custodyGeneration: crypto.randomUUID(),
+  }).where(and(
+    eq(incidentFulfillmentRuns.id, runId),
+    eq(incidentFulfillmentRuns.status, 'ARRIVED_STORE'),
+  )).returning()
+  if (!updated) throw new PickupHandoffError('Reentrega mudou — recarregue', 409)
+  await tx.update(incidentFulfillmentOrders).set({
+    legStatus: 'IN_TRANSIT',
+    custodyAt: new Date(),
+  }).where(eq(incidentFulfillmentOrders.runId, runId))
+  await recordHandoffAudit(tx, membership.orderId, 'CORRECTION_PICKUP_CONFIRMED', actor.role, actor.userId, reason)
+  await consumeActiveChallenges(tx, { runId }, new Date())
+  const [[commercialOrder], [store]] = await Promise.all([
+    tx.select({ customerId: orders.customerId }).from(orders)
+      .where(eq(orders.id, membership.orderId)).limit(1),
+    tx.select({ ownerUserId: stores.ownerUserId }).from(stores)
+      .innerJoin(incidentFulfillmentRuns, eq(incidentFulfillmentRuns.storeId, stores.id))
+      .where(eq(incidentFulfillmentRuns.id, runId)).limit(1),
+  ])
+  const recipients = [
+    updated.assignedDriverId
+      ? { userId: updated.assignedDriverId, client: 'DRIVER_WEB' as const }
+      : null,
+    store?.ownerUserId
+      ? { userId: store.ownerUserId, client: 'STORE_WEB' as const }
+      : null,
+    commercialOrder?.customerId
+      ? { userId: commercialOrder.customerId, client: 'CUSTOMER_WEB' as const }
+      : null,
+  ].filter((recipient): recipient is NonNullable<typeof recipient> => recipient !== null)
+  await enqueuePushEvent(tx, {
+    kind: 'INCIDENT_UPDATED',
+    occurrenceId: `correction-picked-up:${runId}:${updated.custodyGeneration}`,
+    referenceKind: 'ORDER',
+    referenceId: membership.orderId,
+    orderId: membership.orderId,
+    reasonCode: 'CORRECTION_RUN_UPDATED',
+    recipients,
+  })
+  return updated
+}
+
+export async function driverCollectCorrection(
+  db: Db,
+  driverUserId: string,
+  runId: string,
+) {
+  return db.transaction(async (tx) => {
+    const [run] = await tx.select({
+      assignedDriverId: incidentFulfillmentRuns.assignedDriverId,
+      mode: incidentFulfillmentRuns.pickupConfirmationModeSnapshot,
+    }).from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, runId)).for('update')
+    if (!run || run.assignedDriverId !== driverUserId) {
+      throw new PickupHandoffError('Reentrega não encontrada', 404)
+    }
+    if (run.mode !== 'NONE') throw new PickupHandoffError('Confirme a coleta com a loja', 409)
+    return applyCorrectionCollected(tx, runId, { role: 'DRIVER', userId: driverUserId }, 'NONE')
+  })
+}
+
+export async function storeConfirmCorrectionPickupProof(
+  db: Db,
+  storeId: string,
+  runId: string,
+  method: 'CLICK' | 'QR_FALLBACK',
+  actorUserId: string,
+) {
+  return db.transaction(async (tx) => {
+    const [run] = await tx.select({
+      storeId: incidentFulfillmentRuns.storeId,
+      assignedDriverId: incidentFulfillmentRuns.assignedDriverId,
+      mode: incidentFulfillmentRuns.pickupConfirmationModeSnapshot,
+    }).from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, runId)).for('update')
+    if (!run || run.storeId !== storeId) throw new PickupHandoffError('Reentrega não encontrada', 404)
+    if (!run.assignedDriverId) throw new PickupHandoffError('Nenhum entregador atribuído', 409)
+    const required = method === 'CLICK' ? 'CLICK' : 'QR'
+    if (run.mode !== required) {
+      throw new PickupHandoffError('Método de confirmação incompatível com a reentrega', 409)
+    }
+    return applyCorrectionCollected(
+      tx,
+      runId,
+      { role: 'STORE', userId: actorUserId },
+      method,
+    )
   })
 }
 
@@ -370,7 +591,7 @@ export async function storeConfirmBatchPickup(db: Db, storeId: string, batchId: 
 }
 
 /** Driver QR scan: parse/verify the token before the transaction, then lock resource -> challenge. */
-export async function consumePickupQr(db: Db, driverUserId: string, token: string, secret: Uint8Array, now: Date): Promise<{ resource: 'ORDER' | 'BATCH'; collected: number }> {
+export async function consumePickupQr(db: Db, driverUserId: string, token: string, secret: Uint8Array, now: Date): Promise<{ resource: 'ORDER' | 'BATCH' | 'CORRECTION_RUN'; collected: number }> {
   const verified = await verifyPickupQrToken(secret, token, now)
   if (!verified) throw new PickupHandoffError('QR inválido ou expirado', 409)
   return db.transaction(async (tx) => {
@@ -387,6 +608,31 @@ export async function consumePickupQr(db: Db, driverUserId: string, token: strin
       await tx.update(pickupHandoffChallenges).set({ consumedAt: now }).where(eq(pickupHandoffChallenges.id, challenge.id))
       await applyOrderCollected(tx, { id: order.id, status: order.status }, { role: 'DRIVER', userId: driverUserId }, 'coletado via QR', 'QR')
       return { resource: 'ORDER' as const, collected: 1 }
+    }
+    if (challenge.runId) {
+      const [run] = await tx.select({
+        id: incidentFulfillmentRuns.id,
+        assignedDriverId: incidentFulfillmentRuns.assignedDriverId,
+        status: incidentFulfillmentRuns.status,
+        mode: incidentFulfillmentRuns.pickupConfirmationModeSnapshot,
+        generation: incidentFulfillmentRuns.assignmentGeneration,
+      }).from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, challenge.runId)).for('update')
+      if (!run || run.assignedDriverId !== driverUserId || run.status !== 'ARRIVED_STORE') {
+        throw new PickupHandoffError('QR inválido ou expirado', 409)
+      }
+      if (run.mode !== 'QR' || run.generation !== challenge.assignmentGeneration) {
+        throw new PickupHandoffError('QR inválido ou expirado', 409)
+      }
+      const [stillActive] = await tx.select({ id: pickupHandoffChallenges.id })
+        .from(pickupHandoffChallenges).where(and(
+          eq(pickupHandoffChallenges.id, challenge.id),
+          isNull(pickupHandoffChallenges.consumedAt),
+        )).for('update')
+      if (!stillActive) throw new PickupHandoffError('QR inválido ou expirado', 409)
+      await tx.update(pickupHandoffChallenges).set({ consumedAt: now })
+        .where(eq(pickupHandoffChallenges.id, challenge.id))
+      await applyCorrectionCollected(tx, run.id, { role: 'DRIVER', userId: driverUserId }, 'QR')
+      return { resource: 'CORRECTION_RUN' as const, collected: 1 }
     }
     const batchId = challenge.batchId!
     const [batch] = await tx.select({ id: deliveryBatches.id, driverId: deliveryBatches.driverId, status: deliveryBatches.status, mode: deliveryBatches.pickupConfirmationModeSnapshot, generation: deliveryBatches.pickupAssignmentGeneration }).from(deliveryBatches).where(eq(deliveryBatches.id, batchId)).for('update')
