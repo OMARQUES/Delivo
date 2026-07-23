@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { useAuthStore } from './auth'
+import { __resetAuthCoordinator, eraseLegacyAuthStorage, useAuthStore } from './auth'
 
-const tokens = { accessToken: 'acc-1', refreshToken: 'ref-1' }
+const tokens = { accessToken: 'acc-1', accessExpiresAt: new Date(Date.now() + 300_000).toISOString() }
 const driver = { id: 'd1', name: 'Dan', role: 'DRIVER', status: 'ACTIVE', phone: '44', email: 'dan@email.com' }
 const customer = { ...driver, id: 'c1', role: 'CUSTOMER' }
 const verificationId = '123e4567-e89b-42d3-a456-426614174000'
@@ -14,13 +14,14 @@ const flow = {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  __resetAuthCoordinator()
   localStorage.clear()
   sessionStorage.clear()
   vi.restoreAllMocks()
 })
 
 describe('driver auth store', () => {
-  it('sends Turnstile token on login and persists returned driver session only', async () => {
+  it('sends Turnstile token on login and keeps the driver session in memory only', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ user: driver, ...tokens }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
     const store = useAuthStore()
@@ -31,7 +32,8 @@ describe('driver auth store', () => {
     expect(JSON.parse(String(calls[0]![1]!.body))).toEqual({
       email: 'dan@email.com', password: 'senha123', turnstileToken: 'login-token',
     })
-    expect(localStorage.getItem('delivery.driver.auth')).toContain('acc-1')
+    expect(store.accessToken).toBe('acc-1')
+    expect(localStorage.getItem('delivery.driver.auth')).toBeNull()
   })
 
   it('rejects non-DRIVER login response before persistence', async () => {
@@ -49,10 +51,11 @@ describe('driver auth store', () => {
     expect(localStorage.getItem('delivery.driver.auth')).toBeNull()
   })
 
-  it('removes a stale non-DRIVER persisted session during hydration', () => {
+  it('erases the legacy persisted key on startup and never hydrates from storage', () => {
     localStorage.setItem('delivery.driver.auth', JSON.stringify({ user: customer, ...tokens }))
     const store = useAuthStore()
-    expect(store.isAuthenticated).toBe(false)
+    expect(store.isAuthenticated).toBe(false) // memory-only, no hydration
+    eraseLegacyAuthStorage()
     expect(localStorage.getItem('delivery.driver.auth')).toBeNull()
   })
 

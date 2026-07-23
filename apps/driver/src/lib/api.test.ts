@@ -30,7 +30,7 @@ describe('driver api errors', () => {
     await api('/health', { credentials: 'omit' })
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://localhost:8787/health',
+      '/health',
       expect.objectContaining({ credentials: 'include' }),
     )
   })

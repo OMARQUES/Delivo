@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
-import { api, setTokenProvider } from '../lib/api'
+import { createBrowserSessionCoordinator, type BroadcastChannelLike, type BrowserSessionCoordinator } from '@delivery/shared'
+import { api, setTokenProvider, type ApiError } from '../lib/api'
+import { readDriverCsrfToken } from '../lib/csrf'
 import { disablePushRegistration } from '../lib/push'
 
 export type SessionUser = {
@@ -11,20 +13,17 @@ export type SessionUser = {
   email: string
 }
 
-type AuthResponse = { user: SessionUser; accessToken: string; refreshToken: string }
+/** Frozen browser session response — refresh/CSRF are cookies, never JSON. */
+export type BrowserSession = { user: SessionUser; accessToken: string; accessExpiresAt: string }
 export type VerificationFlow = { verificationId: string; expiresAt: string; resendAt: string }
 type ConfirmationResult =
-  | { kind: 'CUSTOMER_SESSION'; user: SessionUser; accessToken: string; refreshToken: string }
+  | { kind: 'CUSTOMER_SESSION'; user: SessionUser; accessToken: string; accessExpiresAt: string }
   | { kind: 'DRIVER_PENDING_APPROVAL'; user: SessionUser }
 type VerificationTiming = { expiresAt?: string; resendAt?: string }
 
-const STORAGE_KEY = 'delivery.driver.auth'
+const LEGACY_STORAGE_KEY = 'delivery.driver.auth'
 const FLOW_PREFIX = 'delivery.driver.auth.verification.'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-type Persisted = { user: SessionUser; accessToken: string; refreshToken: string }
-
-/** Single-flight: só um refresh em voo; 401s paralelos aguardam a mesma promise. */
-let refreshInFlight: Promise<boolean> | null = null
 
 function flowKey(verificationId: string) {
   if (!UUID.test(verificationId)) throw new Error('Fluxo de verificação inválido')
@@ -39,10 +38,7 @@ export function saveVerificationTiming(flow: VerificationFlow) {
   if (!validTimestamp(flow.expiresAt) || !validTimestamp(flow.resendAt)) {
     throw new Error('Fluxo de verificação inválido')
   }
-  sessionStorage.setItem(flowKey(flow.verificationId), JSON.stringify({
-    expiresAt: flow.expiresAt,
-    resendAt: flow.resendAt,
-  }))
+  sessionStorage.setItem(flowKey(flow.verificationId), JSON.stringify({ expiresAt: flow.expiresAt, resendAt: flow.resendAt }))
 }
 
 export function loadVerificationTiming(verificationId: string): VerificationTiming | null {
@@ -73,69 +69,70 @@ export function clearVerificationTiming(verificationId: string) {
   }
 }
 
-function isDriverSession(value: unknown): value is AuthResponse {
-  if (!value || typeof value !== 'object') return false
-  const candidate = value as Partial<AuthResponse>
-  return Boolean(candidate.user
-      && candidate.user.role === 'DRIVER'
-      && candidate.user.status === 'ACTIVE')
-    && typeof candidate.accessToken === 'string' && candidate.accessToken.length > 0
-    && typeof candidate.refreshToken === 'string' && candidate.refreshToken.length > 0
-}
-
-function load(): Persisted | null {
+export function eraseLegacyAuthStorage() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-    const saved = JSON.parse(raw) as Persisted
-    if (isDriverSession(saved)) return saved
-    localStorage.removeItem(STORAGE_KEY)
-    return null
+    localStorage.removeItem(LEGACY_STORAGE_KEY)
   } catch {
-    localStorage.removeItem(STORAGE_KEY)
-    return null
+    // storage may be unavailable
   }
 }
 
+function isDriverSession(value: unknown): value is BrowserSession {
+  if (!value || typeof value !== 'object') return false
+  const c = value as Partial<BrowserSession>
+  return Boolean(c.user && c.user.role === 'DRIVER' && c.user.status === 'ACTIVE')
+    && typeof c.accessToken === 'string' && c.accessToken.length > 0
+    && typeof c.accessExpiresAt === 'string' && c.accessExpiresAt.length > 0
+}
+
+let coordinator: BrowserSessionCoordinator<BrowserSession> | null = null
+
+export function __resetAuthCoordinator() {
+  coordinator?.close()
+  coordinator = null
+}
+
+function csrfHeaders(): Record<string, string> {
+  const token = readDriverCsrfToken()
+  return token ? { 'X-CSRF-Token': token } : {}
+}
+
 export const useAuthStore = defineStore('auth', {
-  state: () => {
-    const saved = load()
-    return {
-      user: saved?.user ?? null,
-      accessToken: saved?.accessToken ?? null,
-      refreshToken: saved?.refreshToken ?? null,
-    }
-  },
+  state: () => ({
+    user: null as SessionUser | null,
+    accessToken: null as string | null,
+    accessExpiresAt: null as string | null,
+    restored: false,
+  }),
   getters: {
     isAuthenticated: (s) => Boolean(s.accessToken && s.user),
     role: (s) => s.user?.role ?? null,
   },
   actions: {
-    persist() {
-      if (this.user && this.accessToken && this.refreshToken) {
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({ user: this.user, accessToken: this.accessToken, refreshToken: this.refreshToken }),
-        )
-      } else {
-        localStorage.removeItem(STORAGE_KEY)
-      }
-    },
-    setSession(r: AuthResponse) {
+    setSession(r: BrowserSession) {
+      // Driver app rejects any non-Driver session.
       if (!isDriverSession(r)) throw new Error('Esta conta não é de entregador')
       this.user = r.user
       this.accessToken = r.accessToken
-      this.refreshToken = r.refreshToken
-      this.persist()
+      this.accessExpiresAt = r.accessExpiresAt
+      coordinator?.broadcastLogin(r)
     },
-    clear() {
+    applyRemote(state: BrowserSession | null) {
+      if (state && isDriverSession(state)) {
+        this.user = state.user
+        this.accessToken = state.accessToken
+        this.accessExpiresAt = state.accessExpiresAt
+      } else {
+        this.clearMemory()
+      }
+    },
+    clearMemory() {
       this.user = null
       this.accessToken = null
-      this.refreshToken = null
-      this.persist()
+      this.accessExpiresAt = null
     },
     async login(email: string, password: string, turnstileToken?: string) {
-      const r = await api<AuthResponse>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, turnstileToken }) })
+      const r = await api<BrowserSession>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, turnstileToken }) })
       this.setSession(r)
     },
     async registerDriver(input: { name: string; phone: string; email: string; password: string; acceptedTerms: boolean; turnstileToken: string; acceptPasswordRisk?: boolean }) {
@@ -166,36 +163,47 @@ export const useAuthStore = defineStore('auth', {
       return flow
     },
     async tryRefresh(): Promise<boolean> {
-      if (!this.refreshToken) return false
-      if (refreshInFlight) return refreshInFlight
-      refreshInFlight = (async () => {
-        try {
-          const r = await api<AuthResponse>('/auth/refresh', {
-            method: 'POST',
-            body: JSON.stringify({ refreshToken: this.refreshToken }),
-          })
-          this.setSession(r)
-          return true
-        } catch {
-          this.clear()
-          return false
-        } finally {
-          refreshInFlight = null
-        }
-      })()
-      return refreshInFlight
+      if (!coordinator) return this.requestRefresh().then((o) => o.status === 'refreshed')
+      return coordinator.refresh()
+    },
+    async requestRefresh(): Promise<{ status: 'refreshed'; state: BrowserSession } | { status: 'concurrent' } | { status: 'unauthenticated' }> {
+      try {
+        const r = await api<BrowserSession>('/auth/refresh', { method: 'POST', headers: csrfHeaders(), body: JSON.stringify({}) })
+        this.setSession(r)
+        return { status: 'refreshed', state: r }
+      } catch (error) {
+        if ((error as ApiError).status === 409) return { status: 'concurrent' }
+        this.clearMemory()
+        return { status: 'unauthenticated' }
+      }
+    },
+    async restore(): Promise<void> {
+      await this.requestRefresh().catch(() => undefined)
+      this.restored = true
     },
     async logout() {
-      const rt = this.refreshToken
       await disablePushRegistration().catch(() => undefined)
-      if (rt) await api('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken: rt }) }).catch(() => {})
-      this.clear()
+      await api('/auth/logout', { method: 'POST', headers: csrfHeaders() }).catch(() => {})
+      this.clearMemory()
+      coordinator?.broadcastLogout()
     },
   },
 })
 
-/** Liga o store ao api client (chamar 1x no main.ts após createPinia). */
 export function wireAuthToApi() {
   const store = useAuthStore()
+  const locks = typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined
+  const createChannel = typeof BroadcastChannel !== 'undefined'
+    ? (name: string) => new BroadcastChannel(name) as unknown as BroadcastChannelLike
+    : undefined
+  coordinator = createBrowserSessionCoordinator<BrowserSession>({
+    channelName: 'delivery.driver.session',
+    lockName: 'delivery.driver.refresh',
+    requestRefresh: () => store.requestRefresh(),
+    applyRemoteState: (state) => store.applyRemote(state),
+    locks,
+    createChannel,
+  })
+  coordinator.open()
   setTokenProvider({ getAccessToken: () => store.accessToken, tryRefresh: () => store.tryRefresh() })
 }

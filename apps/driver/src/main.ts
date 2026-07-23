@@ -2,9 +2,17 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router'
-import { wireAuthToApi } from './stores/auth'
+import { eraseLegacyAuthStorage, useAuthStore, wireAuthToApi } from './stores/auth'
 import './style.css'
 
-const app = createApp(App).use(createPinia()).use(router)
-wireAuthToApi()
-app.mount('#app')
+async function bootstrap() {
+  const app = createApp(App)
+  app.use(createPinia())
+  eraseLegacyAuthStorage()
+  wireAuthToApi()
+  await useAuthStore().restore()
+  app.use(router)
+  app.mount('#app')
+}
+
+void bootstrap()
