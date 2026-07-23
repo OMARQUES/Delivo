@@ -1278,7 +1278,7 @@ with discarded staging data.
 
 ### SEC-SESSIONS-01 — Session/device lifecycle
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P1
 **Origin:** remaining SEC-11 and SEC-18 scope.
 
@@ -1320,6 +1320,38 @@ with discarded staging data.
   gate 241 tests / 9 files; Web 5/5, Driver 5/5; API, Web, Driver typechecks clean; Web/Driver production builds clean; API and both
   gateway `wrangler deploy --env staging --dry-run` passed, showing expected service
   entrypoints; `git diff --check` clean. No deploy/provider/staging migration.
+- Task 6 (`b81643a` web, `6498d34` driver, `7bb86e7` shared coordinator): memory-only
+  browser transport. Auth stores hold user + access token + expiry in Pinia only; no
+  localStorage persistence, no refresh token. Startup erases the legacy key and runs one
+  restore refresh before the router. Refresh/logout/mutations send the readable
+  client-specific CSRF cookie as `X-CSRF-Token`; refresh body is exactly `{}`. The shared
+  dependency-injected multi-tab coordinator serializes refresh via one Web Lock,
+  broadcasts refreshed state/login/logout over a per-client `BroadcastChannel`, treats
+  `409 REFRESH_CONCURRENT` as a benign race (bounded wait + single retry) and `401` as
+  logout; falls back to per-tab single-flight when the primitives are absent. Web 156,
+  driver 70, shared 275 tests.
+- Task 7 (`2e50622`): accessible `/seguranca` page (web Customer/Store/Admin via
+  `requiresAuth`; driver under its protected layout). Lists active sessions with the
+  current-device marker and safe categorical metadata; revoke another session; logout
+  everywhere; change password. Stale sessions open a current-password step-up prompt
+  that obtains a purpose-bound grant and retries once; the password-risk 409 offers
+  "escolher outra"/"usar mesmo assim". Linked from Customer profile, Store/Admin layouts
+  and driver nav. Web + driver view tests 4 each.
+- Task 8 verification (`51b3072` test isolation fix): full `pnpm typecheck`, `pnpm lint`,
+  `pnpm build`, and `pnpm test` (shared 275 / API 1577 / web 156 / driver 70) all green;
+  migration-from-zero + idempotent second run re-proven on disposable
+  `delivery_session_migration_test`; API/Web/Driver `wrangler deploy --env staging
+  --dry-run` pass showing `delivery-api-staging#WebBrowserApi` / `#DriverBrowserApi`
+  bindings with R2/Hyperdrive/Images intact. Adversarial `rg` review: no refresh/access/
+  step-up material in browser storage (only cart + push-installation IDs), no raw secret
+  logged, public headers cannot set the trusted client kind, session transport is
+  relative `/api`. `build:staging` is blocked ONLY by the gitignored `.env.staging.local`
+  absent from this worktree (external), not by code.
+- **Remaining in-scope item (Task 5 part 2 — not yet implemented):** generic security
+  Push (`ACCOUNT_SECURITY_ALERT`) and best-effort email (`SECURITY_ALERT_NOTICE`) on
+  replay/cap/sensitive-change. The identity-event allowlist + durable event UUID
+  foundation is already in place (Task 5 part 1); the alert enqueue/email subsystem
+  (`session-alert.service`, `push-events` kind/reference, email template) remains.
 - Task 5 part 1 (session management + cleanup): `GET /auth/security` snapshot (own
   active sessions, allowlisted own events, `recentAuthenticationUntil`; no raw
   UA/IP/hash); `POST /auth/step-up` (password verify → single-use purpose/session-bound
@@ -1399,10 +1431,13 @@ authorization.
 - [ ] Migration-from-zero, focused tests, full repository gate, staging builds/dry-runs
       and authorized multi-browser local/staging smokes pass before `DONE`.
 
-**Verification still required:** Task 4 commit and remaining Tasks 5–8; full local
-gate after all tasks; migration-from-zero rerun; sanitized local cookie/browser
-evidence; and separately authorized staging browser smoke. Deploy, provider mutation,
-staging migration and merge remain unauthorized.
+**Verification still required before `DONE`:** implement Task 5 part 2 (generic security
+Push + email alerts); `build:staging` with real staging public env; sanitized local
+cookie/browser smoke; and separately authorized staging multi-browser smoke. Local
+automated gate (typecheck/lint/build/test), migration-from-zero + idempotent rerun, and
+staging dry-runs are already green (see evidence above). Deploy, provider mutation,
+staging migration and merge remain unauthorized; this stays `PARTIAL` until an authorized
+staging rollout proves all acceptance criteria.
 
 ### SEC-PROVIDER-LIMITS-01 — External call budgets and deadlines
 
