@@ -38,7 +38,7 @@ type AvailableBatch = {
   estimatedExtraCents?: number
 }
 type RescueRun = { runId: string; status: 'PENDING' | 'OFFERED' | 'ASSIGNED'; dispatchTarget: string; payCents: number; memberCount: number; assignedToMe: boolean; contactDeadlineAt: string | null }
-type CorrectionRun = { resourceKind: 'CORRECTION_RUN'; runId: string; status: 'PENDING' | 'OFFERED' | 'ASSIGNED' | 'PICKED_UP'; dispatchTarget: string; payCents: number; pickupMode: 'STORE_PICKUP'; assignedToMe: boolean; storeName: string; storeAddressText: string; destinationAddressText: string | null }
+type CorrectionRun = { resourceKind: 'CORRECTION_RUN'; runId: string; status: 'PENDING' | 'OFFERED'; dispatchTarget: string; payCents: number; pickupMode: 'STORE_PICKUP'; assignedToMe: false; storeName: string; storeAddressText: string; destinationAddressText: null }
 
 const router = useRouter()
 const list = ref<Available[]>([])
@@ -103,15 +103,13 @@ async function load(ctx: RefreshRunContext): Promise<void> {
   }
 }
 
-async function correctionAction(run: CorrectionRun, action: 'accept' | 'refuse' | 'complete') {
+async function correctionAction(run: CorrectionRun, action: 'accept' | 'refuse') {
   accepting.value = run.runId; error.value = ''
   try {
-    if (action === 'accept' || action === 'refuse') {
-      await api(`/driver/correction-runs/${run.runId}/${action}`, { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }) })
-    } else {
-      const code = (prompt('Código de entrega do cliente (6 dígitos):') ?? '').trim()
-      if (!/^\d{6}$/.test(code)) return
-      await api(`/driver/correction-runs/${run.runId}/complete`, { method: 'POST', body: JSON.stringify({ code, requestId: crypto.randomUUID() }) })
+    await api(`/driver/correction-runs/${run.runId}/${action}`, { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }) })
+    if (action === 'accept') {
+      await router.push('/entregas')
+      return
     }
     await refresh()
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível operar a correção.' }
@@ -226,10 +224,8 @@ async function refuseTargetBatch(batchId: string) {
       <article v-for="run in correctionRuns" :key="run.runId" class="rounded border border-purple-400 bg-purple-50 p-3">
         <p class="font-semibold">{{ run.storeName }} · {{ formatBRL(run.payCents) }}</p>
         <p class="text-xs text-gray-600">Coleta: {{ run.storeAddressText }}</p>
-        <p v-if="run.assignedToMe && run.destinationAddressText" class="text-xs text-gray-600">Destino: {{ run.destinationAddressText }}</p>
-        <div v-if="!run.assignedToMe" class="mt-2 flex gap-2"><button class="rounded bg-black px-3 py-2 text-white" :disabled="accepting === run.runId" @click="correctionAction(run, 'accept')">Aceitar reentrega</button><button class="rounded border px-3 py-2" :disabled="accepting === run.runId" @click="correctionAction(run, 'refuse')">Recusar</button></div>
-        <p v-else-if="run.status === 'ASSIGNED'" class="mt-2 text-xs">Aguarde a loja confirmar a coleta.</p>
-        <button v-else-if="run.status === 'PICKED_UP'" class="mt-2 rounded bg-black px-3 py-2 text-white" :disabled="accepting === run.runId" @click="correctionAction(run, 'complete')">Confirmar entrega</button>
+        <p class="text-xs text-gray-400">Destino liberado após aceitar.</p>
+        <div class="mt-2 flex gap-2"><button class="rounded bg-black px-3 py-2 text-white" :disabled="accepting === run.runId" @click="correctionAction(run, 'accept')">Aceitar reentrega</button><button class="rounded border px-3 py-2" :disabled="accepting === run.runId" @click="correctionAction(run, 'refuse')">Recusar</button></div>
       </article>
     </section>
     <section v-if="rescueRuns.length" class="mt-3 space-y-2">

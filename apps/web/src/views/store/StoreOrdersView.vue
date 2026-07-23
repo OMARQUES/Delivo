@@ -83,7 +83,7 @@ type Detail = OrderRow & {
 type IncidentEvidenceDescriptor = { id: string; contentType: string; damageCategory: string | null; createdAt: string }
 type StoreClaimComponent = { kind: 'ITEM' | 'OPTION'; orderItemId: string; orderItemOptionId: string | null; itemName: string; optionLabel: string | null; quantity: number }
 type StoreIncident = { id: string; orderId: string; type: string; state: string; outcome: string | null; preference?: string | null; orderStatus?: string; orderCreatedAt?: string; customerName?: string; claimComponents?: StoreClaimComponent[]; currentDeadlineAt: string | null; selectedResolution: string | null; permittedCommands: string[]; correctionAddress: { id: string; label: string | null; addressText: string; reference: string | null } | null; evidence: IncidentEvidenceDescriptor[] }
-type StoreFulfillmentRun = { runId: string; resourceKind: 'CORRECTION_RUN' | 'RESCUE_RUN'; status: string; legStatus: string; pickupMode: 'STORE_PICKUP' | 'CUSTOMER_PICKUP' | 'DRIVER_TRANSFER' | null; dispatchTarget: string | null; assigned: boolean; payCents: number; items: { name: string; quantity: number }[] }
+type StoreFulfillmentRun = { runId: string; resourceKind: 'CORRECTION_RUN' | 'RESCUE_RUN'; status: string; legStatus: string; pickupMode: 'STORE_PICKUP' | 'CUSTOMER_PICKUP' | 'DRIVER_TRANSFER' | null; pickupConfirmationMode: 'CLICK' | 'QR' | 'NONE' | null; dispatchTarget: string | null; assigned: boolean; payCents: number; items: { name: string; quantity: number }[] }
 type IncidentRead = { incidents: StoreIncident[]; orderCommands: string[]; fulfillmentRuns: StoreFulfillmentRun[]; routeChanges: { id: string; status: string; version: number }[] }
 
 const active = ref<OrderRow[]>([])
@@ -589,10 +589,25 @@ async function proactiveCorrection() {
   finally { incidentBusy.value = false }
 }
 
-async function confirmCorrectionPickup(run: StoreFulfillmentRun) {
+async function loadCorrectionPickupProof(run: StoreFulfillmentRun) {
   incidentBusy.value = true; error.value = ''
   try {
-    await api(`/store/me/correction-runs/${run.runId}/pickup`, { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }) })
+    pickupProofs.value[run.runId] = await api<PickupProof>(
+      `/store/me/correction-runs/${run.runId}/pickup-proof`,
+      { method: 'POST', body: '{}' },
+    )
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar a coleta.' }
+  finally { incidentBusy.value = false }
+}
+
+async function confirmCorrectionPickup(run: StoreFulfillmentRun, method: 'CLICK' | 'QR_FALLBACK') {
+  incidentBusy.value = true; error.value = ''
+  try {
+    await api(`/store/me/correction-runs/${run.runId}/pickup-confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ method }),
+    })
+    delete pickupProofs.value[run.runId]
     if (detail.value) await openDetail(detail.value)
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar a coleta.' }
   finally { incidentBusy.value = false }
@@ -974,7 +989,19 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
         <div v-for="run in detailRuns" :key="run.runId" class="rounded border bg-white p-2 text-sm">
           <p><strong>{{ run.resourceKind === 'CORRECTION_RUN' ? 'Correção' : 'Resgate' }}</strong> · {{ run.status }} · {{ formatBRL(run.payCents) }}</p>
           <p v-if="run.items.length" class="text-xs text-gray-500">{{ run.items.map((item) => `${item.quantity}× ${item.name}`).join(', ') }}</p>
-          <button v-if="run.resourceKind === 'CORRECTION_RUN' && run.pickupMode === 'STORE_PICKUP' && run.status === 'ASSIGNED'" class="mt-1 rounded border px-2 py-1" :disabled="incidentBusy" @click="confirmCorrectionPickup(run)">Confirmar coleta da correção</button>
+          <div v-if="run.resourceKind === 'CORRECTION_RUN' && run.pickupMode === 'STORE_PICKUP' && run.status === 'ARRIVED_STORE'" class="mt-2 space-y-2">
+            <button v-if="!pickupProofs[run.runId]" class="rounded border px-2 py-1" :disabled="incidentBusy" @click="loadCorrectionPickupProof(run)">Abrir confirmação da coleta</button>
+            <template v-else>
+              <p>PIN informado pelo entregador: <strong class="font-mono text-xl tracking-widest">{{ pickupProofs[run.runId]!.pin }}</strong></p>
+              <PickupQrProof v-if="pickupProofs[run.runId]!.mode === 'QR' && pickupProofs[run.runId]!.qrToken" :token="pickupProofs[run.runId]!.qrToken!" :expires-at="pickupProofs[run.runId]!.qrExpiresAt" />
+              <button v-if="pickupProofs[run.runId]!.mode === 'CLICK'" class="rounded bg-black px-2 py-1 text-white" @click="confirmCorrectionPickup(run, 'CLICK')">Confirmar coleta da reentrega</button>
+              <div v-else-if="pickupProofs[run.runId]!.mode === 'QR'" class="flex gap-2">
+                <button class="rounded border px-2 py-1" @click="loadCorrectionPickupProof(run)">Renovar QR</button>
+                <button class="rounded border border-red-400 px-2 py-1 text-red-700" @click="confirmCorrectionPickup(run, 'QR_FALLBACK')">QR indisponível — confirmar manualmente</button>
+              </div>
+              <p v-else class="text-xs text-gray-500">A coleta será confirmada pelo entregador.</p>
+            </template>
+          </div>
           <button v-if="run.resourceKind === 'CORRECTION_RUN' && run.pickupMode === 'CUSTOMER_PICKUP' && run.status === 'PENDING'" class="mt-1 rounded border px-2 py-1" :disabled="incidentBusy" @click="completeCorrectionCustomerPickup(run)">Confirmar retirada pelo cliente</button>
         </div>
       </section>

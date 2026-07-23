@@ -60,8 +60,20 @@ type Delivery = {
   routeChangeProposal: { id: string; status: string; responseDeadlineAt: string | null; proposedDriverPayCents: number | null } | null
 }
 type PickupProof = { mode: 'CLICK' | 'QR' | 'NONE'; pin: string; requiresQrScan: boolean }
+type CorrectionRun = {
+  resourceKind: 'CORRECTION_RUN'
+  runId: string
+  status: 'ASSIGNED' | 'ARRIVED_STORE' | 'PICKED_UP' | 'ARRIVED_CUSTOMER'
+  payCents: number
+  pickupConfirmationMode: 'CLICK' | 'QR' | 'NONE'
+  storeName: string
+  storeAddressText: string
+  destinationAddressText: string | null
+  destinationAddressReference: string | null
+}
 
 const active = ref<Delivery[]>([])
+const correctionRuns = ref<CorrectionRun[]>([])
 const doneList = ref<Delivery[]>([])
 const returnList = ref<Delivery[]>([])
 const error = ref('')
@@ -124,9 +136,10 @@ async function load(ctx: RefreshRunContext): Promise<void> {
   try {
     // One hot snapshot: active deliveries plus pending returns. Completed history
     // remains cold and is loaded lazily when its disclosure opens.
-    const snapshot = await api<{ active: Delivery[]; returns: Delivery[] }>('/driver/deliveries/operations')
+    const snapshot = await api<{ active: Delivery[]; returns: Delivery[]; correctionRuns: CorrectionRun[] }>('/driver/deliveries/operations')
     if (ctx.isStale()) return
     active.value = snapshot.active
+    correctionRuns.value = snapshot.correctionRuns ?? []
     returnList.value = snapshot.returns
     await syncEvidence(snapshot.returns)
     historyStale = true
@@ -202,6 +215,92 @@ async function consumeQr(token: string) {
   try { await api('/driver/pickup-qr/consume', { method: 'POST', body: JSON.stringify({ token }) }); delete pickupProofs.value[resource]; await refresh() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'QR inválido ou expirado. Tente novamente.' }
   finally { handoffBusy.value = null }
+}
+
+async function correctionLocationAction(
+  run: CorrectionRun,
+  action: 'arrived-store' | 'arrived-customer',
+) {
+  handoffBusy.value = run.runId
+  error.value = ''
+  try {
+    await api(`/driver/correction-runs/${run.runId}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        location: await foregroundLocation(),
+        requestId: crypto.randomUUID(),
+      }),
+    })
+    await refresh()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar a chegada.'
+  } finally {
+    handoffBusy.value = null
+  }
+}
+
+async function loadCorrectionPickupProof(run: CorrectionRun) {
+  handoffBusy.value = run.runId
+  error.value = ''
+  try {
+    pickupProofs.value[run.runId] = await api<PickupProof>(
+      `/driver/correction-runs/${run.runId}/pickup-proof`,
+    )
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível carregar a confirmação.'
+  } finally {
+    handoffBusy.value = null
+  }
+}
+
+async function collectCorrection(run: CorrectionRun) {
+  handoffBusy.value = run.runId
+  error.value = ''
+  try {
+    await api(`/driver/correction-runs/${run.runId}/collect`, { method: 'POST' })
+    delete pickupProofs.value[run.runId]
+    await refresh()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível confirmar a coleta.'
+  } finally {
+    handoffBusy.value = null
+  }
+}
+
+async function releaseCorrection(run: CorrectionRun) {
+  handoffBusy.value = run.runId
+  error.value = ''
+  try {
+    await api(`/driver/correction-runs/${run.runId}/release`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId: crypto.randomUUID() }),
+    })
+    delete pickupProofs.value[run.runId]
+    await refresh()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível liberar a reentrega.'
+  } finally {
+    handoffBusy.value = null
+  }
+}
+
+async function completeCorrection(run: CorrectionRun) {
+  const code = deliveryCodes.value[run.runId] ?? ''
+  if (!/^\d{6}$/.test(code) || handoffBusy.value) return
+  handoffBusy.value = run.runId
+  error.value = ''
+  try {
+    await api(`/driver/correction-runs/${run.runId}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({ code, requestId: crypto.randomUUID() }),
+    })
+    delete deliveryCodes.value[run.runId]
+    await refresh()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Código inválido ou confirmação indisponível.'
+  } finally {
+    handoffBusy.value = null
+  }
 }
 
 async function deliver(o: Delivery) {
@@ -395,6 +494,84 @@ const history = computed(() => doneList.value.filter((o) => !pendingReturns.valu
 <template>
   <main class="mx-auto max-w-lg space-y-4 p-4">
     <p v-if="error" class="text-sm text-red-600">{{ error }}</p>
+
+    <section v-if="correctionRuns.length" class="space-y-3 rounded border border-purple-400 bg-purple-50 p-3">
+      <h2 class="font-bold">🔁 Reentregas ({{ correctionRuns.length }})</h2>
+      <article v-for="run in correctionRuns" :key="run.runId" class="rounded border border-purple-300 bg-white p-3">
+        <p class="font-semibold">{{ run.storeName }} · Reentrega</p>
+        <p class="text-xs text-gray-600">Coleta: {{ run.storeAddressText }}</p>
+        <p v-if="run.destinationAddressText" class="text-xs text-gray-600">
+          Destino: {{ run.destinationAddressText }}<span v-if="run.destinationAddressReference"> — {{ run.destinationAddressReference }}</span>
+        </p>
+        <p class="mt-1 text-xs font-semibold text-purple-800">
+          {{ run.status === 'ASSIGNED' ? 'Vá até a loja' : run.status === 'ARRIVED_STORE' ? 'Confirme a coleta' : run.status === 'PICKED_UP' ? 'Em rota para o cliente' : 'Confirme a entrega' }}
+        </p>
+
+        <div class="mt-2 flex flex-wrap gap-2">
+          <button
+            v-if="run.status === 'ASSIGNED'"
+            class="rounded bg-black px-2 py-1 text-white"
+            :disabled="handoffBusy === run.runId"
+            @click="correctionLocationAction(run, 'arrived-store')"
+          >Cheguei na loja</button>
+          <button
+            v-if="run.status === 'ASSIGNED' || run.status === 'ARRIVED_STORE'"
+            class="rounded border px-2 py-1"
+            :disabled="handoffBusy === run.runId"
+            @click="releaseCorrection(run)"
+          >Liberar reentrega</button>
+
+          <template v-if="run.status === 'ARRIVED_STORE'">
+            <button
+              v-if="!pickupProofs[run.runId]"
+              class="rounded border px-2 py-1"
+              :disabled="handoffBusy === run.runId"
+              @click="loadCorrectionPickupProof(run)"
+            >Abrir confirmação de coleta</button>
+            <template v-else>
+              <p class="w-full text-sm">PIN para informar à loja: <strong class="font-mono text-xl tracking-widest">{{ pickupProofs[run.runId]!.pin }}</strong></p>
+              <button
+                v-if="pickupProofs[run.runId]!.mode === 'NONE'"
+                class="rounded bg-black px-2 py-1 text-white"
+                @click="collectCorrection(run)"
+              >Coletei a reentrega</button>
+              <p v-else-if="pickupProofs[run.runId]!.mode === 'CLICK'" class="text-xs text-gray-600">
+                Aguarde a loja comparar o PIN e confirmar.
+              </p>
+              <button
+                v-else
+                class="rounded bg-black px-2 py-1 text-white"
+                @click="scanningFor = run.runId"
+              >Ler QR da loja</button>
+            </template>
+          </template>
+
+          <button
+            v-if="run.status === 'PICKED_UP'"
+            class="rounded bg-black px-2 py-1 text-white"
+            :disabled="handoffBusy === run.runId"
+            @click="correctionLocationAction(run, 'arrived-customer')"
+          >Cheguei no cliente</button>
+
+          <div v-if="run.status === 'ARRIVED_CUSTOMER'" class="w-full space-y-2">
+            <label class="block text-sm">
+              Código de entrega do cliente
+              <input
+                v-model="deliveryCodes[run.runId]"
+                inputmode="numeric"
+                maxlength="6"
+                class="mt-1 w-full rounded border p-2 font-mono tracking-widest"
+              />
+            </label>
+            <button
+              class="w-full rounded bg-black p-2 text-white"
+              :disabled="!/^\d{6}$/.test(deliveryCodes[run.runId] ?? '') || handoffBusy === run.runId"
+              @click="completeCorrection(run)"
+            >Confirmar entrega</button>
+          </div>
+        </div>
+      </article>
+    </section>
 
     <section v-if="pendingReturns.length" class="rounded border border-yellow-500 bg-yellow-50 p-3">
       <h2 class="font-bold">📦 Devolver na loja ({{ pendingReturns.length }})</h2>

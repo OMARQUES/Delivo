@@ -287,3 +287,62 @@ it('creates a corrective delivery from an API-advertised Customer address withou
   })
   wrapper.unmount()
 })
+
+it('uses the configured Store pickup proof instead of completing a correction directly', async () => {
+  const order = {
+    id: 'order-1', customerName: 'Cliente', customerPhone: null, totalCents: 1000,
+    status: 'DELIVERED', isFirstOrder: false, createdAt: '2026-07-21T12:00:00Z',
+    fulfillment: 'DELIVERY', paymentMethod: 'PIX_ONLINE', changeForCents: null,
+    addressText: 'Rua Original, 1', note: null, cancelRequestedAt: null, cancelRequestNote: null,
+    driverId: null, driverRequestedAt: null, driverRequestTarget: null,
+    driverRequestRefusedAt: null, driverArrivedAt: null, batchId: null,
+  }
+  ops.current = { active: [order], returns: [], batches: [], shifts: [] }
+  api.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/store/me/operations') return ops.current
+    if (path === '/store/me/orders/order-1') return {
+      ...order, subtotalCents: 1000, deliveryFeeCents: 0, driverName: null, driverPhone: null,
+      items: [], events: [], amendment: null,
+    }
+    if (path === '/store/me/orders/order-1/incidents') return {
+      incidents: [],
+      orderCommands: [],
+      routeChanges: [],
+      fulfillmentRuns: [{
+        resourceKind: 'CORRECTION_RUN',
+        runId: 'run-1',
+        incidentId: 'incident-1',
+        status: 'ARRIVED_STORE',
+        legStatus: 'PENDING',
+        pickupMode: 'STORE_PICKUP',
+        pickupConfirmationMode: 'CLICK',
+        dispatchTarget: 'GENERAL',
+        assigned: true,
+        payCents: 500,
+        items: [],
+      }],
+    }
+    if (path === '/store/me/correction-runs/run-1/pickup-proof') {
+      return { mode: 'CLICK', pin: '123456', qrToken: null, qrExpiresAt: null }
+    }
+    if (path === '/store/me/correction-runs/run-1/pickup-confirm' && init?.method === 'POST') {
+      return { runId: 'run-1', status: 'PICKED_UP' }
+    }
+    return {}
+  })
+  const wrapper = mount(StoreOrdersView)
+  await flushPromises()
+  await wrapper.findAll('button').find((button) => button.text() === 'Detalhes')!.trigger('click')
+  await flushPromises()
+  await wrapper.findAll('button').find((button) => button.text() === 'Abrir confirmação da coleta')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('123456')
+  await wrapper.findAll('button').find((button) => button.text() === 'Confirmar coleta da reentrega')!.trigger('click')
+  await flushPromises()
+  expect(api).toHaveBeenCalledWith('/store/me/correction-runs/run-1/pickup-confirm', {
+    method: 'POST',
+    body: JSON.stringify({ method: 'CLICK' }),
+  })
+  expect(api.mock.calls.some(([path]) => path === '/store/me/correction-runs/run-1/pickup')).toBe(false)
+  wrapper.unmount()
+})

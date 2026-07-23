@@ -148,3 +148,39 @@ it('sends the required location proof contract when confirming store arrival', a
   if (previousGeolocation) Object.defineProperty(navigator, 'geolocation', previousGeolocation)
   else Reflect.deleteProperty(navigator, 'geolocation')
 })
+
+it('renders an assigned correction in the delivery workflow and confirms Store arrival', async () => {
+  api.mockImplementation(async (path: string) => path === '/driver/deliveries/operations' ? {
+    active: [],
+    returns: [],
+    correctionRuns: [{
+      resourceKind: 'CORRECTION_RUN', runId: 'run-1', status: 'ASSIGNED',
+      payCents: 500, pickupConfirmationMode: 'CLICK', storeName: 'Loja',
+      storeAddressText: 'Rua Loja', destinationAddressText: 'Rua Cliente',
+      destinationAddressReference: null,
+    }],
+  } : {})
+  const previousGeolocation = Object.getOwnPropertyDescriptor(navigator, 'geolocation')
+  Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: {
+      getCurrentPosition: (success: (position: GeolocationPosition) => void) => success({
+        coords: { latitude: -23.5, longitude: -46.6, accuracy: 5 },
+        timestamp: Date.parse('2026-07-23T12:00:00Z'),
+      } as GeolocationPosition),
+    },
+  })
+  const wrapper = mount(DeliveriesView)
+  await flushPromises()
+  expect(wrapper.text()).toContain('Reentrega')
+  const arrive = wrapper.findAll('button').find((button) => button.text() === 'Cheguei na loja')!
+  await arrive.trigger('click')
+  await flushPromises()
+  expect(api).toHaveBeenCalledWith('/driver/correction-runs/run-1/arrived-store', expect.objectContaining({
+    method: 'POST',
+    body: expect.stringContaining('"requestId"'),
+  }))
+  wrapper.unmount()
+  if (previousGeolocation) Object.defineProperty(navigator, 'geolocation', previousGeolocation)
+  else Reflect.deleteProperty(navigator, 'geolocation')
+})
