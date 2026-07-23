@@ -3144,7 +3144,7 @@ an explicit user request.
 
 ### OPS-EXCEPTIONS-COR-01 — First-class Driver workflow for corrective deliveries
 
-**Status:** `PROPOSED`
+**Status:** `PARTIAL`
 **Priority:** P0 before `OPS-EXCEPTIONS-01` can be marked `DONE` or corrective delivery
 is used beyond a controlled smoke test.
 **Objective:** make a corrective/re-delivery run behave like a normal Driver delivery
@@ -3196,13 +3196,20 @@ credit/Store debit. A failed leg leaves the incident open for a new run.
 5. Tests cover every phase, target eligibility, tenant isolation, geofence boundary and
 non-production switch, PIN/QR replay/expiry, rotated Customer code, Push relevance, and
 financial idempotency. Manual smoke proves the full role-to-role re-delivery flow.
-**Verification evidence:** task registered after the 2026-07-23 manual smoke exposed the
-simplified Driver flow. Implementation started on 2026-07-23 in the isolated
-`feat/corrective-driver-flow` branch. The approved design and executable TDD plan are
-recorded in
+**Verification evidence:** implemented on 2026-07-23 in the isolated
+`feat/corrective-driver-flow` branch under the approved design and executable TDD plan in
 `docs/superpowers/specs/2026-07-23-first-class-corrective-driver-flow-design.md` and
-`docs/superpowers/plans/2026-07-23-first-class-corrective-driver-flow.md`; runtime and
-manual evidence remain pending.
+`docs/superpowers/plans/2026-07-23-first-class-corrective-driver-flow.md`. Migration
+`0051_stale_tombstone.sql` applied successfully with all 51 migrations against a fresh
+disposable PostgreSQL database. Focused API lifecycle/proof/projection/route tests passed
+39/39; the complete serial API suite passed 1,527/1,527; Driver passed 62/62; Web passed
+151/151; Shared passed 250/250. `pnpm typecheck`, `pnpm lint`, `pnpm build`,
+`git diff --check`, and the API staging Wrangler dry run passed. Review verified
+tenant/actor isolation, ordered arrival/pickup/delivery transitions, one-time run-scoped
+QR, current Customer code, per-run brute-force lockout, geofence fail-closed behavior,
+release invalidation/refresh, and exactly-once paired ledger entries. `DONE` still requires
+the manual Customer/Store/Driver smoke through `NONE`, `CLICK`, and `QR` pickup modes; no
+deployment or provider mutation was performed.
 
 ### FIN-DRIVER-LIABILITY-01 — Audited Driver liability and recovery policy
 
