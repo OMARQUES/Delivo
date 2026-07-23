@@ -1291,15 +1291,59 @@ rotating refresh tokens in `localStorage`. An XSS can therefore exfiltrate a com
 session family. `credentials: include` currently carries Cloudflare Access cookies;
 it does not mean the application refresh token is already cookie-backed.
 
-**Acceptance criteria:** active-session cap; minimal device metadata; list/revoke
-one/revoke-all; inactivity expiry; cleanup metrics; replay alert; password or
-identity changes revoke affected families; refresh token is delivered only through
-an `HttpOnly`, `Secure` cookie with an explicit CSRF/SameSite design; web and Driver
-never persist access or refresh tokens in `localStorage`; refresh rotation, reuse
-detection, logout, logout-all, password reset, cross-origin staging, local development,
-and browser cookie-policy behavior have contract and smoke coverage. Prefer a
-same-site production API/front-end topology; do not assume third-party cookies on
-separate `workers.dev` sites are reliable.
+**Governing design:**
+[`2026-07-22-secure-session-lifecycle-design.md`](superpowers/specs/2026-07-22-secure-session-lifecycle-design.md).
+The user approved all security/product decisions on 2026-07-22. The design replaces
+direct browser-to-API auth with same-origin `/api/*` gateways and two private named
+Cloudflare RPC entrypoints (`WebBrowserApi`, `DriverBrowserApi`); this supersedes the
+earlier interim HMAC-gateway idea because the binding capability is a smaller,
+unforgeable boundary with no additional shared secret.
+
+**Approved decisions:** 5-minute memory-only access token; refresh only in distinct
+Web/Driver `__Host-*; Secure; HttpOnly; SameSite=Strict; Path=/` cookies; hashed
+session-bound CSRF token plus exact Origin/Referer and Fetch Metadata validation;
+Customer 5 sessions (7-day idle/30-day absolute), Driver 1 (7/30), Store 3
+(72-hour/14-day), Admin 2 (12-hour absolute); oldest-session atomic eviction; fixed
+absolute family lifetime; 10-minute recent-auth requirement with a 5-minute scoped
+opaque step-up grant; minimal normalized device metadata without IP/location/raw UA;
+family-only replay revocation plus durable event, in-app alert, generic Push and
+best-effort email; five-second non-minting concurrency response for legitimate
+multi-tab refresh races; refresh hashes retained until absolute expiry + 7 days,
+closed sessions 30 days and security events 90 days. Password reset revokes all;
+authenticated password change replaces the current family and revokes the others.
+
+**Scope and constraints:** bind Push devices to the owning auth session; block direct
+public API browser cookie issuance/rotation in staging/production; allow the Vite
+proxy exception only under exact local environment/origins; invalidate disposable
+legacy refresh rows instead of backfill or dual token transports; keep Capacitor/native
+transport, OAuth and MFA implementation out of scope. Implementation must use an
+isolated worktree/branch and cannot deploy, reset staging or merge without separate
+authorization.
+
+**Acceptance criteria:**
+
+- [ ] First-class session/refresh-generation/step-up persistence enforces role caps,
+      inactivity, fixed absolute expiry and tenant ownership under concurrency.
+- [ ] Private Web/Driver RPC entrypoints, selective asset routing and relative
+      `/api/*` transport work locally and on `workers.dev`; forged/direct browser auth
+      cannot create or rotate a session.
+- [ ] Cookie, CSRF, Origin/Referer and Fetch Metadata policy is fail-closed; browser
+      responses never contain a refresh token.
+- [ ] Web and Driver erase legacy auth keys and never persist access, refresh or
+      step-up material in local/session storage, IndexedDB or service-worker caches.
+- [ ] Refresh rotation, bounded multi-tab collision, replay, lost response, logout,
+      revoke-one/all, session-cap eviction and password/identity revocation have race
+      and failure tests.
+- [ ] Session-bound Push registration, sanitized security alerting and bounded cleanup
+      follow the approved revocation/retention policy.
+- [ ] Minimal accessible Web/Driver session management supports current-device marker,
+      safe metadata, step-up and revocation outcomes.
+- [ ] Migration-from-zero, focused tests, full repository gate, staging builds/dry-runs
+      and authorized multi-browser local/staging smokes pass before `DONE`.
+
+**Verification still required:** no implementation is authorized or present. The
+executable implementation plan, isolated branch/worktree commits, automated gate,
+cookie-jar evidence and separately authorized staging browser smoke remain required.
 
 ### SEC-PROVIDER-LIMITS-01 — External call budgets and deadlines
 
