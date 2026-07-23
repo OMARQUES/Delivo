@@ -64,6 +64,7 @@ const POLICY_MATRIX = {
   SUPPORT_MESSAGE_RECEIVED: ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB', 'ADMIN_WEB'],
   SUPPORT_ESCALATION_CLOSED: ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB', 'ADMIN_WEB'],
   INCIDENT_UPDATED: ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB'],
+  ACCOUNT_SECURITY_ALERT: ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB', 'ADMIN_WEB'],
 } as const
 
 describe('push event catalog', () => {
@@ -84,7 +85,7 @@ describe('push event catalog', () => {
     for (const kind of PUSH_EVENT_KINDS) {
       for (const policy of Object.values(PUSH_EVENT_CATALOG[kind].policies)) {
         if (!policy) continue
-        expect(policy.path).toMatch(/^(CUSTOMER_ORDER|CUSTOMER_CONVERSATION|STORE_CONVERSATION|DRIVER_CONVERSATION|ADMIN_SUPPORT_QUEUE|ADMIN_SUPPORT_DETAIL|\/pedidos|\/loja\/pedidos|\/loja\/entregadores|\/|\/entregas|\/lojas|\/vagas)$/)
+        expect(policy.path).toMatch(/^(CUSTOMER_ORDER|CUSTOMER_CONVERSATION|STORE_CONVERSATION|DRIVER_CONVERSATION|ADMIN_SUPPORT_QUEUE|ADMIN_SUPPORT_DETAIL|\/pedidos|\/loja\/pedidos|\/loja\/entregadores|\/|\/entregas|\/lojas|\/vagas|\/seguranca)$/)
         if (policy.mode === 'VISIBLE') {
           expect(policy.title.trim().length).toBeGreaterThan(0)
           expect(policy.title.length).toBeLessThanOrEqual(80)

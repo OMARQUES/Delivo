@@ -69,6 +69,14 @@ function noticeCopy(template: EmailTemplate) {
       intro: 'A senha da sua conta foi alterada com sucesso.',
     }
   }
+  if (template === 'SECURITY_ALERT_NOTICE') {
+    // No device, IP, location, reason or provider detail — generic by design.
+    return {
+      subject: 'Atividade de seguranca na sua conta',
+      title: 'Alerta de seguranca',
+      intro: 'Detectamos atividade de seguranca na sua conta. Revise suas sessoes ativas na pagina de seguranca.',
+    }
+  }
   return {
     subject: 'Ja existe uma conta com este email',
     title: 'Conta ja existente',

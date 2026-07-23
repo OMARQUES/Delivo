@@ -64,30 +64,32 @@ export const PUSH_EVENT_KINDS = [
   'SUPPORT_MESSAGE_RECEIVED',
   'SUPPORT_ESCALATION_CLOSED',
   'INCIDENT_UPDATED',
+  // SEC-SESSIONS-01: one generic account-security alert for every browser audience.
+  'ACCOUNT_SECURITY_ALERT',
 ] as const
 export type PushEventKind = typeof PUSH_EVENT_KINDS[number]
 
 export const PUSH_REFERENCE_KINDS = [
   'ORDER', 'BATCH', 'AMENDMENT', 'PAYMENT_OPERATION', 'LINK', 'SHIFT', 'SHIFT_AUTH', 'SHIFT_TERMS', 'OFFER',
-  'CONVERSATION', 'SUPPORT_ESCALATION',
+  'CONVERSATION', 'SUPPORT_ESCALATION', 'SECURITY_EVENT',
 ] as const
 export type PushReferenceKind = typeof PUSH_REFERENCE_KINDS[number]
 
 export const PUSH_REFRESH_TOPICS = [
   'customer-orders', 'store-orders', 'store-drivers', 'driver-offers', 'driver-deliveries', 'driver-links', 'driver-vacancies',
-  'order-conversations', 'support-queue',
+  'order-conversations', 'support-queue', 'security',
 ] as const
 export type PushRefreshTopic = typeof PUSH_REFRESH_TOPICS[number]
 
 export type PushPathTemplate =
-  | '/pedidos' | '/loja/pedidos' | '/loja/entregadores' | '/' | '/entregas' | '/lojas' | '/vagas'
+  | '/pedidos' | '/loja/pedidos' | '/loja/entregadores' | '/' | '/entregas' | '/lojas' | '/vagas' | '/seguranca'
   | 'CUSTOMER_ORDER'
   | 'CUSTOMER_CONVERSATION' | 'STORE_CONVERSATION' | 'DRIVER_CONVERSATION'
   | 'ADMIN_SUPPORT_QUEUE' | 'ADMIN_SUPPORT_DETAIL'
 
 export type PushTagGroup =
   | 'CUSTOMER_ORDER' | 'STORE_ORDER' | 'DRIVER_OFFER' | 'DRIVER_DELIVERY' | 'STORE_DRIVER' | 'DRIVER_LINK' | 'DRIVER_VACANCY'
-  | 'CUSTOMER_CONVERSATION' | 'STORE_CONVERSATION' | 'DRIVER_CONVERSATION' | 'SUPPORT'
+  | 'CUSTOMER_CONVERSATION' | 'STORE_CONVERSATION' | 'DRIVER_CONVERSATION' | 'SUPPORT' | 'SECURITY'
 
 export type PushClientPolicy = {
   mode: PushPresentationMode
@@ -200,6 +202,13 @@ const support = (
   tagGroup: 'SUPPORT',
   title,
   body,
+})
+
+// SEC-SESSIONS-01: generic account-security alert. No device, IP, location, reason or
+// provider detail — only generic copy pointing to the security page.
+const securityAlert = () => policy({
+  mode: 'VISIBLE', urgency: 'high', topic: 'security', path: '/seguranca', tagGroup: 'SECURITY',
+  title: 'Alerta de segurança', body: 'Houve atividade de segurança na sua conta. Revise suas sessões.',
 })
 
 function definition(
@@ -315,6 +324,12 @@ export const PUSH_EVENT_CATALOG = {
     CUSTOMER_WEB: customer('VISIBLE', 'Atualização do pedido', 'Há uma atualização operacional no seu pedido.', 'high'),
     STORE_WEB: storeOrder('VISIBLE', 'Atualização operacional', 'Um incidente de entrega requer atenção.', 'high'),
     DRIVER_WEB: driverDelivery('Atualização da entrega', 'A entrega teve uma atualização operacional.', 'high'),
+  }),
+  ACCOUNT_SECURITY_ALERT: definition('SECURITY_EVENT', {
+    CUSTOMER_WEB: securityAlert(),
+    STORE_WEB: securityAlert(),
+    DRIVER_WEB: securityAlert(),
+    ADMIN_WEB: securityAlert(),
   }),
 } satisfies Record<PushEventKind, PushEventDefinition>
 

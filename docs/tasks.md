@@ -1347,11 +1347,17 @@ with discarded staging data.
   logged, public headers cannot set the trusted client kind, session transport is
   relative `/api`. `build:staging` is blocked ONLY by the gitignored `.env.staging.local`
   absent from this worktree (external), not by code.
-- **Remaining in-scope item (Task 5 part 2 — not yet implemented):** generic security
-  Push (`ACCOUNT_SECURITY_ALERT`) and best-effort email (`SECURITY_ALERT_NOTICE`) on
-  replay/cap/sensitive-change. The identity-event allowlist + durable event UUID
-  foundation is already in place (Task 5 part 1); the alert enqueue/email subsystem
-  (`session-alert.service`, `push-events` kind/reference, email template) remains.
+- Task 5 part 2 (security alerts): shared `ACCOUNT_SECURITY_ALERT` Push kind for all four
+  browser audiences with a `SECURITY_EVENT` reference, `security` refresh topic,
+  `/seguranca` path and `SECURITY` tag group; generic copy only (no device/IP/location/
+  reason/provider). `SECURITY_ALERT_NOTICE` email template (equally generic). New
+  best-effort `session-alert.service.enqueueSecurityAlert` runs AFTER the mutation commits,
+  targets only remaining enabled devices (affected devices are already disabled by
+  revocation), deduplicates by the durable security-event UUID, and never throws (a
+  Push/email failure never rolls back or falsely claims the revocation). Wired into
+  revoke-one, logout-all, password change, and refresh-replay. Cap-eviction push is
+  deliberately omitted (it would only notify the just-authenticated device — low signal).
+  Full shared 275 / API 1580 tests; typecheck + lint clean.
 - Task 5 part 1 (session management + cleanup): `GET /auth/security` snapshot (own
   active sessions, allowlisted own events, `recentAuthenticationUntil`; no raw
   UA/IP/hash); `POST /auth/step-up` (password verify → single-use purpose/session-bound
@@ -1431,13 +1437,13 @@ authorization.
 - [ ] Migration-from-zero, focused tests, full repository gate, staging builds/dry-runs
       and authorized multi-browser local/staging smokes pass before `DONE`.
 
-**Verification still required before `DONE`:** implement Task 5 part 2 (generic security
-Push + email alerts); `build:staging` with real staging public env; sanitized local
-cookie/browser smoke; and separately authorized staging multi-browser smoke. Local
-automated gate (typecheck/lint/build/test), migration-from-zero + idempotent rerun, and
-staging dry-runs are already green (see evidence above). Deploy, provider mutation,
-staging migration and merge remain unauthorized; this stays `PARTIAL` until an authorized
-staging rollout proves all acceptance criteria.
+**Verification still required before `DONE` (all external):** `build:staging` with real
+staging public env; sanitized local cookie/browser smoke; and separately authorized
+staging multi-browser smoke. The full local implementation is complete: local automated
+gate (typecheck/lint/build/test — shared 275, API 1580, web 156, driver 70),
+migration-from-zero + idempotent rerun, and staging dry-runs are all green (see evidence
+above). Deploy, provider mutation, staging migration and merge remain unauthorized; this
+stays `PARTIAL` until an authorized staging rollout proves all acceptance criteria.
 
 ### SEC-PROVIDER-LIMITS-01 — External call budgets and deadlines
 

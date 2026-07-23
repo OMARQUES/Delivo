@@ -3,6 +3,7 @@ export type EmailTemplate =
   | 'PASSWORD_RECOVERY'
   | 'ACCOUNT_EXISTS_NOTICE'
   | 'PASSWORD_CHANGED_NOTICE'
+  | 'SECURITY_ALERT_NOTICE'
 
 export type EmailEnvelope = {
   to: string
@@ -19,7 +20,7 @@ export type ChallengeEmailInput = {
 }
 
 export type NoticeEmailInput = {
-  template: 'ACCOUNT_EXISTS_NOTICE' | 'PASSWORD_CHANGED_NOTICE'
+  template: 'ACCOUNT_EXISTS_NOTICE' | 'PASSWORD_CHANGED_NOTICE' | 'SECURITY_ALERT_NOTICE'
   recipient: string
   dedupeSubjectKey: string
 }

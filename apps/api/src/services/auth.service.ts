@@ -14,6 +14,8 @@ import {
   createBrowserSessionInTx,
   revokeSessionFamilyInTx,
 } from './session-lifecycle.service'
+import { appendIdentityEvent } from './identity-audit.service'
+import { enqueueSecurityAlert } from './session-alert.service'
 
 /** Concurrent consumed-token grace: a legitimate multi-tab race, not a replay. */
 const REFRESH_GRACE_MS = 5000
@@ -192,7 +194,7 @@ export async function rotateRefreshToken(
   // terminal failures are returned and thrown only after the transaction resolves.
   const outcome = await db.transaction(async (tx): Promise<
     | { ok: true; user: PublicUser; accessToken: string; refreshToken: string; accessExpiresAt: Date; absoluteExpiresAt: Date }
-    | { ok: false; status: 401 | 403 | 409; code?: string; message: string }
+    | { ok: false; status: 401 | 403 | 409; code?: string; message: string; replay?: { userId: string; eventId: string } }
   > => {
     const [row] = await tx
       .select()
@@ -221,7 +223,14 @@ export async function rotateRefreshToken(
         return { ok: false, status: 409, code: 'REFRESH_CONCURRENT', message: 'Refresh concorrente' }
       }
       await revokeSessionFamilyInTx(tx, session.id, 'REFRESH_REPLAY', now)
-      return { ok: false, status: 401, message: 'Sessão inválida' }
+      const eventId = await appendIdentityEvent(tx, {
+        eventType: 'REFRESH_REPLAY',
+        result: 'REVOKED',
+        targetUserId: session.userId,
+        requestId: crypto.randomUUID(),
+        metadata: { revocationReason: 'REFRESH_REPLAY', clientKind: session.clientKind },
+      })
+      return { ok: false, status: 401, message: 'Sessão inválida', replay: { userId: session.userId, eventId } }
     }
     if (row.revokedAt || session.revokedAt) return { ok: false, status: 401, message: 'Sessão inválida' }
     if (session.idleExpiresAt <= now || session.absoluteExpiresAt <= now) {
@@ -275,7 +284,10 @@ export async function rotateRefreshToken(
     }
   })
 
-  if (!outcome.ok) throw new AuthError(outcome.message, outcome.status, outcome.code)
+  if (!outcome.ok) {
+    if (outcome.replay) await enqueueSecurityAlert(db, { userId: outcome.replay.userId, securityEventId: outcome.replay.eventId })
+    throw new AuthError(outcome.message, outcome.status, outcome.code)
+  }
   return {
     user: outcome.user,
     accessToken: outcome.accessToken,

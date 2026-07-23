@@ -16,6 +16,7 @@ import type { SessionDevice } from '../security/session-device'
 import type { DbTx } from '../db/types'
 import { AuthError, toPublicUser, type PublicUser } from './auth.service'
 import { appendIdentityEvent } from './identity-audit.service'
+import { enqueueSecurityAlert } from './session-alert.service'
 import type { LivePrincipal } from './security-session.service'
 import { consumeStepUpGrantInTx } from './session-step-up.service'
 import {
@@ -140,7 +141,7 @@ export async function revokeOtherSession(
   if (targetSessionId === principal.sessionId) {
     throw new SessionManagementError('CURRENT_SESSION_CONFLICT', 409)
   }
-  await db.transaction(async (tx) => {
+  const eventId = await db.transaction(async (tx) => {
     await consumeGrantIfPresent(tx, principal, 'SESSION_REVOKE', stepUpToken, now)
     const [target] = await tx
       .select({ id: authSessions.id })
@@ -152,9 +153,9 @@ export async function revokeOtherSession(
       ))
       .for('update')
       .limit(1)
-    if (!target) return // non-enumerating no-op
+    if (!target) return null // non-enumerating no-op
     await revokeSessionsInTx(tx, [target.id], 'LOGOUT', now)
-    await appendIdentityEvent(tx, {
+    return appendIdentityEvent(tx, {
       eventType: 'SESSION_REVOKED',
       result: 'SUCCESS',
       actorUserId: principal.sub,
@@ -163,6 +164,7 @@ export async function revokeOtherSession(
       metadata: { revocationReason: 'LOGOUT', clientKind: principal.clientKind },
     })
   })
+  if (eventId) await enqueueSecurityAlert(db, { userId: principal.sub, securityEventId: eventId })
 }
 
 export type RevokeAllParams = { stepUpToken?: string; requestId: string; now: Date }
@@ -173,10 +175,10 @@ export async function revokeAllUserSessionsForPrincipal(
   params: RevokeAllParams,
 ): Promise<void> {
   const { stepUpToken, requestId, now } = params
-  await db.transaction(async (tx) => {
+  const eventId = await db.transaction(async (tx) => {
     await consumeGrantIfPresent(tx, principal, 'SESSIONS_REVOKE_ALL', stepUpToken, now)
     await revokeAllUserSessionsInTx(tx, principal.sub, 'LOGOUT_ALL', now)
-    await appendIdentityEvent(tx, {
+    return appendIdentityEvent(tx, {
       eventType: 'SESSIONS_REVOKED',
       result: 'LOGOUT_ALL',
       actorUserId: principal.sub,
@@ -185,6 +187,7 @@ export async function revokeAllUserSessionsForPrincipal(
       metadata: { revocationReason: 'LOGOUT_ALL', clientKind: principal.clientKind },
     })
   })
+  await enqueueSecurityAlert(db, { userId: principal.sub, securityEventId: eventId })
 }
 
 export type ChangePasswordParams = {
@@ -232,7 +235,7 @@ export async function changePassword(
   const verifiedHash = credential.passwordHash
   const providerId = credential.providerId
 
-  return db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const [locked] = await tx
       .select({ user: users, passwordHash: authProviders.passwordHash })
       .from(users)
@@ -258,7 +261,7 @@ export async function changePassword(
       secret: params.secret,
       now: params.now,
     })
-    await appendIdentityEvent(tx, {
+    const eventId = await appendIdentityEvent(tx, {
       eventType: 'PASSWORD_CHANGED',
       result: 'SUCCESS',
       actorUserId: pub.id,
@@ -266,6 +269,8 @@ export async function changePassword(
       requestId: params.requestId,
       metadata: { clientKind: params.clientKind },
     })
-    return { user: pub, session }
+    return { user: pub, session, eventId }
   })
+  await enqueueSecurityAlert(db, { userId: principal.sub, securityEventId: outcome.eventId })
+  return { user: outcome.user, session: outcome.session }
 }

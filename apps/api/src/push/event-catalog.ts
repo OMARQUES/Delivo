@@ -28,6 +28,7 @@ const TAG_PREFIX = {
   STORE_CONVERSATION: 'store-conversation',
   DRIVER_CONVERSATION: 'driver-conversation',
   SUPPORT: 'support',
+  SECURITY: 'security',
 } as const
 
 const ORDER_PATH_TEMPLATES = ['CUSTOMER_ORDER', 'CUSTOMER_CONVERSATION', 'STORE_CONVERSATION', 'DRIVER_CONVERSATION'] as const
