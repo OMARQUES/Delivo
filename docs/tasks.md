@@ -2157,7 +2157,7 @@ until this staging evidence passes.
 
 ### CODE-MAINT-01 — Consolidate duplicated operational helpers
 
-**Status:** `PROPOSED`
+**Status:** `IN_PROGRESS`
 **Priority:** P2 incremental maintenance; polling interval is P1 before a broader
 pilot.
 **Origin:** verified 2026-07-19 monorepo quality review.
@@ -3197,7 +3197,12 @@ credit/Store debit. A failed leg leaves the incident open for a new run.
 non-production switch, PIN/QR replay/expiry, rotated Customer code, Push relevance, and
 financial idempotency. Manual smoke proves the full role-to-role re-delivery flow.
 **Verification evidence:** task registered after the 2026-07-23 manual smoke exposed the
-simplified Driver flow. No implementation or schema change has started.
+simplified Driver flow. Implementation started on 2026-07-23 in the isolated
+`feat/corrective-driver-flow` branch. The approved design and executable TDD plan are
+recorded in
+`docs/superpowers/specs/2026-07-23-first-class-corrective-driver-flow-design.md` and
+`docs/superpowers/plans/2026-07-23-first-class-corrective-driver-flow.md`; runtime and
+manual evidence remain pending.
 
 ### FIN-DRIVER-LIABILITY-01 — Audited Driver liability and recovery policy
 
