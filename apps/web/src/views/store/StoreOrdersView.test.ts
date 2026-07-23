@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import StoreOrdersView from './StoreOrdersView.vue'
 
-type Operations = { active: unknown[]; returns: unknown[]; batches: unknown[]; shifts: unknown[] }
+type Operations = { active: unknown[]; returns: unknown[]; batches: unknown[]; shifts: unknown[]; incidents?: unknown[] }
 
 const api = vi.hoisted(() => vi.fn<(path: string, init?: RequestInit) => Promise<unknown>>())
 const apiBlob = vi.hoisted(() => vi.fn<(path: string, init?: RequestInit) => Promise<Blob>>(async () => new Blob(['evidence'], { type: 'image/jpeg' })))
@@ -68,6 +68,36 @@ it('renders from one operational snapshot and coalesces a push burst into one ac
   window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'order-conversations' } }))
   await flushPromises()
   expect(api).toHaveBeenCalledTimes(4)
+  wrapper.unmount()
+})
+
+it('shows a post-delivery claim in the Store inbox and opens its item details', async () => {
+  const incident = {
+    id: 'incident-1', orderId: 'order-1', type: 'ITEM_DAMAGED', state: 'AWAITING_STORE', outcome: null,
+    customerName: 'Cliente', currentDeadlineAt: '2026-07-23T12:10:00Z', selectedResolution: null,
+    permittedCommands: ['REFUND_EXACT', 'START_CORRECTION', 'CONTEST'], correctionAddress: null, evidence: [],
+    claimComponents: [{ kind: 'ITEM', orderItemId: 'item-1', orderItemOptionId: null, itemName: 'Burger', optionLabel: null, quantity: 1 }],
+  }
+  ops.current = { active: [], returns: [], batches: [], shifts: [], incidents: [incident] }
+  api.mockImplementation(async (path: string) => {
+    if (path === '/store/me/operations') return ops.current
+    if (path === '/store/me/orders/order-1') return {
+      id: 'order-1', customerName: 'Cliente', fulfillment: 'DELIVERY', addressText: 'Rua A', paymentMethod: 'CASH',
+      status: 'DELIVERED', items: [], totalCents: 1000, subtotalCents: 1000, deliveryFeeCents: 0,
+    }
+    if (path === '/store/me/orders/order-1/incidents') return {
+      incidents: [incident], orderCommands: [], fulfillmentRuns: [], routeChanges: [],
+    }
+    return {}
+  })
+  const wrapper = mount(StoreOrdersView)
+  await flushPromises()
+  expect(wrapper.text()).toContain('ITEM_DAMAGED')
+  expect(wrapper.text()).toContain('Itens apontados: 1× Burger')
+  await wrapper.findAll('button').find((button) => button.text() === 'Ver pedido')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Incidentes e correções')
+  expect(wrapper.text()).toContain('Reembolso exato')
   wrapper.unmount()
 })
 

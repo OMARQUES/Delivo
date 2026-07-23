@@ -81,13 +81,15 @@ type Detail = OrderRow & {
   } | null
 }
 type IncidentEvidenceDescriptor = { id: string; contentType: string; damageCategory: string | null; createdAt: string }
-type StoreIncident = { id: string; type: string; state: string; outcome: string | null; currentDeadlineAt: string | null; selectedResolution: string | null; permittedCommands: string[]; correctionAddress: { id: string; label: string | null; addressText: string; reference: string | null } | null; evidence: IncidentEvidenceDescriptor[] }
+type StoreClaimComponent = { kind: 'ITEM' | 'OPTION'; orderItemId: string; orderItemOptionId: string | null; itemName: string; optionLabel: string | null; quantity: number }
+type StoreIncident = { id: string; orderId: string; type: string; state: string; outcome: string | null; preference?: string | null; orderStatus?: string; orderCreatedAt?: string; customerName?: string; claimComponents?: StoreClaimComponent[]; currentDeadlineAt: string | null; selectedResolution: string | null; permittedCommands: string[]; correctionAddress: { id: string; label: string | null; addressText: string; reference: string | null } | null; evidence: IncidentEvidenceDescriptor[] }
 type StoreFulfillmentRun = { runId: string; resourceKind: 'CORRECTION_RUN' | 'RESCUE_RUN'; status: string; legStatus: string; pickupMode: 'STORE_PICKUP' | 'CUSTOMER_PICKUP' | 'DRIVER_TRANSFER' | null; dispatchTarget: string | null; assigned: boolean; payCents: number; items: { name: string; quantity: number }[] }
 type IncidentRead = { incidents: StoreIncident[]; orderCommands: string[]; fulfillmentRuns: StoreFulfillmentRun[]; routeChanges: { id: string; status: string; version: number }[] }
 
 const active = ref<OrderRow[]>([])
 const done = ref<OrderRow[]>([])
 const returnRows = ref<OrderRow[]>([])
+const incidentInbox = ref<StoreIncident[]>([])
 const detail = ref<Detail | null>(null)
 const detailIncidents = ref<StoreIncident[]>([])
 const detailRuns = ref<StoreFulfillmentRun[]>([])
@@ -119,7 +121,7 @@ let disposeHealth: (() => void) | undefined
 let evidenceGeneration = 0
 let incidentEvidenceGeneration = 0
 const push = webPushFor('STORE')
-type Operations = { active: OrderRow[]; returns: OrderRow[]; batches: Batch[]; shifts: ActiveShift[] }
+type Operations = { active: OrderRow[]; returns: OrderRow[]; batches: Batch[]; shifts: ActiveShift[]; incidents?: StoreIncident[] }
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(
   import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS,
@@ -213,6 +215,7 @@ async function load(ctx: RefreshRunContext): Promise<void> {
     returnRows.value = ops.returns
     batches.value = ops.batches
     shifts.value = ops.shifts
+    incidentInbox.value = ops.incidents ?? []
     selected.value = new Set([...selected.value].filter((id) => ops.active.some((o) => eligibleForBatch(o) && o.id === id)))
     await syncEvidence(ops.returns)
     if (detail.value) {
@@ -465,9 +468,13 @@ async function cancelBatch(id: string) {
 }
 
 async function openDetail(o: OrderRow) {
+  await openDetailById(o.id)
+}
+
+async function openDetailById(orderId: string) {
   const [nextDetail, incidentResult] = await Promise.all([
-    api<Detail>(`/store/me/orders/${o.id}`),
-    api<IncidentRead>(`/store/me/orders/${o.id}/incidents`),
+    api<Detail>(`/store/me/orders/${orderId}`),
+    api<IncidentRead>(`/store/me/orders/${orderId}/incidents`),
   ])
   detail.value = nextDetail
   detailIncidents.value = incidentResult?.incidents ?? []
@@ -674,6 +681,26 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
   <main class="mx-auto max-w-3xl p-4 print:hidden">
     <h1 class="text-xl font-bold">Pedidos</h1>
     <p v-if="error" class="text-sm text-red-600">{{ error }}</p>
+
+    <section v-if="incidentInbox.length" class="mt-4 rounded border border-purple-400 bg-purple-50 p-3" aria-live="polite">
+      <h2 class="font-semibold">⚠️ Incidentes ativos ({{ incidentInbox.length }})</h2>
+      <ul class="mt-2 space-y-2">
+        <li v-for="incident in incidentInbox" :key="incident.id" class="rounded border bg-white p-2 text-sm">
+          <div class="flex items-center justify-between gap-2">
+            <span>
+              <strong>{{ incident.type }}</strong> · {{ incident.state }}
+              <span v-if="incident.customerName" class="block text-xs text-gray-600">Pedido de {{ incident.customerName }}</span>
+            </span>
+            <button class="rounded border px-2 py-1 underline" @click="openDetailById(incident.orderId)">Ver pedido</button>
+          </div>
+          <p v-if="incident.claimComponents?.length" class="mt-1 text-xs text-gray-700">
+            Itens apontados: {{ incident.claimComponents.map((component) => `${component.quantity}× ${component.optionLabel ? `${component.itemName} — ${component.optionLabel}` : component.itemName}`).join(', ') }}
+          </p>
+          <p v-if="incident.preference" class="mt-1 text-xs text-gray-600">Preferência do cliente: {{ incident.preference === 'REDELIVERY' ? 'reentrega' : 'reembolso' }}</p>
+          <p v-if="incident.currentDeadlineAt" class="mt-1 text-xs text-gray-500">Prazo de resposta: {{ new Date(incident.currentDeadlineAt).toLocaleString('pt-BR') }}</p>
+        </li>
+      </ul>
+    </section>
 
     <section v-if="pendingReturns.length" class="mt-4 rounded border border-yellow-500 bg-yellow-50 p-3">
       <h2 class="font-semibold">📦 Devoluções pendentes ({{ pendingReturns.length }})</h2>
@@ -917,6 +944,10 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
         <p v-if="detailIncidents.length === 0" class="text-xs text-gray-500">Nenhum incidente neste pedido.</p>
         <div v-for="incident in detailIncidents" :key="incident.id" class="space-y-2 rounded bg-white p-2 text-sm">
           <p><strong>{{ incident.type }}</strong> · {{ incident.outcome ?? incident.state }}</p>
+          <p v-if="incident.preference" class="text-xs text-gray-600">Preferência do cliente: {{ incident.preference === 'REDELIVERY' ? 'reentrega' : 'reembolso' }}</p>
+          <p v-if="incident.claimComponents?.length" class="text-xs text-gray-700">
+            Itens apontados: {{ incident.claimComponents.map((component) => `${component.quantity}× ${component.optionLabel ? `${component.itemName} — ${component.optionLabel}` : component.itemName}`).join(', ') }}
+          </p>
           <p v-if="incident.currentDeadlineAt" class="text-xs text-gray-500">Prazo: {{ new Date(incident.currentDeadlineAt).toLocaleString('pt-BR') }}</p>
           <div v-if="incident.evidence?.length" class="flex flex-wrap gap-2" aria-label="Evidências privadas da ocorrência">
             <a v-for="evidence in incident.evidence" :key="evidence.id" :href="incidentEvidenceUrls[evidence.id]" target="_blank" rel="noopener" class="rounded border p-1 text-xs">

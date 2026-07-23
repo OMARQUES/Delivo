@@ -201,7 +201,7 @@ storeOrderRoutes.openapi(
         content: {
           'application/json': {
             schema: z.object({
-              active: z.array(Out), returns: z.array(Out), batches: z.array(Out), shifts: z.array(Out),
+              active: z.array(Out), returns: z.array(Out), batches: z.array(Out), shifts: z.array(Out), incidents: z.array(Out),
             }),
           },
         },

@@ -68,7 +68,7 @@ import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
 import { readLimitedArrayBuffer } from '../security/request-body'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
-import { listOrderIncidentOperations } from '../services/incident-operations.service'
+import { listIncidentClaimComponents, listOrderIncidentOperations } from '../services/incident-operations.service'
 import { getPlatformSettings, resolveIncidentSettings } from '../services/platform-settings.service'
 
 /** Maps a service error to a sanitized {error, code} JSON response; never leaks internals. */
@@ -275,6 +275,7 @@ incidentRoutes.get('/store/me/orders/:orderId/incidents', async (c) => {
       eq(incidentEvidence.storeId, owned.order.storeId),
     )).orderBy(incidentEvidence.createdAt)
     : []
+  const claimComponents = await listIncidentClaimComponents(c.get('db'), rows.map((row) => row.id))
   const orderCommands: string[] = []
   const now = Date.now()
   if (rows.every((incident) => incident.closedAt != null)) {
@@ -296,6 +297,7 @@ incidentRoutes.get('/store/me/orders/:orderId/incidents', async (c) => {
   return c.json({
     incidents: rows.map((row) => ({
       ...projectIncidentForStore(row),
+      claimComponents: claimComponents.filter((component) => component.incidentId === row.id).map(({ incidentId: _incidentId, ...component }) => component),
       correctionAddress: row.correctionAddressId
         ? correctionAddressById.get(row.correctionAddressId) ?? null
         : null,

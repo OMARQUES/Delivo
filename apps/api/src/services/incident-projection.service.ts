@@ -62,6 +62,7 @@ export function projectIncidentForStore(incident: IncidentRow) {
   }
   return {
     ...base(incident),
+    preference: incident.customerPreference,
     selectedResolution: incident.selectedResolution,
     correctionAddressId: incident.correctionAddressId,
     holdsStoreProceeds: incident.holdsStoreProceeds,

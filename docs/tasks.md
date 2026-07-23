@@ -4,7 +4,7 @@
 > implementation plans provide detail but do not override the state or decisions
 > recorded here. See `AGENTS.md` for the mandatory update protocol.
 
-**Last reviewed:** 2026-07-20
+**Last reviewed:** 2026-07-23
 **Current branch at review:** `main`
 **Production status:** blocked; public test staging and Mercado Pago sandbox are
 not production authorization.
@@ -1818,6 +1818,112 @@ repository-wide no-subagent rule to root `AGENTS.md`, `.codex/AGENTS.md`,
 `.claude/rules/no-subagents.md`, and `.agents/AGENTS.md`; tool-specific rules defer to
 the root authority and allow reversal only by a later explicit user instruction.
 
+### DOC-FEATURE-CATALOG-01 — Human-readable product feature catalog
+
+**Status:** `DONE`
+**Priority:** P1 product documentation.
+
+**Objective:** give non-technical readers one comprehensive, plain-language view
+of what the Delivery product already does, what is partly available, what is
+planned as a task, and what remains a future possibility.
+
+**Scope:** inventory Customer, Store, Driver, ADMIN, shared operational, payment,
+security, and platform capabilities from the canonical ledger, current product
+surfaces, supporting product documents, and repository evidence; group related
+technical subtasks into recognizable product features; include a short
+description and implementation state for every catalog entry. Do not expose
+credentials, personal data, internal provider responses, or implementation-heavy
+detail, and do not change product or infrastructure behavior.
+
+**Dependencies:** `docs/tasks.md` remains the authority for official task status;
+the current repository and historical product documents provide supporting
+evidence where a user-facing capability is implemented without its own active
+task entry.
+
+**Governing decisions:** write for a reader outside software development; use a
+small, explained set of reader-friendly states; distinguish “partly available”
+from both “implemented” and “planned”; label speculative ideas as possibilities,
+not commitments; retain task IDs only as optional traceability.
+
+**Acceptance criteria:**
+
+- [x] One discoverable document lists implemented, partial, planned/tasked,
+      decision-dependent, blocked, superseded, and possible future capabilities.
+- [x] Each feature has a brief non-technical description and a clear current
+      state.
+- [x] Customer, Store, Driver, ADMIN, payments, delivery operations,
+      communication, finance, identity/security, and platform/release areas are
+      covered.
+- [x] Status claims are reconciled with the canonical ledger and current
+      repository evidence; task-based entries retain their stable IDs.
+- [x] The document clearly states its date, scope, status meanings, source of
+      truth, and limits so that possibilities are not mistaken for commitments.
+- [x] Documentation review and `git diff --check` pass, with coverage evidence
+      recorded here.
+
+**Verification evidence (2026-07-23):** `docs/catalogo-de-funcionalidades.md`
+contains 291 reader-facing catalog entries across Customer, Store, Driver, ADMIN,
+orders/dispatch, communications, payment/finance, identity/security, and
+platform/release areas. The inventory reviewed the 68 canonical task headings,
+current Web/Driver routes and views, API route/schema areas, `README.md`, the
+original functional requirements, the personal-delivery future proposal, and
+supporting implementation reviews. An automated ID comparison found zero canonical
+task IDs absent from the catalog; local-link validation found zero missing targets.
+The README links to the catalog, Markdown table structure was reviewed, and
+`git diff --check` passed. No product, provider, database, deployment, credential,
+or user-owned ignored environment state changed.
+
+### DOC-FEATURE-CATALOG-02 — Reader-friendly Word edition
+
+**Status:** `DONE`
+**Priority:** P1 product documentation.
+
+**Objective:** provide the complete human-readable feature catalog as a polished
+`.docx` file organized primarily with headings and bullet points rather than dense
+tables.
+
+**Scope:** transform the approved content in
+`docs/catalogo-de-funcionalidades.md` into a Word document with a title page,
+reading guide, status legend, role/domain sections, nested feature bullets, page
+numbers, and consistent typography. Preserve every catalog entry, description,
+state, and task reference without changing product claims or runtime behavior.
+
+**Dependencies:** `DOC-FEATURE-CATALOG-01` is the content source of truth;
+`docs/tasks.md` remains authoritative for task status.
+
+**Governing decisions:** optimize for non-technical readers; each feature is a
+first-level bullet, with description, state, and optional task reference presented
+as short nested bullets; use accessible text labels in addition to color; keep the
+Word output reproducible from a repository script.
+
+**Acceptance criteria:**
+
+- [x] A `.docx` file is present under `docs/` and opens as a valid Office Open XML
+      document.
+- [x] The document uses clear headings and bullet points, not catalog tables, for
+      the feature inventory.
+- [x] All 292 feature/status entries from the Markdown catalog are preserved.
+- [x] Statuses, task IDs, date, scope warning, source-of-truth note, and production
+      caveat remain visible to human readers.
+- [x] Generated Word styles provide readable hierarchy, spacing, page headers or
+      footers, and page numbering.
+- [x] Automated structural/content checks and `git diff --check` pass, with
+      sanitized evidence recorded here.
+
+**Verification evidence (2026-07-23):**
+`pnpm docs:feature-catalog:docx` generated
+`docs/catalogo-de-funcionalidades.docx` from the Markdown source and reported 292
+catalog entries across 14 major sections. `file` identified Microsoft Word 2007+;
+`unzip -t` passed; `xmllint --noout` passed for all 11 XML/relationship parts.
+The document contains 292 entry bookmarks, 317 first-level bullets, 577 nested
+bullets, 15 level-one headings, 17 level-two headings, a page-number field, and
+zero Word table elements. Extracted-text review preserved the title, audience,
+production warning, status legend, descriptions, statuses, and section hierarchy.
+Automated comparison found zero canonical task IDs absent from either Markdown or
+DOCX. The generator passed `node --check` and focused ESLint; the README links both
+editions and `git diff --check` passed. No runtime, provider, database, deployment,
+credential, or user-owned ignored environment state changed.
+
 ---
 
 ### TEST-CLOCK-01 — Temporal determinism in offer acceptance test
@@ -2706,6 +2812,18 @@ override is set. The Customer tracking view now hides delayed-address changes fo
 orders, so a delivered overdue order exposes its bounded item-claim controls instead of a
 stale address-change action. Regression evidence: API handoff **13/13**, focused incident
 API **58/58**, Web **149/149**, Driver **61/61**, all package typechecks/builds pass.
+**Store post-delivery claim visibility correction (2026-07-23):** the Store operational
+snapshot now includes a bounded, tenant-scoped inbox of every active incident, including
+`ITEM_MISSING`, `ITEM_WRONG`, and `ITEM_DAMAGED` claims while they are `AWAITING_STORE`.
+It includes only operational metadata, the frozen claimed item/add-on labels and quantities,
+the Customer's selected remedy, and the response deadline; private notes, evidence keys,
+addresses, and coordinates remain excluded. The Store UI renders active incidents without
+requiring the order to remain in hot `active` status, deep-links to the order detail, and
+shows the claim lines and remedy there. Existing incident Push refreshes the same snapshot;
+the post-escalation `AWAITING_ADMIN` state remains visible but exposes no Store command.
+Regression evidence: Web StoreOrdersView **9/9**, incident projection **6/6**, API
+typecheck; the route regression is still pending a clean test database because this checkout's
+local test database contains the unrelated unmerged SEC-SESSIONS migration 0051.
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.

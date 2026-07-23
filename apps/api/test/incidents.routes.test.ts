@@ -92,6 +92,33 @@ describe('incident routes', () => {
     expect(await respond.json()).toMatchObject({ state: 'AWAITING_ADMIN' })
   })
 
+  it('surfaces an awaiting item claim to the owning Store before the deadline', async () => {
+    const f = await setup()
+    const created = await request(`/orders/${f.order.id}/incidents/item-claim`, {
+      method: 'POST',
+      body: JSON.stringify({
+        type: 'ITEM_DAMAGED', preference: 'REFUND',
+        components: [{ kind: 'ITEM', orderItemId: f.item.id, quantity: 1 }],
+        requestId: 'req-store-inbox-1',
+      }),
+    }, f.customerToken)
+    expect(created.status).toBe(201)
+
+    const operations = await request('/store/me/operations', {}, f.storeToken)
+    expect(operations.status).toBe(200)
+    const operationsBody = await operations.json() as {
+      incidents: Array<{ id: string; orderId: string; type: string; state: string }>
+    }
+    expect(operationsBody.incidents).toEqual([
+      expect.objectContaining({ id: expect.any(String), orderId: f.order.id, type: 'ITEM_DAMAGED', state: 'AWAITING_STORE' }),
+    ])
+
+    const detail = await request(`/store/me/orders/${f.order.id}/incidents`, {}, f.storeToken)
+    expect(detail.status).toBe(200)
+    const detailBody = await detail.json() as { incidents: Array<{ claimComponents?: Array<{ itemName: string; quantity: number }> }> }
+    expect(detailBody.incidents[0]?.claimComponents).toEqual([{ itemName: 'Burger', optionLabel: null, quantity: 1 }])
+  })
+
   it('does not let the Customer bypass the Store response by disputing immediately', async () => {
     const f = await setup()
     const created = await request(`/orders/${f.order.id}/incidents/item-claim`, { method: 'POST', body: claimBody(f.item.id) }, f.customerToken)

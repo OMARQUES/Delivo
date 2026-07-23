@@ -3,6 +3,7 @@ import { listStoreOrders } from './order.service'
 import { listStoreBatches } from './batch.service'
 import { listActiveStoreShifts } from './shift.service'
 import { listStoreDrivers } from './store-driver.service'
+import { listStoreIncidentInbox } from './incident-operations.service'
 
 /**
  * One bounded operational snapshot for the Store orders screen. Completed history
@@ -12,13 +13,14 @@ import { listStoreDrivers } from './store-driver.service'
  * validated the tenant, so each read is scoped to `storeId`.
  */
 export async function getStoreOperations(db: Db, storeId: string, viewerUserId?: string) {
-  const [active, returns, batches, shifts] = await Promise.all([
+  const [active, returns, batches, shifts, incidents] = await Promise.all([
     listStoreOrders(db, storeId, 'active', viewerUserId),
     listStoreOrders(db, storeId, 'returns', viewerUserId),
     listStoreBatches(db, storeId),
     listActiveStoreShifts(db, storeId),
+    listStoreIncidentInbox(db, storeId),
   ])
-  return { active, returns, batches, shifts }
+  return { active, returns, batches, shifts, incidents }
 }
 
 /** One bounded snapshot for the Store driver-management screen (links + active shifts). */
