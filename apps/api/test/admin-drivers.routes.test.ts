@@ -46,7 +46,12 @@ afterAll(closeTestDb)
 function req(path: string, init: RequestInit = {}, token = adminToken) {
   return app.request(path, {
     ...init,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init.headers as Record<string, string>) },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(path.startsWith('/auth/') ? { Origin: 'http://localhost:5173', 'x-delivery-local-client': 'WEB' } : {}),
+      ...(init.headers as Record<string, string>),
+    },
   }, env)
 }
 
@@ -129,21 +134,33 @@ describe('/admin/drivers', () => {
       { email: 'driver@example.test', password: 'senha123' },
       env.JWT_SECRET, TEST_PASSWORD_HASH_CONFIG,
     )
-    expect((await req('/auth/me', {}, session.accessToken)).status).toBe(200)
+    expect((await req('/auth/me', {
+      headers: { Origin: 'http://localhost:5174', 'x-delivery-local-client': 'DRIVER_WEB' },
+    }, session.accessToken)).status).toBe(200)
 
     await req(`/admin/drivers/${driverUserId}/status`, {
       method: 'PATCH', body: JSON.stringify({ status: 'BLOCKED' }),
     })
-    expect((await req('/auth/me', {}, session.accessToken)).status).toBe(403)
+    expect((await req('/auth/me', {
+      headers: { Origin: 'http://localhost:5174', 'x-delivery-local-client': 'DRIVER_WEB' },
+    }, session.accessToken)).status).toBe(403)
 
     await req(`/admin/drivers/${driverUserId}/status`, {
       method: 'PATCH', body: JSON.stringify({ status: 'ACTIVE' }),
     })
-    expect((await req('/auth/me', {}, session.accessToken)).status).toBe(401)
+    expect((await req('/auth/me', {
+      headers: { Origin: 'http://localhost:5174', 'x-delivery-local-client': 'DRIVER_WEB' },
+    }, session.accessToken)).status).toBe(401)
     const refresh = await app.request('/auth/refresh', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session.refreshToken }),
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://localhost:5174',
+        'x-delivery-local-client': 'DRIVER_WEB',
+        Cookie: `__Host-delivery-driver-refresh=${session.refreshToken}; __Host-delivery-driver-csrf=${session.csrfToken}`,
+        'X-CSRF-Token': session.csrfToken,
+      },
+      body: '{}',
     }, env)
     expect(refresh.status).toBe(401)
   })

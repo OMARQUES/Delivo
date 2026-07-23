@@ -11,7 +11,8 @@ export function setTokenProvider(p: TokenProvider) {
   tokenProvider = p
 }
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
+// Same-origin in dev/staging/prod. Vite/Workers route `/api/*` to API.
+const BASE_URL = ''
 const EMPTY_JSON_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 function normalizedBody(init: RequestInit): BodyInit | null | undefined {

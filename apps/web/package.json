@@ -9,6 +9,7 @@
     "build:staging": "vue-tsc -b && vite build --mode staging",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
+    "cf-typegen": "wrangler types worker-configuration.d.ts --env staging --env-interface CloudflareBindings --strict-vars=false --include-runtime=false",
     "deploy": "pnpm build && wrangler deploy",
     "deploy:staging": "pnpm build:staging && wrangler deploy --env staging",
     "test": "vitest run"

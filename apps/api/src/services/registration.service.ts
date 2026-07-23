@@ -28,6 +28,7 @@ import {
   toPublicUser,
   type PublicUser,
 } from './auth.service'
+import type { CreatedBrowserSession } from './session-lifecycle.service'
 import { appendIdentityEvent } from './identity-audit.service'
 import { confirmPrivilegedEmail } from './account-activation.service'
 
@@ -55,8 +56,7 @@ export type RegistrationFlow = {
 export type CustomerSessionResult = {
   kind: 'CUSTOMER_SESSION'
   user: PublicUser
-  accessToken: string
-  refreshToken: string
+  session: CreatedBrowserSession
 }
 export type DriverPendingResult = { kind: 'DRIVER_PENDING_APPROVAL'; user: PublicUser }
 export type ConfirmationResult =
@@ -355,8 +355,8 @@ export async function confirmRegistration(
     if (user.role === 'DRIVER') {
       value = { kind: 'DRIVER_PENDING_APPROVAL', user: publicUser }
     } else {
-      const tokens = await issueSessionTokens(tx, publicUser, user.tokenVersion, ctx.jwtSecret, now)
-      value = { kind: 'CUSTOMER_SESSION', user: publicUser, ...tokens }
+      const session = await issueSessionTokens(tx, publicUser, user.tokenVersion, ctx.jwtSecret, now)
+      value = { kind: 'CUSTOMER_SESSION', user: publicUser, session }
     }
 
     await appendIdentityEvent(tx, {

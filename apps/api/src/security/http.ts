@@ -9,10 +9,20 @@ export type SecurityHttpCode =
   | 'PASSWORD_RISK_ACKNOWLEDGEMENT_REQUIRED'
   | 'PASSWORD_SECURITY_UNAVAILABLE'
   | 'EMAIL_DELIVERY_UNAVAILABLE'
+  // SEC-SESSIONS-01 stable session/transport failure codes.
+  | 'BROWSER_TRANSPORT_REQUIRED'
+  | 'BROWSER_CLIENT_ROLE_MISMATCH'
+  | 'CSRF_INVALID'
+  | 'SESSION_INVALID'
+  | 'SESSION_EXPIRED'
+  | 'REFRESH_CONCURRENT'
+  | 'RECENT_AUTH_REQUIRED'
+  | 'STEP_UP_INVALID'
+  | 'SESSION_REVOCATION_UNAVAILABLE'
 
 export class SecurityHttpError extends Error {
   constructor(
-    public status: 400 | 403 | 409 | 429 | 503,
+    public status: 400 | 401 | 403 | 409 | 428 | 429 | 503,
     public code: SecurityHttpCode,
     message: string,
     public retryAfterSeconds?: number,

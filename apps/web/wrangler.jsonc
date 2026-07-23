@@ -1,15 +1,23 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "delivery-web",
+  "main": "src/worker.ts",
   "compatibility_date": "2026-07-01",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api", "/api/*"]
   },
+  "services": [
+    { "binding": "API", "service": "delivery-api", "entrypoint": "WebBrowserApi" }
+  ],
   "env": {
     "staging": {
       "workers_dev": true,
-      "preview_urls": false
+      "preview_urls": false,
+      "services": [
+        { "binding": "API", "service": "delivery-api-staging", "entrypoint": "WebBrowserApi" }
+      ]
     }
   }
 }

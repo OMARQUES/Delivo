@@ -6,8 +6,9 @@ import type { DbTx } from '../db/types'
 import { hashPassword, performDummyPasswordVerification, verifyPassword } from '../lib/password'
 import type { PasswordHashConfig } from '../security/password-config'
 import { accessTokenExpiry, generateOpaqueToken, hashToken, signAccessToken } from '../lib/tokens'
+import { csrfMatchesHash } from '../security/session-cookie'
 import { UNKNOWN_SESSION_DEVICE, type SessionDevice } from '../security/session-device'
-import { sessionPolicy } from '../security/session-policy'
+import { sessionPolicy, type BrowserClientKind } from '../security/session-policy'
 import {
   browserClientForRole,
   createBrowserSessionInTx,
@@ -66,7 +67,7 @@ export async function issueSessionTokens(
   now = new Date(),
   device: SessionDevice = UNKNOWN_SESSION_DEVICE,
 ) {
-  const created = await createBrowserSessionInTx(tx, {
+  return createBrowserSessionInTx(tx, {
     user: { id: user.id, role: user.role, name: user.name },
     tokenVersion,
     clientKind: browserClientForRole(user.role),
@@ -74,7 +75,6 @@ export async function issueSessionTokens(
     secret,
     now,
   })
-  return { accessToken: created.accessToken, refreshToken: created.refreshToken }
 }
 
 type AuthReader = Pick<Db, 'select'>
@@ -104,7 +104,13 @@ async function assertLoginable(db: AuthReader, user: typeof users.$inferSelect) 
  * obsoleto (o snapshot verificado não bate mais → 401 genérico, sem sessão nem sobrescrita).
  * HIBP nunca participa do login.
  */
-export async function loginUser(db: Db, input: LoginInput, secret: string, config: PasswordHashConfig) {
+export async function loginUser(
+  db: Db,
+  input: LoginInput,
+  secret: string,
+  config: PasswordHashConfig,
+  session: { clientKind?: BrowserClientKind; device?: SessionDevice } = {},
+) {
   const [credential] = await db
     .select({ user: users, providerId: authProviders.id, passwordHash: authProviders.passwordHash })
     .from(users)
@@ -156,7 +162,15 @@ export async function loginUser(db: Db, input: LoginInput, secret: string, confi
     }
 
     const pub = toPublicUser(locked.user)
-    return { user: pub, ...(await issueSessionTokens(tx, pub, locked.user.tokenVersion, secret)) }
+    const created = await createBrowserSessionInTx(tx, {
+      user: { id: pub.id, role: pub.role, name: pub.name },
+      tokenVersion: locked.user.tokenVersion,
+      clientKind: session.clientKind ?? browserClientForRole(pub.role),
+      device: session.device ?? UNKNOWN_SESSION_DEVICE,
+      secret,
+      now: new Date(),
+    })
+    return { user: pub, ...created }
   })
 }
 
@@ -166,12 +180,18 @@ export async function loginUser(db: Db, input: LoginInput, secret: string, confi
  * only claims via compare-and-set. A consumed token inside the 5s grace returns
  * REFRESH_CONCURRENT without any mutation; outside it, the family is revoked as replay.
  */
-export async function rotateRefreshToken(db: Db, rawToken: string, secret: string, now = new Date()) {
+export async function rotateRefreshToken(
+  db: Db,
+  rawToken: string,
+  secret: string,
+  now = new Date(),
+  csrfRaw?: string,
+) {
   const hash = await hashToken(rawToken)
   // The replay path must COMMIT its family revocation before signalling failure, so
   // terminal failures are returned and thrown only after the transaction resolves.
   const outcome = await db.transaction(async (tx): Promise<
-    | { ok: true; user: PublicUser; accessToken: string; refreshToken: string; accessExpiresAt: Date }
+    | { ok: true; user: PublicUser; accessToken: string; refreshToken: string; accessExpiresAt: Date; absoluteExpiresAt: Date }
     | { ok: false; status: 401 | 403 | 409; code?: string; message: string }
   > => {
     const [row] = await tx
@@ -189,6 +209,12 @@ export async function rotateRefreshToken(db: Db, rawToken: string, secret: strin
       .for('update')
       .limit(1)
     if (!session) return { ok: false, status: 401, message: 'Sessão inválida' }
+
+    // Session-bound CSRF (transport supplies the header token) validated before any
+    // classification or mutation. Absent only for internal callers/tests.
+    if (csrfRaw !== undefined && !(await csrfMatchesHash(csrfRaw, session.csrfTokenHash))) {
+      return { ok: false, status: 403, code: 'CSRF_INVALID', message: 'CSRF inválido' }
+    }
 
     if (row.usedAt) {
       if (now.getTime() - row.usedAt.getTime() <= REFRESH_GRACE_MS) {
@@ -239,7 +265,14 @@ export async function rotateRefreshToken(db: Db, rawToken: string, secret: strin
       session.id,
       now,
     )
-    return { ok: true, user: pub, accessToken, refreshToken: replacement.token, accessExpiresAt: accessTokenExpiry(now) }
+    return {
+      ok: true,
+      user: pub,
+      accessToken,
+      refreshToken: replacement.token,
+      accessExpiresAt: accessTokenExpiry(now),
+      absoluteExpiresAt: session.absoluteExpiresAt,
+    }
   })
 
   if (!outcome.ok) throw new AuthError(outcome.message, outcome.status, outcome.code)
@@ -248,6 +281,7 @@ export async function rotateRefreshToken(db: Db, rawToken: string, secret: strin
     accessToken: outcome.accessToken,
     refreshToken: outcome.refreshToken,
     accessExpiresAt: outcome.accessExpiresAt,
+    absoluteExpiresAt: outcome.absoluteExpiresAt,
   }
 }
 

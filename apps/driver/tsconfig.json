@@ -4,5 +4,5 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["vite/client"]
   },
-  "include": ["src", "src/**/*.vue"]
+  "include": ["src", "src/**/*.vue", "worker-configuration.d.ts"]
 }

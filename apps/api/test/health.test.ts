@@ -46,7 +46,9 @@ describe('security baseline', () => {
   })
 
   it('adds security and no-store headers to authentication errors', async () => {
-    const res = await app.request('/auth/me', {}, env)
+    const res = await app.request('/auth/me', {
+      headers: { Origin: 'http://localhost:5173', 'x-delivery-local-client': 'WEB' },
+    }, env)
     expect(res.status).toBe(401)
     expect(res.headers.get('cache-control')).toBe('no-store')
     expect(res.headers.get('x-content-type-options')).toBe('nosniff')

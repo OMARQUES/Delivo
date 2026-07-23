@@ -36,9 +36,21 @@ function storeInput(n: string): StoreFixtureInput {
 }
 
 function req(path: string, token: string | null, init: RequestInit = {}) {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init.headers as Record<string, string>) }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(path.startsWith('/auth/') ? { Origin: 'http://localhost:5173', 'x-delivery-local-client': 'WEB' } : {}),
+    ...(init.headers as Record<string, string>),
+  }
   if (token) headers.Authorization = `Bearer ${token}`
   return app.request(path, { ...init, headers }, env)
+}
+
+function cookieHeaders(session: { refreshToken: string | null; csrfToken?: string }) {
+  if (!session.refreshToken || !session.csrfToken) throw new Error('session cookie fixture missing')
+  return {
+    Cookie: `__Host-delivery-web-refresh=${session.refreshToken}; __Host-delivery-web-csrf=${session.csrfToken}`,
+    'X-CSRF-Token': session.csrfToken,
+  }
 }
 
 async function seedOpenStore(n: string) {
@@ -181,23 +193,25 @@ describe('security-event transitions — old credentials fail immediately', () =
   it('device logout revokes access and refresh of that family', async () => {
     const u = await createVerifiedTestAccount(testDb, { name: 'U', phone: '44900000001', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, env.JWT_SECRET)
     expect((await req('/auth/me', u.accessToken!)).status).toBe(200)
-    expect((await req('/auth/logout', u.accessToken!, { method: 'POST', body: '{}' })).status).toBe(204)
+    const sessionHeaders = cookieHeaders(u)
+    expect((await req('/auth/logout', u.accessToken!, { method: 'POST', body: '{}', headers: sessionHeaders })).status).toBe(204)
     forbidden((await req('/auth/me', u.accessToken!)).status)
-    forbidden((await req('/auth/refresh', null, { method: 'POST', body: JSON.stringify({ refreshToken: u.refreshToken }) })).status)
+    forbidden((await req('/auth/refresh', null, { method: 'POST', body: '{}', headers: sessionHeaders })).status)
   })
 
   it('logout-all revokes every family', async () => {
     const u = await createVerifiedTestAccount(testDb, { name: 'U', phone: '44900000002', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, env.JWT_SECRET)
-    expect((await req('/auth/logout-all', u.accessToken!, { method: 'POST', body: '{}' })).status).toBe(204)
+    const sessionHeaders = cookieHeaders(u)
+    expect((await req('/auth/logout-all', u.accessToken!, { method: 'POST', body: '{}', headers: sessionHeaders })).status).toBe(204)
     forbidden((await req('/auth/me', u.accessToken!)).status)
-    forbidden((await req('/auth/refresh', null, { method: 'POST', body: JSON.stringify({ refreshToken: u.refreshToken }) })).status)
+    forbidden((await req('/auth/refresh', null, { method: 'POST', body: '{}', headers: sessionHeaders })).status)
   })
 
   it('blocking the user invalidates access and refresh', async () => {
     const u = await createVerifiedTestAccount(testDb, { name: 'U', phone: '44900000003', password: 'senha123', role: 'CUSTOMER', acceptedTerms: true }, env.JWT_SECRET)
     await testDb.update(users).set({ status: 'BLOCKED' }).where(eq(users.id, u.user.id))
     forbidden((await req('/auth/me', u.accessToken!)).status)
-    forbidden((await req('/auth/refresh', null, { method: 'POST', body: JSON.stringify({ refreshToken: u.refreshToken }) })).status)
+    forbidden((await req('/auth/refresh', null, { method: 'POST', body: '{}', headers: cookieHeaders(u) })).status)
   })
 
   it('suspending a store invalidates the owner access and refresh', async () => {

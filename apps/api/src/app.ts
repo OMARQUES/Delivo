@@ -1,7 +1,10 @@
 import { swaggerUI } from '@hono/swagger-ui'
+import { createMiddleware } from 'hono/factory'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 import { createRouter } from './app-factory'
+import type { AppContext } from './env'
+import type { BrowserClientKind } from './security/session-policy'
 import { dbMiddleware } from './middleware/db'
 import { errorHandler } from './middleware/error-handler'
 import { requestId } from './middleware/request-id'
@@ -33,34 +36,46 @@ import { publicStoreRoutes } from './routes/stores-public'
 import { webhookRoutes } from './routes/webhooks'
 import { pushRoutes } from './routes/push'
 
-export const app = createRouter()
+/**
+ * Build a fully-wired app instance. The public app has no trusted browser client kind;
+ * the Web and Driver instances fix theirs, injected into a Hono variable BEFORE any
+ * route runs. The trusted kind is never communicated through an HTTP header.
+ */
+export function createApp(browserClientKind?: BrowserClientKind) {
+  const app = createRouter()
 
-app.use('*', requestId())
-app.use('*', logger())
-app.use('*', globalBodyLimit)
-app.use('*', securityHeaders)
-app.use('*', securityBaseline)
-app.use('*', async (c, next) => {
-  const allowed = (c.env.ALLOWED_ORIGINS ?? '')
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean)
-  return cors({
-    origin: (origin) => (allowed.includes(origin) ? origin : null),
-    allowHeaders: ['Content-Type', 'Authorization'],
-    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    credentials: true,
-  })(c, next)
-})
-app.use('*', dbMiddleware)
-app.onError(errorHandler)
-app.notFound((c) => c.json({ error: 'Not Found' }, 404))
+  app.use('*', requestId())
+  app.use('*', logger())
+  if (browserClientKind) {
+    app.use('*', createMiddleware<AppContext>(async (c, next) => {
+      c.set('trustedBrowserClientKind', browserClientKind)
+      await next()
+    }))
+  }
+  app.use('*', globalBodyLimit)
+  app.use('*', securityHeaders)
+  app.use('*', securityBaseline)
+  app.use('*', async (c, next) => {
+    const allowed = (c.env.ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean)
+    return cors({
+      origin: (origin) => (allowed.includes(origin) ? origin : null),
+      allowHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Session-Step-Up'],
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      credentials: true,
+    })(c, next)
+  })
+  app.use('*', dbMiddleware)
+  app.onError(errorHandler)
+  app.notFound((c) => c.json({ error: 'Not Found' }, 404))
 
-app.use('/docs', localOnly)
-app.use('/openapi.json', localOnly)
-app.use('/health/db', localOnly)
+  app.use('/docs', localOnly)
+  app.use('/openapi.json', localOnly)
+  app.use('/health/db', localOnly)
 
-app.route('/', healthRoutes)
+  app.route('/', healthRoutes)
 app.route('/', authRoutes)
 app.route('/', driverRoutes)
 app.route('/', financeRoutes)
@@ -87,8 +102,18 @@ app.route('/', publicStoreRoutes)
 app.route('/', webhookRoutes)
 app.route('/', pushRoutes)
 
-app.doc('/openapi.json', {
-  openapi: '3.1.0',
-  info: { title: 'Delivery API', version: '0.0.1' },
-})
-app.get('/docs', swaggerUI({ url: '/openapi.json' }))
+  app.doc('/openapi.json', {
+    openapi: '3.1.0',
+    info: { title: 'Delivery API', version: '0.0.1' },
+  })
+  app.get('/docs', swaggerUI({ url: '/openapi.json' }))
+
+  return app
+}
+
+/** Public app — no trusted browser kind. Direct browser session ops are rejected. */
+export const app = createApp()
+/** Private Web browser app — fixes the trusted client kind to WEB. */
+export const webBrowserApp = createApp('WEB')
+/** Private Driver browser app — fixes the trusted client kind to DRIVER_WEB. */
+export const driverBrowserApp = createApp('DRIVER_WEB')

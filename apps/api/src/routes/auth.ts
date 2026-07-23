@@ -1,9 +1,9 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
 import {
+  BrowserRefreshSchema,
   ConfirmVerificationSchema,
   LoginSchema,
-  RefreshSchema,
   RegisterSchema,
   ResetPasswordSchema,
   ResendVerificationSchema,
@@ -14,13 +14,14 @@ import {
 import type { Context } from 'hono'
 import { and, eq } from 'drizzle-orm'
 import { createRouter } from '../app-factory'
-import { users } from '../db/schema'
+import { authSessions, users } from '../db/schema'
 import type { AppContext } from '../env'
 import { createResendSender } from '../email/resend-sender'
 import { resolveEmailConfig } from '../email/config'
 import { dispatchOutboxById } from '../email/outbox.service'
 import { authMiddleware, requireRole } from '../middleware/auth'
 import { AuthError, loginUser, rotateRefreshToken } from '../services/auth.service'
+import { SessionLifecycleError } from '../services/session-lifecycle.service'
 import {
   PasswordRecoveryError,
   resetPassword,
@@ -41,6 +42,22 @@ import {
   setupInitialPassword,
 } from '../services/account-activation.service'
 import { revokeAllSessions, revokeSessionFamily } from '../services/security-session.service'
+import { browserClientForRole, type BrowserClientKind } from '../security/session-policy'
+import { normalizeSessionDevice } from '../security/session-device'
+import {
+  assertCsrf,
+  BrowserTransportError,
+  type BrowserTransportCode,
+  requireBrowserTransport,
+} from '../security/browser-session'
+import {
+  clearedSessionCookies,
+  csrfCookieName,
+  refreshAndCsrfCookies,
+  refreshCookieName,
+  readSingleCookie,
+  serializeSessionCookie,
+} from '../security/session-cookie'
 import {
   clearLoginFailures,
   protectLogin,
@@ -69,6 +86,52 @@ import { PasswordPolicyError, PwnedPasswordsChecker, type PasswordSecurityContex
 
 export const authRoutes = createRouter()
 
+const GENERIC_TRANSPORT_MESSAGE: Record<BrowserTransportCode, string> = {
+  BROWSER_TRANSPORT_REQUIRED: 'Origem não autorizada.',
+  BROWSER_CLIENT_ROLE_MISMATCH: 'Origem não autorizada.',
+  CSRF_INVALID: 'Requisição inválida.',
+}
+
+// Every /auth/* operation requires trusted browser transport (a private RPC entrypoint
+// or the exact local proxy exception) plus an exact same-origin request. The trusted
+// client kind is stashed for handlers that mint or clear cookies.
+authRoutes.use('/auth/*', async (c, next) => {
+  try {
+    c.set('trustedBrowserClientKind', requireBrowserTransport(c))
+  } catch (error) {
+    rethrow(error)
+  }
+  await next()
+})
+
+function browserKind(c: Context<AppContext>): BrowserClientKind {
+  const kind = c.get('trustedBrowserClientKind')
+  if (!kind) throw new BrowserTransportError('BROWSER_TRANSPORT_REQUIRED')
+  return kind
+}
+
+function assertPrincipalClientKind(c: Context<AppContext>, kind: BrowserClientKind): void {
+  if (c.get('auth')?.clientKind !== kind) {
+    throw new SecurityHttpError(403, 'BROWSER_CLIENT_ROLE_MISMATCH', GENERIC_TRANSPORT_MESSAGE.BROWSER_CLIENT_ROLE_MISMATCH)
+  }
+}
+
+function appendSessionCookies(
+  c: Context<AppContext>,
+  kind: BrowserClientKind,
+  session: { refreshToken: string; csrfToken: string; absoluteExpiresAt: Date },
+  now = new Date(),
+) {
+  for (const cookie of refreshAndCsrfCookies(
+    kind,
+    { refresh: session.refreshToken, csrf: session.csrfToken },
+    { expiresAt: session.absoluteExpiresAt, now },
+  )) {
+    c.header('Set-Cookie', cookie, { append: true })
+  }
+  c.header('Cache-Control', 'no-store')
+}
+
 const UserShape = z.object({
   id: z.string(),
   name: z.string(),
@@ -77,10 +140,11 @@ const UserShape = z.object({
   phone: z.string().nullable(),
   email: z.email(),
 })
+// Frozen browser session response — refresh/CSRF travel only in cookies, never JSON.
 const TokenResponse = z.object({
   user: UserShape,
   accessToken: z.string(),
-  refreshToken: z.string(),
+  accessExpiresAt: z.iso.datetime(),
 })
 const FlowShape = z.object({
   verificationId: z.uuid(),
@@ -88,7 +152,7 @@ const FlowShape = z.object({
   resendAt: z.iso.datetime(),
 })
 const ConfirmationShape = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('CUSTOMER_SESSION'), user: UserShape, accessToken: z.string(), refreshToken: z.string() }),
+  z.object({ kind: z.literal('CUSTOMER_SESSION'), user: UserShape, accessToken: z.string(), accessExpiresAt: z.iso.datetime() }),
   z.object({ kind: z.literal('DRIVER_PENDING_APPROVAL'), user: UserShape }),
   z.object({ kind: z.literal('EMAIL_VERIFIED') }),
   z.object({
@@ -131,7 +195,13 @@ const PasswordRiskResponses = {
 const PasswordSecurityUnavailableResponse = PasswordRiskResponses[503]
 
 function rethrow(e: unknown): never {
-  if (e instanceof AuthError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof BrowserTransportError) throw new SecurityHttpError(403, e.code, GENERIC_TRANSPORT_MESSAGE[e.code])
+  if (e instanceof SessionLifecycleError) throw new SecurityHttpError(403, 'BROWSER_CLIENT_ROLE_MISMATCH', GENERIC_TRANSPORT_MESSAGE.BROWSER_CLIENT_ROLE_MISMATCH)
+  if (e instanceof AuthError) {
+    if (e.code === 'CSRF_INVALID') throw new SecurityHttpError(403, 'CSRF_INVALID', GENERIC_TRANSPORT_MESSAGE.CSRF_INVALID)
+    if (e.code === 'REFRESH_CONCURRENT') throw new SecurityHttpError(409, 'REFRESH_CONCURRENT', 'Sessão sendo renovada em outra aba.')
+    throw new HTTPException(e.status, { message: e.message })
+  }
   if (e instanceof RegistrationError) {
     const message = e.code === 'CODE_INVALID_OR_EXPIRED'
       ? CODE_INVALID_OR_EXPIRED_MESSAGE
@@ -222,6 +292,7 @@ authRoutes.openapi(
   }),
   async (c) => {
     const input = c.req.valid('json')
+    assertPrincipalClientKind(c, browserKind(c))
     const [updated] = await c.get('db')
       .update(users)
       .set({ phone: input.phone })
@@ -361,6 +432,19 @@ authRoutes.openapi(
       input,
       identityContext(c, requireAuthCodeSecret(c)),
     ).catch(rethrow)
+    if (result.kind === 'CUSTOMER_SESSION') {
+      const kind = browserKind(c)
+      if (browserClientForRole(result.user.role) !== kind) {
+        throw new SecurityHttpError(403, 'BROWSER_CLIENT_ROLE_MISMATCH', GENERIC_TRANSPORT_MESSAGE.BROWSER_CLIENT_ROLE_MISMATCH)
+      }
+      appendSessionCookies(c, kind, result.session)
+      return c.json({
+        kind: 'CUSTOMER_SESSION' as const,
+        user: result.user,
+        accessToken: result.session.accessToken,
+        accessExpiresAt: result.session.accessExpiresAt.toISOString(),
+      }, 200)
+    }
     return c.json(result, 200)
   },
 )
@@ -439,12 +523,18 @@ authRoutes.openapi(
   }),
   async (c) => {
     const input = c.req.valid('json')
+    const kind = browserKind(c)
     const config = passwordHashConfig(c)
     await protectLogin(c, input)
     try {
-      const result = await loginUser(c.get('db'), input, c.env.JWT_SECRET, config)
+      const now = new Date()
+      const result = await loginUser(c.get('db'), input, c.env.JWT_SECRET, config, {
+        clientKind: kind,
+        device: normalizeSessionDevice(c.req.header('User-Agent')),
+      })
       await clearLoginFailures(c, input.email)
-      return c.json(result, 200)
+      appendSessionCookies(c, kind, result, now)
+      return c.json({ user: result.user, accessToken: result.accessToken, accessExpiresAt: result.accessExpiresAt.toISOString() }, 200)
     } catch (e) {
       if (e instanceof AuthError && e.status === 401) await recordLoginFailure(c, input.email)
       rethrow(e)
@@ -452,18 +542,60 @@ authRoutes.openapi(
   },
 )
 
+function clearKindCookies(c: Context<AppContext>, kind: BrowserClientKind) {
+  for (const cookie of clearedSessionCookies(kind)) c.header('Set-Cookie', cookie, { append: true })
+  c.header('Cache-Control', 'no-store')
+}
+
+/** Load the authenticated session's stored CSRF hash and validate the request's CSRF. */
+async function assertSessionCsrf(c: Context<AppContext>, kind: BrowserClientKind, sessionId: string) {
+  const [row] = await c.get('db')
+    .select({ csrfTokenHash: authSessions.csrfTokenHash })
+    .from(authSessions)
+    .where(eq(authSessions.id, sessionId))
+    .limit(1)
+  if (!row) throw new BrowserTransportError('CSRF_INVALID')
+  await assertCsrf(c, kind, row.csrfTokenHash)
+}
+
 authRoutes.openapi(
   createRoute({
     method: 'post',
     path: '/auth/refresh',
-    request: { body: { content: { 'application/json': { schema: RefreshSchema } } } },
+    request: { body: { content: { 'application/json': { schema: BrowserRefreshSchema } } } },
     responses: { 200: { description: 'OK', content: { 'application/json': { schema: TokenResponse } } } },
   }),
   async (c) => {
-    const { refreshToken } = c.req.valid('json')
-    await protectRefresh(c, refreshToken)
-    const result = await rotateRefreshToken(c.get('db'), refreshToken, c.env.JWT_SECRET).catch(rethrow)
-    return c.json(result, 200)
+    const kind = browserKind(c)
+    const raw = readSingleCookie(c.req.header('Cookie'), refreshCookieName(kind))
+    const csrfCookie = readSingleCookie(c.req.header('Cookie'), csrfCookieName(kind))
+    const csrfHeader = c.req.header('X-CSRF-Token')?.trim()
+    if (!raw) {
+      clearKindCookies(c, kind)
+      throw new SecurityHttpError(401, 'SESSION_INVALID', 'Sessão inválida ou expirada.')
+    }
+    if (!csrfCookie || !csrfHeader || csrfCookie !== csrfHeader) {
+      throw new SecurityHttpError(403, 'CSRF_INVALID', GENERIC_TRANSPORT_MESSAGE.CSRF_INVALID)
+    }
+    await protectRefresh(c, raw)
+    try {
+      const now = new Date()
+      const result = await rotateRefreshToken(c.get('db'), raw, c.env.JWT_SECRET, now, csrfHeader)
+      // Rotate only the refresh cookie; the session-bound CSRF cookie is unchanged.
+      c.header('Set-Cookie', serializeSessionCookie(
+        refreshCookieName(kind),
+        result.refreshToken,
+        { expiresAt: result.absoluteExpiresAt, now, httpOnly: true },
+      ), { append: true })
+      c.header('Cache-Control', 'no-store')
+      return c.json({ user: result.user, accessToken: result.accessToken, accessExpiresAt: result.accessExpiresAt.toISOString() }, 200)
+    } catch (e) {
+      // REFRESH_CONCURRENT: 409, no Set-Cookie at all. Other failures clear this
+      // client's cookies. Never falsely clear on a benign concurrent race.
+      if (e instanceof AuthError && e.code === 'REFRESH_CONCURRENT') rethrow(e)
+      if (e instanceof AuthError) clearKindCookies(c, kind)
+      rethrow(e)
+    }
   },
 )
 
@@ -475,7 +607,15 @@ authRoutes.openapi(
     responses: { 204: { description: 'Sessão encerrada' } },
   }),
   async (c) => {
-    await revokeSessionFamily(c.get('db'), c.get('auth')!.sessionFamilyId)
+    const kind = browserKind(c)
+    const auth = c.get('auth')!
+    assertPrincipalClientKind(c, kind)
+    await assertSessionCsrf(c, kind, auth.sessionId).catch(rethrow)
+    // Durably revoke first; only clear cookies after a confirmed server revocation.
+    await revokeSessionFamily(c.get('db'), auth.sessionFamilyId).catch(() => {
+      throw new SecurityHttpError(503, 'SESSION_REVOCATION_UNAVAILABLE', 'Serviço indisponível. Tente novamente.')
+    })
+    clearKindCookies(c, kind)
     return c.body(null, 204)
   },
 )
@@ -488,7 +628,14 @@ authRoutes.openapi(
     responses: { 204: { description: 'Todas as sessões encerradas' } },
   }),
   async (c) => {
-    await revokeAllSessions(c.get('db'), c.get('auth')!.sub)
+    const kind = browserKind(c)
+    const auth = c.get('auth')!
+    assertPrincipalClientKind(c, kind)
+    await assertSessionCsrf(c, kind, auth.sessionId).catch(rethrow)
+    await revokeAllSessions(c.get('db'), auth.sub).catch(() => {
+      throw new SecurityHttpError(503, 'SESSION_REVOCATION_UNAVAILABLE', 'Serviço indisponível. Tente novamente.')
+    })
+    clearKindCookies(c, kind)
     return c.body(null, 204)
   },
 )
@@ -507,6 +654,7 @@ authRoutes.openapi(
   }),
   (c) => {
     const auth = c.get('auth')!
+    assertPrincipalClientKind(c, browserKind(c))
     return c.json({ sub: auth.sub, role: auth.role, name: auth.name }, 200)
   },
 )

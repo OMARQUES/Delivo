@@ -1,6 +1,7 @@
 import { and, eq, lte, or } from 'drizzle-orm'
 import { app } from './app'
 import { createDb } from './db/client'
+export { WebBrowserApi, DriverBrowserApi } from './browser-entrypoints'
 import { emailOutbox } from './db/schema'
 import type { Env } from './env'
 import { resolveEmailConfig } from './email/config'

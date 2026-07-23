@@ -1292,9 +1292,9 @@ with discarded staging data.
   lib/api, stores/auth). All green.
 - Task 1 (shared contracts + server policy): shared `session.schema.test.ts` 20
   tests; API `session-policy.test.ts` 7 tests; shared full suite 270; shared+API
-  typecheck clean; `git diff --check` clean. Legacy `RefreshSchema` in `auth.schema.ts`
-  is intentionally left until Task 4 (its only consumer `routes/auth.ts` is rewritten
-  there); the frozen empty `BrowserRefreshSchema` already exists in `session.schema.ts`.
+  typecheck clean; `git diff --check` clean. Legacy `RefreshSchema` was removed from
+  `auth.schema.ts`; the frozen empty `BrowserRefreshSchema` is the only browser refresh
+  input contract.
 - Tasks 2+3+push-of-5 (MERGED by user decision on 2026-07-23, because Task 2's enforced
   refresh→session FK and `push_devices.sessionId` NOT NULL cannot pass Task 2's own test
   gate without the Task 3/5 writers): first-class `auth_sessions`, `session_step_up_grants`,
@@ -1310,7 +1310,16 @@ with discarded staging data.
   grants); session-bound Push registration. Migration-from-zero + idempotent second run
   proven on disposable `delivery_session_migration_test` (dropped after); full API suite
   135 files / 1555 tests green; API typecheck + repo lint clean. Task 5's alerts/cleanup/
-  sensitive-change call-site centralization and the cookie/CSRF transport (Task 4) remain.
+  sensitive-change call-site centralization remains.
+- Task 4 local implementation (committed here): cookie/CSRF/origin/
+  Fetch-Metadata boundary; strict Web/Driver cookie names and flags; browser-only
+  session response projection; public API rejection; named `WebBrowserApi`/
+  `DriverBrowserApi` entrypoints; streaming same-origin Web/Driver gateways; selective
+  Static Assets routing; Vite local proxy; relative `/api/*`; service bindings and
+  generated Worker types. Focused API 55 tests / 4 files; compatibility boundary
+  gate 241 tests / 9 files; Web 5/5, Driver 5/5; API, Web, Driver typechecks clean; Web/Driver production builds clean; API and both
+  gateway `wrangler deploy --env staging --dry-run` passed, showing expected service
+  entrypoints; `git diff --check` clean. No deploy/provider/staging migration.
 
 **Objective:** extend atomic refresh rotation with bounded, user-visible session
 management and remove long-lived bearer material from script-readable browser
@@ -1359,9 +1368,9 @@ authorization.
 
 **Acceptance criteria:**
 
-- [ ] First-class session/refresh-generation/step-up persistence enforces role caps,
+- [x] First-class session/refresh-generation/step-up persistence enforces role caps,
       inactivity, fixed absolute expiry and tenant ownership under concurrency.
-- [ ] Private Web/Driver RPC entrypoints, selective asset routing and relative
+- [x] Private Web/Driver RPC entrypoints, selective asset routing and relative
       `/api/*` transport work locally and on `workers.dev`; forged/direct browser auth
       cannot create or rotate a session.
 - [ ] Cookie, CSRF, Origin/Referer and Fetch Metadata policy is fail-closed; browser
@@ -1378,10 +1387,10 @@ authorization.
 - [ ] Migration-from-zero, focused tests, full repository gate, staging builds/dry-runs
       and authorized multi-browser local/staging smokes pass before `DONE`.
 
-**Verification still required:** no implementation is authorized or present. The
-isolated branch/worktree commits, migration-from-zero, automated gate, sanitized
-local cookie/browser evidence and separately authorized staging browser smoke remain
-required.
+**Verification still required:** Task 4 commit and remaining Tasks 5–8; full local
+gate after all tasks; migration-from-zero rerun; sanitized local cookie/browser
+evidence; and separately authorized staging browser smoke. Deploy, provider mutation,
+staging migration and merge remain unauthorized.
 
 ### SEC-PROVIDER-LIMITS-01 — External call budgets and deadlines
 

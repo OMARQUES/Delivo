@@ -1,5 +1,6 @@
 import type { Db } from './db/client'
 import type { LivePrincipal } from './services/security-session.service'
+import type { BrowserClientKind } from './security/session-policy'
 
 type PlatformBindings = Pick<CloudflareBindings, 'HYPERDRIVE' | 'BUCKET' | 'EVIDENCE_BUCKET' | 'IMAGES'>
 
@@ -53,5 +54,7 @@ export type AppContext = {
     db: Db
     requestId: string
     auth?: LivePrincipal
+    /** Injected by the private Web/Driver RPC entrypoints; never from a public header. */
+    trustedBrowserClientKind?: BrowserClientKind
   }
 }

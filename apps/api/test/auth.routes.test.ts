@@ -104,13 +104,20 @@ const ana = {
 type AuthBody = {
   user: { email: string | null; status: string; name: string; role: string }
   accessToken: string | null
-  refreshToken: string | null
+  accessExpiresAt?: string
+}
+
+// SEC-SESSIONS-01: /auth/* requires trusted browser transport. In local tests we use
+// the Vite proxy exception: exact Origin + the stripped local client header.
+const WEB_ORIGIN = 'http://localhost:5173'
+function browserHeaders(headers: Record<string, string> = {}): Record<string, string> {
+  return { Origin: WEB_ORIGIN, 'x-delivery-local-client': 'WEB', ...headers }
 }
 
 function post(path: string, body: unknown, headers: Record<string, string> = {}) {
   return app.request(
     path,
-    { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) },
+    { method: 'POST', headers: browserHeaders({ 'Content-Type': 'application/json', ...headers }), body: JSON.stringify(body) },
     env,
   )
 }
@@ -118,9 +125,31 @@ function post(path: string, body: unknown, headers: Record<string, string> = {})
 function postWithEnv(path: string, body: unknown, overrides: Partial<typeof env>) {
   return app.request(
     path,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+    { method: 'POST', headers: browserHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) },
     { ...env, ...overrides },
   )
+}
+
+/** Collect all Set-Cookie name=value pairs from a response into a Cookie header string. */
+function cookieHeaderFrom(...responses: Response[]): string {
+  const jar = new Map<string, string>()
+  for (const res of responses) {
+    for (const raw of res.headers.getSetCookie?.() ?? []) {
+      const [pair] = raw.split(';')
+      const eq = pair!.indexOf('=')
+      const name = pair!.slice(0, eq)
+      const value = pair!.slice(eq + 1)
+      if (value === '') jar.delete(name)
+      else jar.set(name, value)
+    }
+  }
+  return [...jar].map(([k, v]) => `${k}=${v}`).join('; ')
+}
+
+function csrfFrom(cookieHeader: string, kind: 'web' | 'driver' = 'web'): string {
+  const name = `__Host-delivery-${kind}-csrf`
+  const match = cookieHeader.split('; ').find((c) => c.startsWith(`${name}=`))
+  return match ? match.slice(name.length + 1) : ''
 }
 
 beforeAll(migrateTestDb)
@@ -366,12 +395,18 @@ describe('POST /auth/verification/*', () => {
 
     const confirmed = await post('/auth/verification/confirm', { verificationId: flow.verificationId, code })
     expect(confirmed.status).toBe(200)
-    expect(await confirmed.json()).toMatchObject({
+    const confirmedBody = await confirmed.json()
+    expect(confirmedBody).toMatchObject({
       kind: 'CUSTOMER_SESSION',
       user: { email: 'ana@email.com', status: 'ACTIVE' },
       accessToken: expect.any(String),
-      refreshToken: expect.any(String),
+      accessExpiresAt: expect.any(String),
     })
+    // Refresh/CSRF travel only in cookies, never JSON.
+    expect(confirmedBody).not.toHaveProperty('refreshToken')
+    const confirmCookies = confirmed.headers.getSetCookie?.() ?? []
+    expect(confirmCookies.some((c) => c.startsWith('__Host-delivery-web-refresh=') && /HttpOnly/i.test(c))).toBe(true)
+    expect(confirmCookies.some((c) => c.startsWith('__Host-delivery-web-csrf='))).toBe(true)
     expect(confirmed.headers.get('cache-control')).toBe('no-store')
   })
 
@@ -681,13 +716,16 @@ describe('POST /auth/login + GET /auth/me', () => {
     const loginBody = (await login.json()) as AuthBody
     expect(loginBody.user).not.toHaveProperty('tokenVersion')
     const { accessToken } = loginBody
-    const me = await app.request('/auth/me', { headers: { Authorization: `Bearer ${accessToken}` } }, env)
+    expect(loginBody).not.toHaveProperty('refreshToken')
+    const me = await app.request('/auth/me', { headers: browserHeaders({ Authorization: `Bearer ${accessToken}` }) }, env)
     expect(me.status).toBe(200)
     expect(await me.json()).toMatchObject({ name: 'Ana', role: 'CUSTOMER' })
   })
-  it('/me sem token → 401; token inválido → 401', async () => {
-    expect((await app.request('/auth/me', {}, env)).status).toBe(401)
-    expect((await app.request('/auth/me', { headers: { Authorization: 'Bearer lixo' } }, env)).status).toBe(401)
+  it('/me sem token → 401; token inválido → 401; sem transporte confiável → 403', async () => {
+    expect((await app.request('/auth/me', { headers: browserHeaders() }, env)).status).toBe(401)
+    expect((await app.request('/auth/me', { headers: browserHeaders({ Authorization: 'Bearer lixo' }) }, env)).status).toBe(401)
+    // No trusted transport at all (public/direct) → rejected before auth.
+    expect((await app.request('/auth/me', {}, env)).status).toBe(403)
   })
   it('login errado → 401 envelope', async () => {
     const res = await post('/auth/login', { email: 'x@y.com', password: 'senha123' })
@@ -770,7 +808,7 @@ describe('PATCH /auth/me/contact', () => {
   async function patchContact(token: string, body: unknown) {
     return app.request('/auth/me/contact', {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: browserHeaders({ 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }),
       body: JSON.stringify(body),
     }, env)
   }
@@ -807,7 +845,7 @@ describe('PATCH /auth/me/contact', () => {
 
   it('rejects unauthenticated and non-CUSTOMER principals', async () => {
     expect((await app.request('/auth/me/contact', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: null }),
+      method: 'PATCH', headers: browserHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ phone: null }),
     }, env)).status).toBe(401)
 
     const store = await createActiveStoreTestFixture({
@@ -843,65 +881,98 @@ describe('PATCH /auth/me/contact', () => {
 })
 
 describe('POST /auth/refresh + /auth/logout', () => {
-  it('refresh rotates with a benign reuse grace; logout revokes the active access session', async () => {
+  const REFRESH_NAME = '__Host-delivery-web-refresh='
+  const refresh = (cookie: string, csrf: string) => app.request('/auth/refresh', {
+    method: 'POST',
+    headers: browserHeaders({ 'Content-Type': 'application/json', Cookie: cookie, 'X-CSRF-Token': csrf }),
+    body: '{}',
+  }, env)
+  const rawRefreshFrom = (cookie: string) =>
+    cookie.split('; ').find((c) => c.startsWith(REFRESH_NAME))!.slice(REFRESH_NAME.length)
+
+  it('rotates the refresh cookie with a benign reuse grace; logout revokes the session', async () => {
     await seedAccount()
     const login = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
-    const { refreshToken } = (await login.json()) as AuthBody
-    const r1 = await post('/auth/refresh', { refreshToken })
+    expect(login.status).toBe(200)
+    const cookie = cookieHeaderFrom(login)
+    const csrf = csrfFrom(cookie)
+    expect(csrf).not.toBe('')
+
+    const r1 = await refresh(cookie, csrf)
     expect(r1.status).toBe(200)
-    const { refreshToken: rt2 } = (await r1.json()) as AuthBody
-    // Reusing the just-consumed token inside the grace window is a benign multi-tab
-    // race: 409 REFRESH_CONCURRENT, and the successor stays valid.
-    expect((await post('/auth/refresh', { refreshToken })).status).toBe(409)
-    expect((await post('/auth/refresh', { refreshToken: rt2 })).status).toBe(200)
+    const cookieAfterR1 = cookieHeaderFrom(login, r1)
+
+    // Reuse the just-consumed original cookie inside the grace window → 409, no cookie.
+    const reuse = await refresh(cookie, csrf)
+    expect(reuse.status).toBe(409)
+    expect(reuse.headers.getSetCookie?.() ?? []).toHaveLength(0)
+    // Successor cookie still valid.
+    expect((await refresh(cookieAfterR1, csrf)).status).toBe(200)
+    // Missing CSRF header → 403.
+    expect((await app.request('/auth/refresh', {
+      method: 'POST', headers: browserHeaders({ 'Content-Type': 'application/json', Cookie: cookieAfterR1 }), body: '{}',
+    }, env)).status).toBe(403)
+
     const login2 = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
-    const { refreshToken: rt3, accessToken: access3 } = (await login2.json()) as AuthBody
-    expect((await app.request('/auth/me', { headers: { Authorization: `Bearer ${access3}` } }, env)).status).toBe(200)
-    expect((await app.request('/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${access3}` } }, env)).status).toBe(204)
-    expect((await app.request('/auth/me', { headers: { Authorization: `Bearer ${access3}` } }, env)).status).toBe(401)
-    expect((await post('/auth/refresh', { refreshToken: rt3 })).status).toBe(401)
+    const cookie2 = cookieHeaderFrom(login2)
+    const { accessToken: access3 } = (await login2.json()) as AuthBody
+    expect((await app.request('/auth/me', { headers: browserHeaders({ Authorization: `Bearer ${access3}` }) }, env)).status).toBe(200)
+    const logout = await app.request('/auth/logout', {
+      method: 'POST', headers: browserHeaders({ Authorization: `Bearer ${access3}`, Cookie: cookie2, 'X-CSRF-Token': csrfFrom(cookie2) }),
+    }, env)
+    expect(logout.status).toBe(204)
+    expect((await app.request('/auth/me', { headers: browserHeaders({ Authorization: `Bearer ${access3}` }) }, env)).status).toBe(401)
+    expect((await refresh(cookie2, csrfFrom(cookie2))).status).toBe(401)
+  })
+
+  it('logout without CSRF is rejected and does not revoke', async () => {
+    await seedAccount()
+    const login = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
+    const { accessToken } = (await login.json()) as AuthBody
+    expect((await app.request('/auth/logout', {
+      method: 'POST', headers: browserHeaders({ Authorization: `Bearer ${accessToken}` }),
+    }, env)).status).toBe(403)
+    expect((await app.request('/auth/me', { headers: browserHeaders({ Authorization: `Bearer ${accessToken}` }) }, env)).status).toBe(200)
   })
 
   it('logout-all invalidates every device immediately', async () => {
     await seedAccount()
     const first = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
     const second = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
+    const cookieA = cookieHeaderFrom(first)
     const { accessToken: accessA } = (await first.json()) as AuthBody
     const { accessToken: accessB } = (await second.json()) as AuthBody
 
     expect((await app.request('/auth/logout-all', {
-      method: 'POST', headers: { Authorization: `Bearer ${accessA}` },
+      method: 'POST', headers: browserHeaders({ Authorization: `Bearer ${accessA}`, Cookie: cookieA, 'X-CSRF-Token': csrfFrom(cookieA) }),
     }, env)).status).toBe(204)
-    expect((await app.request('/auth/me', { headers: { Authorization: `Bearer ${accessA}` } }, env)).status).toBe(401)
-    expect((await app.request('/auth/me', { headers: { Authorization: `Bearer ${accessB}` } }, env)).status).toBe(401)
+    expect((await app.request('/auth/me', { headers: browserHeaders({ Authorization: `Bearer ${accessA}` }) }, env)).status).toBe(401)
+    expect((await app.request('/auth/me', { headers: browserHeaders({ Authorization: `Bearer ${accessB}` }) }, env)).status).toBe(401)
   })
 
   it('concurrent refresh reuse is a benign race that spares the session family', async () => {
     await seedAccount()
     const login = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
-    const { refreshToken } = (await login.json()) as AuthBody
-    const responses = await Promise.all([
-      post('/auth/refresh', { refreshToken }),
-      post('/auth/refresh', { refreshToken }),
-    ])
-    expect(responses.filter((response) => response.status === 200)).toHaveLength(1)
-    expect(responses.filter((response) => response.status === 409)).toHaveLength(1)
-    const winner = responses.find((response) => response.status === 200)
-    const body = await winner!.json() as AuthBody
-    // The winner's successor is still valid — the family was NOT revoked.
-    expect((await post('/auth/refresh', { refreshToken: body.refreshToken })).status).toBe(200)
+    const cookie = cookieHeaderFrom(login)
+    const csrf = csrfFrom(cookie)
+    const responses = await Promise.all([refresh(cookie, csrf), refresh(cookie, csrf)])
+    expect(responses.filter((r) => r.status === 200)).toHaveLength(1)
+    expect(responses.filter((r) => r.status === 409)).toHaveLength(1)
+    const winner = responses.find((r) => r.status === 200)!
+    const winnerCookie = cookieHeaderFrom(login, winner)
+    expect((await refresh(winnerCookie, csrf)).status).toBe(200)
   })
 
   it('rate-limited refresh does not mark the token used or revoke its family', async () => {
     await seedAccount({ phone: '44922223333', email: 'refresh@example.test' })
     const login = await post('/auth/login', { email: 'refresh@example.test', password: 'senha123' })
-    const { refreshToken } = (await login.json()) as AuthBody
+    const cookie = cookieHeaderFrom(login)
     const limiter = new PostgresRateLimiter(testDb, env.RATE_LIMIT_HMAC_SECRET)
     for (let i = 0; i < POLICIES.refreshFingerprint10Minutes.limit; i++) {
-      await limiter.consume(POLICIES.refreshFingerprint10Minutes, refreshToken!)
+      await limiter.consume(POLICIES.refreshFingerprint10Minutes, rawRefreshFrom(cookie))
     }
 
-    const limited = await post('/auth/refresh', { refreshToken })
+    const limited = await refresh(cookie, csrfFrom(cookie))
 
     expect(limited.status).toBe(429)
     const [row] = await testDb.select().from(refreshTokens).where(sql`${refreshTokens.tokenHash} is not null`).limit(1)

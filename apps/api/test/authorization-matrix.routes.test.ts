@@ -194,7 +194,11 @@ function fill(path: string) {
 
 function call(method: string, path: string, actor: Actor) {
   const token = tokens[actor]
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = path.startsWith('/auth/')
+    ? actor === 'DRIVER'
+      ? { Origin: 'http://localhost:5174', 'x-delivery-local-client': 'DRIVER_WEB' }
+      : { Origin: 'http://localhost:5173', 'x-delivery-local-client': 'WEB' }
+    : {}
   if (token) headers.Authorization = `Bearer ${token}`
   const init: RequestInit = { method, headers }
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
@@ -243,6 +247,13 @@ describe('authorization matrix — every protected route', () => {
       for (const actor of AUTHENTICATED) {
         const status = (await call(m, p, actor)).status
         const isAllowed = actorAllowed(role, actor)
+        if (p === '/auth/logout' || p === '/auth/logout-all') {
+          // Session mutations pass authz, then require the session CSRF pair. This
+          // matrix intentionally does not maintain cookie jars; auth.routes covers
+          // successful and rejected CSRF flows.
+          expect(status, `${m} ${p} as ${actor} must require CSRF`).toBe(403)
+          continue
+        }
         if (isAllowed) {
           // Passed authorization: business validation may still 400/404/409, never 401/403.
           expect(status, `${m} ${p} as ${actor} must pass authz`).not.toBe(401)
@@ -265,7 +276,6 @@ describe('public auth allowlist — authentication never changes reachability', 
     '/auth/recovery/reset',
     '/auth/password-setup',
     '/auth/login',
-    '/auth/refresh',
   ]
 
   for (const path of publicAuthPosts) {
@@ -277,6 +287,11 @@ describe('public auth allowlist — authentication never changes reachability', 
       }
     })
   }
+
+  it('POST /auth/refresh requires a browser transport plus a live cookie session', async () => {
+    const status = (await call('POST', '/auth/refresh', 'ANON')).status
+    expect(status).toBe(401)
+  })
 })
 
 describe('public allowlist — no authentication required', () => {

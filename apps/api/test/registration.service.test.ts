@@ -163,8 +163,8 @@ describe('detached registration', () => {
     expect(result.kind).toBe('CUSTOMER_SESSION')
     if (result.kind !== 'CUSTOMER_SESSION') throw new Error('customer session expected')
     expect(result.user).toMatchObject({ email: input.email, status: 'ACTIVE', role: 'CUSTOMER' })
-    expect(result.accessToken).toBeTruthy()
-    expect(result.refreshToken).toBeTruthy()
+    expect(result.session.accessToken).toBeTruthy()
+    expect(result.session.refreshToken).toBeTruthy()
 
     const [user] = await testDb.select().from(users)
     const [provider] = await testDb.select().from(authProviders)
@@ -175,7 +175,7 @@ describe('detached registration', () => {
     expect(provider).toMatchObject({ userId: user?.id, provider: 'PASSWORD' })
     expect((await verifyPassword(input.password, provider!.passwordHash!, TEST_PASSWORD_HASH_CONFIG)).valid).toBe(true)
     expect(refresh?.userId).toBe(user?.id)
-    expect(refresh?.tokenHash).not.toBe(result.refreshToken)
+    expect(refresh?.tokenHash).not.toBe(result.session.refreshToken)
     expect(pending).toMatchObject({ consumedAt: NOW, closeReason: 'CONFIRMED' })
   })
 

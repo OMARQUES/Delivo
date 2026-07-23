@@ -85,6 +85,7 @@ function post(path: string, body: unknown, token?: string) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(path.startsWith('/auth/') ? { Origin: 'http://localhost:5173', 'x-delivery-local-client': 'WEB' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(body),
@@ -236,9 +237,14 @@ describe('SEC-03A persisted and logged secret audit', () => {
     })
     expect(confirmed.status).toBe(200)
     const confirmedBody = await confirmed.json() as {
-      accessToken: string; refreshToken: string; user: { id: string }
+      accessToken: string; accessExpiresAt: string; user: { id: string }
     }
     expectNoInternalResponseFields(confirmedBody)
+    expect(confirmedBody).not.toHaveProperty('refreshToken')
+    const refreshCookie = (confirmed.headers.getSetCookie?.() ?? [])
+      .find((cookie) => cookie.startsWith('__Host-delivery-web-refresh='))
+    const rawRefresh = refreshCookie?.split(';', 1)[0]?.split('=', 2)[1]
+    expect(rawRefresh).toMatch(/^[A-Za-z0-9_-]{43}$/)
 
     const recovery = await post('/auth/recovery/start', {
       email: 'audit-customer@example.test',
@@ -318,7 +324,7 @@ describe('SEC-03A persisted and logged secret audit', () => {
       env.RESEND_API_KEY,
       adminToken,
       confirmedBody.accessToken,
-      confirmedBody.refreshToken,
+      rawRefresh!,
       recoveryTicket.resetTicket,
       setupTicket.passwordSetupTicket,
     ]

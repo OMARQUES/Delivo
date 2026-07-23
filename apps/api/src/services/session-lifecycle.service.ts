@@ -33,6 +33,8 @@ export type CreatedBrowserSession = {
   sessionId: string
   accessToken: string
   accessExpiresAt: Date
+  /** Fixed family absolute expiry; drives cookie Max-Age/Expires. */
+  absoluteExpiresAt: Date
   /** Raw refresh — only for the route-level cookie writer; never a JSON/DTO field. */
   refreshToken: string
   /** Raw CSRF — only for the route-level cookie writer; never a JSON/DTO field. */
@@ -113,6 +115,7 @@ export async function createBrowserSessionInTx(
     sessionId,
     accessToken,
     accessExpiresAt: accessTokenExpiry(now),
+    absoluteExpiresAt,
     refreshToken: refresh.token,
     csrfToken: csrf.token,
     evicted,
