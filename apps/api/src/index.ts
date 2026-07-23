@@ -10,6 +10,7 @@ import { EmailDeliveryError, createResendSender } from './email/resend-sender'
 import { createPaymentProvider } from './payments/mercadopago'
 import { createProviderGetBudget } from './payments/provider-budget'
 import { cleanupIdentityState } from './services/identity-cleanup.service'
+import { cleanupSessionState } from './services/session-cleanup.service'
 import { cancelDueStoreAcceptanceOrders } from './services/order-status.service'
 import { runPaymentReconciliation } from './payments/reconciliation.service'
 import { autoApproveStaleShiftDailies } from './services/shift.service'
@@ -68,6 +69,17 @@ export default {
         }
       } catch {
         console.error('cron: falha na limpeza de identidade', { failureClass: 'UNEXPECTED' })
+      }
+
+      try {
+        // SEC-SESSIONS-01: bounded session lifecycle cleanup. Isolated — a failure here
+        // must not block later cron stages. Logs aggregate counts only.
+        const sessions = await cleanupSessionState(db, now, 500)
+        if (Object.values(sessions).some((count) => count > 0)) {
+          console.log('cron: sessões limpas', sessions)
+        }
+      } catch {
+        console.error('cron: falha na limpeza de sessões', { failureClass: 'UNEXPECTED' })
       }
 
       const scheduledNow = Number.isFinite(event.scheduledTime) ? new Date(event.scheduledTime) : new Date()

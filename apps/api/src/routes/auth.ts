@@ -2,12 +2,17 @@ import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
 import {
   BrowserRefreshSchema,
+  ChangePasswordSchema,
   ConfirmVerificationSchema,
   LoginSchema,
   RegisterSchema,
   ResetPasswordSchema,
   ResendVerificationSchema,
+  SecuritySnapshotSchema,
+  SessionIdParamSchema,
   StartRecoverySchema,
+  StepUpInputSchema,
+  StepUpResponseSchema,
   UpdateCustomerContactSchema,
   VerifyRecoverySchema,
 } from '@delivery/shared/schemas'
@@ -41,7 +46,17 @@ import {
   AccountActivationError,
   setupInitialPassword,
 } from '../services/account-activation.service'
-import { revokeAllSessions, revokeSessionFamily } from '../services/security-session.service'
+import { revokeSessionFamily } from '../services/security-session.service'
+import {
+  changePassword,
+  isRecentlyAuthenticated,
+  revokeAllUserSessionsForPrincipal,
+  revokeOtherSession,
+  securitySnapshot,
+  SessionManagementError,
+} from '../services/session-management.service'
+import { createStepUpGrant, StepUpError } from '../services/session-step-up.service'
+import { PostgresRateLimiter } from '../security/rate-limit'
 import { browserClientForRole, type BrowserClientKind } from '../security/session-policy'
 import { normalizeSessionDevice } from '../security/session-device'
 import {
@@ -114,6 +129,19 @@ function assertPrincipalClientKind(c: Context<AppContext>, kind: BrowserClientKi
   if (c.get('auth')?.clientKind !== kind) {
     throw new SecurityHttpError(403, 'BROWSER_CLIENT_ROLE_MISMATCH', GENERIC_TRANSPORT_MESSAGE.BROWSER_CLIENT_ROLE_MISMATCH)
   }
+}
+
+/**
+ * A recently authenticated session performs a scoped operation without a grant;
+ * otherwise a valid `X-Session-Step-Up` grant is required (returned so the service can
+ * consume it in the mutation transaction). No recent auth and no grant → 428.
+ */
+function stepUpTokenForScopedOp(c: Context<AppContext>): string | undefined {
+  const auth = c.get('auth')!
+  if (isRecentlyAuthenticated(auth, new Date())) return undefined
+  const grant = c.req.header('X-Session-Step-Up')?.trim()
+  if (!grant) throw new SecurityHttpError(428, 'RECENT_AUTH_REQUIRED', 'Confirme sua identidade para continuar.')
+  return grant
 }
 
 function appendSessionCookies(
@@ -197,9 +225,16 @@ const PasswordSecurityUnavailableResponse = PasswordRiskResponses[503]
 function rethrow(e: unknown): never {
   if (e instanceof BrowserTransportError) throw new SecurityHttpError(403, e.code, GENERIC_TRANSPORT_MESSAGE[e.code])
   if (e instanceof SessionLifecycleError) throw new SecurityHttpError(403, 'BROWSER_CLIENT_ROLE_MISMATCH', GENERIC_TRANSPORT_MESSAGE.BROWSER_CLIENT_ROLE_MISMATCH)
+  if (e instanceof SessionManagementError) throw new HTTPException(409, { message: 'Use o encerramento da sessão atual.' })
+  if (e instanceof StepUpError) {
+    if (e.code === 'RATE_LIMITED') throw new SecurityHttpError(429, 'RATE_LIMITED', 'Muitas tentativas. Tente novamente mais tarde.', e.retryAfterSeconds)
+    throw new SecurityHttpError(e.status === 401 ? 401 : 403, e.status === 401 ? 'SESSION_INVALID' : 'STEP_UP_INVALID', 'Verificação adicional inválida.')
+  }
   if (e instanceof AuthError) {
     if (e.code === 'CSRF_INVALID') throw new SecurityHttpError(403, 'CSRF_INVALID', GENERIC_TRANSPORT_MESSAGE.CSRF_INVALID)
     if (e.code === 'REFRESH_CONCURRENT') throw new SecurityHttpError(409, 'REFRESH_CONCURRENT', 'Sessão sendo renovada em outra aba.')
+    if (e.code === 'STEP_UP_INVALID') throw new SecurityHttpError(403, 'STEP_UP_INVALID', 'Verificação adicional inválida.')
+    if (e.code === 'CURRENT_PASSWORD_INVALID') throw new SecurityHttpError(403, 'STEP_UP_INVALID', 'Senha atual incorreta.')
     throw new HTTPException(e.status, { message: e.message })
   }
   if (e instanceof RegistrationError) {
@@ -632,9 +667,15 @@ authRoutes.openapi(
     const auth = c.get('auth')!
     assertPrincipalClientKind(c, kind)
     await assertSessionCsrf(c, kind, auth.sessionId).catch(rethrow)
-    await revokeAllSessions(c.get('db'), auth.sub).catch(() => {
+    const stepUpToken = stepUpTokenForScopedOp(c)
+    try {
+      await revokeAllUserSessionsForPrincipal(c.get('db'), auth, {
+        stepUpToken, requestId: c.get('requestId'), now: new Date(),
+      })
+    } catch (e) {
+      if (e instanceof AuthError || e instanceof SecurityHttpError) rethrow(e)
       throw new SecurityHttpError(503, 'SESSION_REVOCATION_UNAVAILABLE', 'Serviço indisponível. Tente novamente.')
-    })
+    }
     clearKindCookies(c, kind)
     return c.body(null, 204)
   },
@@ -656,5 +697,105 @@ authRoutes.openapi(
     const auth = c.get('auth')!
     assertPrincipalClientKind(c, browserKind(c))
     return c.json({ sub: auth.sub, role: auth.role, name: auth.name }, 200)
+  },
+)
+
+authRoutes.openapi(
+  createRoute({
+    method: 'get',
+    path: '/auth/security',
+    middleware: [authMiddleware] as const,
+    responses: { 200: { description: 'Estado de segurança', content: { 'application/json': { schema: SecuritySnapshotSchema } } } },
+  }),
+  async (c) => {
+    const auth = c.get('auth')!
+    assertPrincipalClientKind(c, browserKind(c))
+    const snapshot = await securitySnapshot(c.get('db'), auth, new Date())
+    c.header('Cache-Control', 'no-store')
+    return c.json(snapshot, 200)
+  },
+)
+
+authRoutes.openapi(
+  createRoute({
+    method: 'post',
+    path: '/auth/step-up',
+    middleware: [authMiddleware] as const,
+    request: { body: { content: { 'application/json': { schema: StepUpInputSchema } } } },
+    responses: { 200: { description: 'Verificação concedida', content: { 'application/json': { schema: StepUpResponseSchema } } } },
+  }),
+  async (c) => {
+    const auth = c.get('auth')!
+    const kind = browserKind(c)
+    assertPrincipalClientKind(c, kind)
+    await assertSessionCsrf(c, kind, auth.sessionId).catch(rethrow)
+    const input = c.req.valid('json')
+    const grant = await createStepUpGrant(c.get('db'), {
+      userId: auth.sub,
+      sessionId: auth.sessionId,
+      tokenVersion: auth.tokenVersion,
+      purpose: input.purpose,
+      currentPassword: input.currentPassword,
+      config: passwordHashConfig(c),
+      rateLimiter: new PostgresRateLimiter(c.get('db'), c.env.RATE_LIMIT_HMAC_SECRET),
+    }).catch(rethrow)
+    c.header('Cache-Control', 'no-store')
+    return c.json({ stepUpToken: grant.stepUpToken, expiresAt: grant.expiresAt.toISOString(), purpose: grant.purpose }, 200)
+  },
+)
+
+authRoutes.openapi(
+  createRoute({
+    method: 'delete',
+    path: '/auth/sessions/{sessionId}',
+    middleware: [authMiddleware] as const,
+    request: { params: SessionIdParamSchema },
+    responses: { 204: { description: 'Sessão revogada (ou no-op não enumerável)' } },
+  }),
+  async (c) => {
+    const auth = c.get('auth')!
+    const kind = browserKind(c)
+    assertPrincipalClientKind(c, kind)
+    await assertSessionCsrf(c, kind, auth.sessionId).catch(rethrow)
+    const { sessionId } = c.req.valid('param')
+    const stepUpToken = stepUpTokenForScopedOp(c)
+    await revokeOtherSession(c.get('db'), auth, {
+      targetSessionId: sessionId, stepUpToken, requestId: c.get('requestId'), now: new Date(),
+    }).catch(rethrow)
+    return c.body(null, 204)
+  },
+)
+
+authRoutes.openapi(
+  createRoute({
+    method: 'post',
+    path: '/auth/password/change',
+    middleware: [authMiddleware] as const,
+    request: { body: { content: { 'application/json': { schema: ChangePasswordSchema } } } },
+    responses: {
+      200: { description: 'Senha alterada', content: { 'application/json': { schema: TokenResponse } } },
+      ...PasswordRiskResponses,
+    },
+  }),
+  async (c) => {
+    const auth = c.get('auth')!
+    const kind = browserKind(c)
+    assertPrincipalClientKind(c, kind)
+    await assertSessionCsrf(c, kind, auth.sessionId).catch(rethrow)
+    const input = c.req.valid('json')
+    const now = new Date()
+    const result = await changePassword(c.get('db'), auth, {
+      currentPassword: input.currentPassword,
+      newPassword: input.newPassword,
+      acceptPasswordRisk: input.acceptPasswordRisk,
+      security: passwordSecurity(c),
+      clientKind: kind,
+      device: normalizeSessionDevice(c.req.header('User-Agent')),
+      secret: c.env.JWT_SECRET,
+      requestId: c.get('requestId'),
+      now,
+    }).catch(rethrow)
+    appendSessionCookies(c, kind, result.session, now)
+    return c.json({ user: result.user, accessToken: result.session.accessToken, accessExpiresAt: result.session.accessExpiresAt.toISOString() }, 200)
   },
 )

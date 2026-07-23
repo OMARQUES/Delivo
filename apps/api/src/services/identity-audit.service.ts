@@ -1,3 +1,11 @@
+import {
+  BROWSER_CLIENT_KINDS,
+  SESSION_REVOCATION_REASONS,
+  STEP_UP_PURPOSES,
+  type BrowserClientKind,
+  type SessionRevocationReason,
+  type StepUpPurpose,
+} from '@delivery/shared'
 import { identitySecurityEvents, type AuthChallengePurpose } from '../db/schema'
 import type { DbTx } from '../db/types'
 import { hashRateLimitKey } from '../security/rate-limit-key'
@@ -10,13 +18,23 @@ const EVENT_TYPES = [
   'STORE_ACTIVATED',
   'EMAIL_DELIVERY',
   'CLEANUP',
+  // SEC-SESSIONS-01 session lifecycle + security events.
+  'SESSION_CREATED',
+  'SESSION_REVOKED',
+  'SESSION_CAP_EVICTED',
+  'REFRESH_REPLAY',
+  'STEP_UP',
+  'PASSWORD_CHANGED',
 ] as const
-const PURPOSES = new Set<AuthChallengePurpose>([
+const CHALLENGE_PURPOSES = new Set<AuthChallengePurpose>([
   'REGISTRATION_VERIFY',
   'STORE_ACTIVATION',
   'ADMIN_ACTIVATION',
   'PASSWORD_RECOVERY',
 ])
+const STEP_UP_PURPOSE_SET = new Set<StepUpPurpose>(STEP_UP_PURPOSES)
+const CLIENT_KIND_SET = new Set<BrowserClientKind>(BROWSER_CLIENT_KINDS)
+const REVOCATION_REASON_SET = new Set<SessionRevocationReason>(SESSION_REVOCATION_REASONS)
 const EVENT_FIELDS = new Set([
   'eventType',
   'result',
@@ -26,7 +44,7 @@ const EVENT_FIELDS = new Set([
   'requestId',
   'metadata',
 ])
-const METADATA_FIELDS = new Set(['failureClass', 'purpose'])
+const METADATA_FIELDS = new Set(['failureClass', 'purpose', 'clientKind', 'revocationReason'])
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const SUBJECT_KEY_RE = /^[A-Za-z0-9_-]{43}$/
 const SAFE_VALUE_RE = /^[A-Z][A-Z0-9_]{0,63}$/
@@ -40,7 +58,9 @@ type IdentityEventBase = {
   requestId: string
   metadata?: {
     failureClass?: string
-    purpose?: AuthChallengePurpose
+    purpose?: AuthChallengePurpose | StepUpPurpose
+    clientKind?: BrowserClientKind
+    revocationReason?: SessionRevocationReason
   }
 }
 export type IdentityEvent = {
@@ -84,15 +104,24 @@ function validateEvent(event: IdentityEvent) {
     if (event.metadata.failureClass !== undefined && !SAFE_VALUE_RE.test(event.metadata.failureClass)) {
       throw new Error('Identity audit metadata failure class is invalid')
     }
-    if (event.metadata.purpose !== undefined && !PURPOSES.has(event.metadata.purpose)) {
+    if (event.metadata.purpose !== undefined
+      && !CHALLENGE_PURPOSES.has(event.metadata.purpose as AuthChallengePurpose)
+      && !STEP_UP_PURPOSE_SET.has(event.metadata.purpose as StepUpPurpose)) {
       throw new Error('Identity audit metadata purpose is invalid')
+    }
+    if (event.metadata.clientKind !== undefined && !CLIENT_KIND_SET.has(event.metadata.clientKind)) {
+      throw new Error('Identity audit metadata client kind is invalid')
+    }
+    if (event.metadata.revocationReason !== undefined && !REVOCATION_REASON_SET.has(event.metadata.revocationReason)) {
+      throw new Error('Identity audit metadata revocation reason is invalid')
     }
   }
 }
 
-export async function appendIdentityEvent(tx: DbTx, event: IdentityEvent): Promise<void> {
+/** Returns the durable event UUID — the anchor for Push occurrence, email dedupe, and UI cursor. */
+export async function appendIdentityEvent(tx: DbTx, event: IdentityEvent): Promise<string> {
   validateEvent(event)
-  await tx.insert(identitySecurityEvents).values({
+  const [row] = await tx.insert(identitySecurityEvents).values({
     eventType: event.eventType,
     result: event.result,
     actorUserId: event.actorUserId,
@@ -100,5 +129,7 @@ export async function appendIdentityEvent(tx: DbTx, event: IdentityEvent): Promi
     subjectKey: event.subjectKey,
     requestId: event.requestId,
     metadata: event.metadata ?? {},
-  })
+  }).returning({ id: identitySecurityEvents.id })
+  if (!row) throw new Error('Identity audit event was not inserted')
+  return row.id
 }

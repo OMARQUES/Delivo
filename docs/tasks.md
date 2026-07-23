@@ -1320,6 +1320,18 @@ with discarded staging data.
   gate 241 tests / 9 files; Web 5/5, Driver 5/5; API, Web, Driver typechecks clean; Web/Driver production builds clean; API and both
   gateway `wrangler deploy --env staging --dry-run` passed, showing expected service
   entrypoints; `git diff --check` clean. No deploy/provider/staging migration.
+- Task 5 part 1 (session management + cleanup): `GET /auth/security` snapshot (own
+  active sessions, allowlisted own events, `recentAuthenticationUntil`; no raw
+  UA/IP/hash); `POST /auth/step-up` (password verify → single-use purpose/session-bound
+  grant, rate limited); `DELETE /auth/sessions/{id}` (non-enumerating, recent-auth or
+  grant, current-session → 409); `POST /auth/logout-all` and `POST /auth/password/change`
+  (current-password verify satisfies recent-auth; revoke all + version bump + one
+  replacement current session + new cookies); centralized revocation reasons (recovery
+  `PASSWORD_RESET`); identity-audit extended with session events + returns the durable
+  event UUID; bounded `cleanupSessionState` cron stage (grants past expiry, refresh
+  `absolute+7d`, closed sessions 30d with no forensic refresh child). Full API suite
+  140 files / 1577 tests; typecheck + lint clean. Remaining Task 5: generic security
+  Push/email alerts (session-alert.service + push-events + email templates).
 
 **Objective:** extend atomic refresh rotation with bounded, user-visible session
 management and remove long-lived bearer material from script-readable browser

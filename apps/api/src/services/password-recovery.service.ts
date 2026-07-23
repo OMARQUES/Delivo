@@ -300,7 +300,7 @@ export async function resetPassword(
         .returning({ id: authProviders.id })
       if (!updatedProvider) throw invalidReset()
 
-      await revokeAllSessionsInTx(tx, user.id, now)
+      await revokeAllSessionsInTx(tx, user.id, now, 'PASSWORD_RESET')
       await appendIdentityEvent(tx, {
         eventType: 'PASSWORD_RESET',
         result: 'SUCCESS',
