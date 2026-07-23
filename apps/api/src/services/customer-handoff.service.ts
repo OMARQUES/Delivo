@@ -33,6 +33,15 @@ const CODE_VISIBLE_STATUSES: readonly OrderStatus[] = [
   'OUT_FOR_DELIVERY',
 ]
 
+const ACTIVE_CORRECTIVE_RUN_STATUSES = [
+  'PENDING',
+  'OFFERED',
+  'ASSIGNED',
+  'ARRIVED_STORE',
+  'PICKED_UP',
+  'ARRIVED_CUSTOMER',
+] as const
+
 type OrderForHandoff = {
   id: string
   customerId: string
@@ -115,7 +124,8 @@ export async function resolveCustomerOrderHandoff(
   if (!visible && order.status === 'DELIVERED' && order.activeRecoveryRunId) {
     const [run] = await db.select({ kind: incidentFulfillmentRuns.kind, status: incidentFulfillmentRuns.status })
       .from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
-    visible = run?.kind === 'CORRECTIVE' && ['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)
+    visible = run?.kind === 'CORRECTIVE'
+      && ACTIVE_CORRECTIVE_RUN_STATUSES.some((status) => status === run.status)
   }
   if (!visible) return null
   const [row] = await db

@@ -3209,7 +3209,14 @@ tenant/actor isolation, ordered arrival/pickup/delivery transitions, one-time ru
 QR, current Customer code, per-run brute-force lockout, geofence fail-closed behavior,
 release invalidation/refresh, and exactly-once paired ledger entries. `DONE` still requires
 the manual Customer/Store/Driver smoke through `NONE`, `CLICK`, and `QR` pickup modes; no
-deployment or provider mutation was performed.
+deployment or provider mutation was performed. A manual ITEM_DAMAGED/ITEM_WRONG smoke
+subsequently exposed that the Customer code disappeared in the new `ARRIVED_STORE` and
+`ARRIVED_CUSTOMER` phases because the visibility allowlist still contained only the
+pre-correction run states. The corrective allowlist and regression coverage now include
+all six active phases; `customer-handoff.service` passed 14/14, the incident lifecycle
+passed 14/14, Customer order routes passed 26/26 against a clean disposable database,
+and `OrderTrackingView` passed 10/10. Manual confirmation of code visibility and
+successful handoff in both reported incident types remains required.
 
 ### FIN-DRIVER-LIABILITY-01 — Audited Driver liability and recovery policy
 

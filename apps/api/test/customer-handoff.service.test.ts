@@ -164,7 +164,7 @@ describe('concurrency and authorization', () => {
 })
 
 describe('order code visibility by status', () => {
-  it('keeps the code visible for an active corrective run after original delivery', async () => {
+  it('keeps the code visible through every active corrective run phase after original delivery', async () => {
     const order = await makeOrder('DELIVERED')
     const [incident] = await testDb.insert(orderIncidents).values({
       orderId: order.id, storeId, customerId, type: 'ITEM_MISSING', state: 'IN_CORRECTION',
@@ -178,10 +178,21 @@ describe('order code visibility by status', () => {
       runId: run!.id, orderId: order.id, incidentId: incident!.id, routeSequence: 0,
     })
     await testDb.update(orders).set({ activeRecoveryRunId: run!.id }).where(eq(orders.id, order.id))
-    const [reloaded] = await testDb.select().from(orders).where(eq(orders.id, order.id))
+    const activeStatuses = [
+      'PENDING',
+      'OFFERED',
+      'ASSIGNED',
+      'ARRIVED_STORE',
+      'PICKED_UP',
+      'ARRIVED_CUSTOMER',
+    ] as const
+    for (const status of activeStatuses) {
+      await testDb.update(incidentFulfillmentRuns).set({ status }).where(eq(incidentFulfillmentRuns.id, run!.id))
+      const [reloaded] = await testDb.select().from(orders).where(eq(orders.id, order.id))
 
-    expect(await resolveCustomerOrderHandoff(testDb, customerId, reloaded!, secret))
-      .toMatchObject({ code: expect.stringMatching(/^\d{6}$/) })
+      expect(await resolveCustomerOrderHandoff(testDb, customerId, reloaded!, secret))
+        .toMatchObject({ code: expect.stringMatching(/^\d{6}$/) })
+    }
   })
 
   it('is null for pre-approval and terminal statuses, present for active ones', async () => {
