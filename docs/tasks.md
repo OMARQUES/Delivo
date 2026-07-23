@@ -3142,6 +3142,63 @@ matrix, files, gates, commits, and manual evidence. No product code, schema, dat
 provider, deployment, or runtime behavior was changed; implementation still requires
 an explicit user request.
 
+### OPS-EXCEPTIONS-COR-01 — First-class Driver workflow for corrective deliveries
+
+**Status:** `PROPOSED`
+**Priority:** P0 before `OPS-EXCEPTIONS-01` can be marked `DONE` or corrective delivery
+is used beyond a controlled smoke test.
+**Objective:** make a corrective/re-delivery run behave like a normal Driver delivery
+from the Driver's perspective: offer/acceptance, arrival at Store, pickup proof, route,
+arrival at Customer, current handoff code, completion, and the same Push/focus refresh
+semantics, while preserving the original commercial order and incident history.
+**Root cause:** the current `CORRECTIVE` implementation is a simplified side flow. It
+renders only under Driver opportunities, uses run-specific accept/refuse/complete actions,
+lets the Store confirm pickup directly, has no Driver Store-arrival step, and does not use
+the normal pickup PIN/QR and arrival/handoff lifecycle. The backend therefore completes a
+re-delivery without the operational controls used by ordinary orders.
+**Scope:** extend the existing corrective-run model through narrow adapters to the mature
+dispatch and handoff primitives. A run must have its own explicit lifecycle and assignment
+generation, Driver offer/accept/refuse/release behavior for GENERAL/OWN/SPECIFIC targets,
+Push delivery and stale-offer invalidation, normal Driver delivery-list visibility after
+acceptance, Store-arrival location proof, Store-configured pickup confirmation (`NONE`,
+`CLICK`, or `QR`) with the same server-side PIN/QR guarantees, destination release only
+after assignment, Customer-arrival location proof, and Customer handoff completion using
+the current code/version rules. UI must use the same visible stages/actions as an ordinary
+delivery, with only a clear “Reentrega” label and incident/run context added. Failed,
+refused, cancelled, return, and retry paths must remain incident-owned and idempotent.
+**Non-scope:** creating a second `orders` row, charging the Customer again, mutating the
+original order back from `DELIVERED`, changing normal-order behavior, redesigning the
+handoff cryptography, or implementing rescue runs in this task.
+**Dependencies:** `OPS-EXCEPTIONS-01`, `ORDER-HANDOFF-02`, dispatch/offer services,
+Push outbox, Store pickup-confirmation settings, and the existing Driver location proof.
+**Governing decisions:** the corrective leg remains under the same commercial order and
+is funded by Store proceeds; the Driver always receives the ordinary corrective-leg pay
+only once after authoritative completion. The original order status/history is preserved;
+run state is the source of truth for the corrective leg. Local/staging may disable the
+geofence only through the existing non-production switch; production always enforces it.
+The pickup method follows the Store's effective snapshot, and delivery accepts only the
+Customer's current handoff-code version, never a previous code.
+**Acceptance criteria:**
+1. A re-delivery appears as a normal actionable Driver delivery after assignment, and an
+unassigned offer appears only to eligible target Drivers; cross-store/driver access is
+rejected and stale/refused offers cannot be accepted.
+2. The Driver must complete the same ordered phases: accept, arrive Store with required
+location sample, satisfy the configured pickup proof (including one-time QR or PIN/CLICK
+where configured), receive destination, arrive Customer with required location sample, and
+complete with the Customer's current six-digit handoff code. Direct completion from
+`ASSIGNED` or bypassing pickup/arrival is impossible.
+3. Store and Customer views show the run's state and receive Push/focus refresh; no
+component polling is added. The Store can confirm only its own run and only through the
+configured pickup mode.
+4. Retries are idempotent; concurrent acceptance, pickup, arrival, handoff, cancellation,
+failure, and retry races produce one authoritative terminal result and exactly one Driver
+credit/Store debit. A failed leg leaves the incident open for a new run.
+5. Tests cover every phase, target eligibility, tenant isolation, geofence boundary and
+non-production switch, PIN/QR replay/expiry, rotated Customer code, Push relevance, and
+financial idempotency. Manual smoke proves the full role-to-role re-delivery flow.
+**Verification evidence:** task registered after the 2026-07-23 manual smoke exposed the
+simplified Driver flow. No implementation or schema change has started.
+
 ### FIN-DRIVER-LIABILITY-01 — Audited Driver liability and recovery policy
 
 **Status:** `PROPOSED`
@@ -3510,6 +3567,29 @@ is valid. Host-wide `inotify` tuning remains optional defense in depth.
 `fs.inotify.max_user_watches=125692`; two VS Code processes held 66,155 and 59,238
 watches while `.claude/worktrees` contained 159,212 files. Workspace exclusions were
 added without deleting worktrees or changing Vite behavior.
+
+### DOC-FEATURE-CATALOG-03 — Organize the Delivery feature board in Trello
+
+**Status:** `IN_PROGRESS`
+**Priority:** P1 documentation and planning visibility
+**Objective:** review the existing Trello board named `Delivery` and reorganize
+its feature cards into clear status columns, human-readable titles, priority
+order, and detailed non-technical descriptions.
+**Scope:** existing board cards and lists; add status columns only where they
+improve clarity; remove task codes from card titles and descriptions; preserve
+useful feature information; verify the final board after all mutations.
+**Dependencies:** authenticated Trello connector, current repository feature
+catalog, and the canonical task ledger in this file.
+**Governing decisions:** implemented features appear first, work in progress and
+planned work follow, and unresolved product decisions appear in a separate final
+column; card order within each column follows roadmap priority.
+**Acceptance criteria:** every existing feature card is reviewed; card titles are
+plain-language names without task identifiers; descriptions contain a concise but
+useful feature explanation; cards are assigned to the appropriate status column;
+priority order is visible from top to bottom; the board has no accidental duplicate
+cards or lost feature content; final lists and card counts are verified through
+Trello reads.
+**Verification evidence:** pending Trello board inspection and post-update readback.
 
 ---
 
