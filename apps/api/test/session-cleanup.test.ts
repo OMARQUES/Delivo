@@ -35,8 +35,8 @@ describe('cleanupSessionState', () => {
     const u = await user()
     const s = await insertSession(u.id, { createdAt: NOW, absoluteExpiresAt: new Date(NOW.getTime() + 30 * DAY) })
     await testDb.insert(sessionStepUpGrants).values([
-      { userId: u.id, sessionId: s.id, tokenHash: HASH(), purpose: 'SESSION_REVOKE', tokenVersion: 0, expiresAt: new Date(NOW.getTime() - 1000) },
-      { userId: u.id, sessionId: s.id, tokenHash: HASH(), purpose: 'SESSION_REVOKE', tokenVersion: 0, expiresAt: new Date(NOW.getTime() + 60_000) },
+      { userId: u.id, sessionId: s.id, tokenHash: HASH(), purpose: 'SESSION_REVOKE', tokenVersion: 0, createdAt: new Date(NOW.getTime() - 5000), expiresAt: new Date(NOW.getTime() - 1000) },
+      { userId: u.id, sessionId: s.id, tokenHash: HASH(), purpose: 'SESSION_REVOKE', tokenVersion: 0, createdAt: new Date(NOW.getTime() - 5000), expiresAt: new Date(NOW.getTime() + 60_000) },
     ])
     const summary = await cleanupSessionState(testDb, NOW)
     expect(summary.stepUpGrants).toBe(1)
