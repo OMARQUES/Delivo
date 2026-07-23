@@ -11,6 +11,7 @@
         <RouterLink to="/admin/handoff" class="underline">Confirmação assistida</RouterLink>
         <RouterLink to="/admin/atendimentos" class="underline">Atendimentos</RouterLink>
         <RouterLink to="/admin/incidentes" class="underline">Incidentes</RouterLink>
+        <RouterLink to="/seguranca" class="underline">Segurança</RouterLink>
       </nav>
     </header>
     <RouterView />

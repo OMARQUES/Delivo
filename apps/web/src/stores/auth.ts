@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { createBrowserSessionCoordinator, type BrowserSessionCoordinator, type BroadcastChannelLike } from '@delivery/shared'
 import { normalizePassword, passwordCodePointLength } from '@delivery/shared'
+import type { SecuritySnapshot, StepUpPurpose, StepUpResponse } from '@delivery/shared'
 import { api, setTokenProvider, type ApiError } from '../lib/api'
 import { readWebCsrfToken } from '../lib/csrf'
 import { disableAllWebPushRegistrations } from '../lib/push'
@@ -273,8 +274,37 @@ export const useAuthStore = defineStore('auth', {
       this.clearMemory()
       coordinator?.broadcastLogout()
     },
+    // --- SEC-SESSIONS-01 session/security management ---
+    loadSecurity(): Promise<SecuritySnapshot> {
+      return api<SecuritySnapshot>('/auth/security')
+    },
+    stepUp(currentPassword: string, purpose: StepUpPurpose): Promise<StepUpResponse> {
+      return api<StepUpResponse>('/auth/step-up', {
+        method: 'POST', headers: csrfHeaders(), body: JSON.stringify({ currentPassword, purpose }),
+      })
+    },
+    async revokeSession(sessionId: string, stepUpToken?: string): Promise<void> {
+      await api(`/auth/sessions/${sessionId}`, { method: 'DELETE', headers: { ...csrfHeaders(), ...stepUpHeader(stepUpToken) } })
+    },
+    async logoutAll(stepUpToken?: string): Promise<void> {
+      await disableAllWebPushRegistrations().catch(() => undefined)
+      await api('/auth/logout-all', { method: 'POST', headers: { ...csrfHeaders(), ...stepUpHeader(stepUpToken) } })
+      this.clearMemory()
+      coordinator?.broadcastLogout()
+    },
+    async changePassword(currentPassword: string, newPassword: string, acceptPasswordRisk = false): Promise<void> {
+      const r = await api<BrowserSession>('/auth/password/change', {
+        method: 'POST', headers: csrfHeaders(),
+        body: JSON.stringify({ currentPassword, newPassword, acceptPasswordRisk }),
+      })
+      this.setSession(r)
+    },
   },
 })
+
+function stepUpHeader(token?: string): Record<string, string> {
+  return token ? { 'X-Session-Step-Up': token } : {}
+}
 
 /** Wire the store to the API client and the multi-tab coordinator (call once in main.ts). */
 export function wireAuthToApi() {

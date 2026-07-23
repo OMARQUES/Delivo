@@ -311,6 +311,7 @@ async function logout() {
         <RouterLink to="/lojas" class="underline">Minhas lojas</RouterLink>
         <RouterLink to="/vagas" class="underline">Vagas</RouterLink>
         <RouterLink to="/perfil" class="underline">Meus dados</RouterLink>
+        <RouterLink to="/seguranca" class="underline">Segurança</RouterLink>
       </nav>
       <div class="flex items-center gap-2">
         <button v-if="showPushButton" class="text-sm underline" aria-describedby="driver-push-status" @click="onEnablePush">🔔 Ativar alertas</button>

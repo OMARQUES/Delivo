@@ -124,6 +124,7 @@ export const router = createRouter({
     { path: '/perfil', name: 'customer-profile', component: () => import('../views/CustomerProfileView.vue'), meta: { requiresRole: ['CUSTOMER'] } },
     { path: '/pedido/:orderId', name: 'order-tracking', component: () => import('../views/OrderTrackingView.vue'), meta: { requiresAuth: true } },
     { path: '/pedido/:orderId/conversas', name: 'order-conversations', component: () => import('../views/OrderConversationsView.vue'), meta: { requiresRole: ['CUSTOMER'] } },
+    { path: '/seguranca', name: 'security', component: () => import('../views/SecuritySessionsView.vue'), meta: { requiresAuth: true } },
     // deep-link da loja: exemplo.com.br/NomeDaLoja — SEMPRE por último
     {
       path: '/:storeSlug',

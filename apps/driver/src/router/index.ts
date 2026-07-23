@@ -19,6 +19,7 @@ export const router = createRouter({
         { path: 'lojas', name: 'stores', component: () => import('../views/StoresView.vue') },
         { path: 'vagas', name: 'offers', component: () => import('../views/OffersView.vue') },
         { path: 'perfil', name: 'profile', component: () => import('../views/ProfileView.vue') },
+        { path: 'seguranca', name: 'security', component: () => import('../views/SecuritySessionsView.vue') },
   ],
     },
   ],

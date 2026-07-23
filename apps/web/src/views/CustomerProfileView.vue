@@ -60,5 +60,8 @@ onMounted(load)
         <label class="flex gap-2"><input type="radio" name="handoff-mode" value="PER_ORDER" :checked="profile.mode === 'PER_ORDER'" @change="changeMode('PER_ORDER')"> Código diferente por pedido</label>
       </fieldset>
     </template>
+    <nav class="pt-2">
+      <RouterLink to="/seguranca" class="underline">Segurança da conta</RouterLink>
+    </nav>
   </main>
 </template>

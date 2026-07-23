@@ -82,6 +82,7 @@ onBeforeUnmount(stopPushForegroundListener)
         <RouterLink to="/loja/financeiro" class="underline">Financeiro</RouterLink>
         <RouterLink to="/loja/entregadores" class="underline">Entregadores</RouterLink>
         <RouterLink to="/loja/vagas" class="underline">Vagas</RouterLink>
+        <RouterLink to="/seguranca" class="underline">Segurança</RouterLink>
       </nav>
       <div class="ml-auto flex items-center gap-2 text-right text-xs">
         <button
