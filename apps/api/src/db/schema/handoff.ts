@@ -6,6 +6,7 @@ import { deliveryBatches } from './batches'
 import { stores } from './stores'
 import { users } from './users'
 import { incidentFulfillmentRuns } from './incidents'
+import { fulfillmentTasks } from './fulfillment'
 
 // ORDER-HANDOFF-02: race-safe verification state and audit.
 // These tables never store a plaintext code, PIN, QR token, or HMAC output.
@@ -21,6 +22,8 @@ export const handoffCodeAttempts = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'cascade' }),
     runId: uuid('run_id').references(() => incidentFulfillmentRuns.id, { onDelete: 'cascade' }),
+    // OPS-EXCEPTIONS-01: task-scoped attempt/lock, isolated per fulfillment task.
+    taskId: uuid('task_id').references(() => fulfillmentTasks.id, { onDelete: 'cascade' }),
     purpose: handoffAttemptPurpose('purpose').notNull(),
     actorId: uuid('actor_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
     codeVersion: integer('code_version').notNull(),
@@ -30,12 +33,17 @@ export const handoffCodeAttempts = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
   },
   (t) => [
+    // Legacy order-scoped counter: only for rows that are neither run- nor task-scoped.
     uniqueIndex('handoff_code_attempts_order_scope_unique')
       .on(t.orderId, t.purpose, t.actorId, t.codeVersion)
-      .where(sql`${t.runId} is null`),
+      .where(sql`${t.runId} is null and ${t.taskId} is null`),
     uniqueIndex('handoff_code_attempts_run_scope_unique')
       .on(t.runId, t.purpose, t.actorId, t.codeVersion)
       .where(sql`${t.runId} is not null`),
+    // Task-scoped counter for the unified custody engine.
+    uniqueIndex('handoff_code_attempts_task_scope_unique')
+      .on(t.taskId, t.purpose, t.actorId, t.codeVersion)
+      .where(sql`${t.taskId} is not null`),
     check('handoff_code_attempts_count_range', sql`${t.attemptCount} between 0 and 5`),
   ],
 )

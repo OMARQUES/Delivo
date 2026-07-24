@@ -84,6 +84,10 @@ export const fulfillmentTasks = pgTable(
     destLat: doublePrecision('dest_lat'),
     destLng: doublePrecision('dest_lng'),
     distanceKm: real('distance_km'),
+    // Per-task customer self-confirm unlock (first wrong receipt code opens it, once), isolated
+    // from other tasks of the same order.
+    customerConfirmAvailableAt: timestamp('customer_confirm_available_at', { withTimezone: true }),
+    customerConfirmReason: text('customer_confirm_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
     closedAt: timestamp('closed_at', { withTimezone: true }),
@@ -102,6 +106,10 @@ export const fulfillmentTasks = pgTable(
     ),
     // Destination coordinates come as a pair.
     check('fulfillment_tasks_dest_coords_pair', sql`(${t.destLat} is null) = (${t.destLng} is null)`),
+    check(
+      'fulfillment_tasks_confirm_reason_bounded',
+      sql`${t.customerConfirmReason} is null or char_length(${t.customerConfirmReason}) <= 64`,
+    ),
   ],
 )
 
