@@ -6,6 +6,7 @@ import { OrderError } from './order.service'
 import { addEvent } from './order-events'
 import { cancelCustomerOrderCanonical, cancelLockedOrder, cancelOrder } from './order-cancellation.service'
 import { getPendingAmendment } from './amendment.service'
+import { releaseFulfillmentTasksForOrder } from './fulfillment-task.service'
 import { recordOrderLedger } from './finance.service'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
@@ -247,6 +248,8 @@ export async function storeUpdateOrderStatus(
     const rows = await tx.update(orders).set({ status: to, updatedAt: now, ...acceptance })
       .where(and(eq(orders.id, orderId), eq(orders.status, order.status))).returning()
     if (rows.length === 0) throw new OrderError('Pedido mudou de status — recarregue', 409)
+    // OPS-EXCEPTIONS-01: commercial READY releases the order's PLANNED fulfillment tasks.
+    if (to === 'READY') await releaseFulfillmentTasksForOrder(tx, orderId)
     const occurrenceId = await addEvent(tx, orderId, to, 'STORE', actorId, reason)
     const customerKind = to === 'ACCEPTED'
       ? 'ORDER_ACCEPTED' as const

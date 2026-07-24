@@ -58,8 +58,8 @@ ledger commit together when task state changes).
 
 | Phase | Title | Status | Commit |
 |------|-------|--------|--------|
-| 1 | Ledger, contracts & additive migration | IN_PROGRESS | `feat(fulfillment): add unified delivery core` |
-| 2 | Tasks + commercial projection | TODO | `feat(fulfillment): derive commercial order progress` |
+| 1 | Ledger, contracts & additive migration | DONE (`e3e84a9`) | `feat(fulfillment): add unified delivery core` |
+| 2 | Tasks + commercial projection | IN_PROGRESS | `feat(fulfillment): derive commercial order progress` |
 | 3 | Dispatch, batches, assignments, shifts | TODO | `refactor(dispatch): use unified delivery jobs` |
 | 4 | Custody, arrival, handoff, chat, Push | TODO | `refactor(handoff): unify custody transfers` |
 | 5 | Returns, cancellation, finance | TODO | `refactor(returns): settle fulfillment custody safely` |
@@ -113,6 +113,27 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
 7. `drizzle-kit generate` → additive-only migration (0052).
 8. Migration-from-zero on a disposable local DB; rerun = no-op; run schema/invariant tests.
 9. Commit `feat(fulfillment): add unified delivery core`.
+
+## Phase 2 — scope notes
+
+- Public `progress` is a **new derived projection** (`PUBLIC_ORDER_PROGRESS` in shared),
+  distinct from raw `orders.status`. `deriveOrderProgress` (pure, in shared) aggregates the
+  order's fulfillment tasks (original + remedy) into the customer-facing progress and a
+  commercial resolution (`DELIVERED` once all originals delivered — never rewound by a
+  post-delivery remedy; `NOT_FULFILLED` only on definitive failure with no active remedy).
+- `order-progress.service.ts` (api) reads tasks and wraps the pure derivation into the
+  customer DTO; no internal job/incident/driver state leaks.
+- `fulfillment-task.service.ts` (api): create the original task (PLANNED) at checkout in the
+  same txn; **freeze its manifest at commercial READY**, not at checkout. Amendments are only
+  allowed while ACCEPTED/PREPARING (pre-READY) and delete/modify `order_items`; freezing the
+  manifest (which FK-references `order_items` with ON DELETE RESTRICT) only after READY keeps
+  order items freely amendable and yields a truer final snapshot. (Found via the full api
+  suite: an earlier checkout-time manifest blocked `approveAmendment`'s item delete.)
+- **Deferred:** the raw `orders.status` enum reshape (add `FULFILLING`/`NOT_FULFILLED`,
+  migrate writers, drop `AWAITING_DRIVER`/`OUT_FOR_DELIVERY`/`DELIVERY_FAILED`) lands with
+  the write-path rewrites — `FULFILLING` in Phase 3 (dispatch), `NOT_FULFILLED` in the
+  resolution path (Phase 5), old values dropped in the Phase-10 cleanup. Phase 2 does not
+  touch the legacy status write paths, so the app stays green.
 
 ## Gates (Phase 11, full)
 

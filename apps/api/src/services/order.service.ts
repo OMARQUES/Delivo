@@ -29,6 +29,7 @@ import { ONLINE_PAYMENT_EXPIRATION_MS } from '../payments/constants'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { addEvent } from './order-events'
+import { createOriginalFulfillmentTask } from './fulfillment-task.service'
 import { ensureCustomerStoreConversation, unreadCountsByOrder } from './order-communication.service'
 import { listReturnEvidenceDescriptors } from './return.service'
 import { enqueueStoreOrderAvailable } from '../push/enqueue.service'
@@ -267,6 +268,11 @@ export async function createOrder(
           )
         }
       }
+
+      // OPS-EXCEPTIONS-01: the original fulfillment task is created (PLANNED) in the same
+      // transaction as the order and references the order snapshot. Its manifest is frozen
+      // at commercial READY, after amendments (only allowed while ACCEPTED/PREPARING) settle.
+      await createOriginalFulfillmentTask(tx, order)
 
       const occurrenceId = await addEvent(tx, order.id, initialStatus, 'CUSTOMER', customerId)
       if (!isOnline) {

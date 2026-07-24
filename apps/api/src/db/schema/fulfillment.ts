@@ -72,6 +72,9 @@ export const fulfillmentTasks = pgTable(
     customerId: uuid('customer_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
     status: fulfillmentTaskStatus('status').notNull().default('PLANNED'),
     origin: fulfillmentTaskOrigin('origin').notNull().default('ORIGINAL'),
+    // A remedy task supersedes the task it retries/replaces; null for a fresh obligation.
+    // The commercial progress projection follows this chain to its leaf.
+    replacesTaskId: uuid('replaces_task_id'),
     fulfillment: fulfillmentType('fulfillment').notNull(),
     // Promised destination snapshot. Null lat/lng => Store pickup (no delivery leg). Updated
     // only by an accepted address change (phase 9), never rewound.
@@ -86,9 +89,12 @@ export const fulfillmentTasks = pgTable(
     closedAt: timestamp('closed_at', { withTimezone: true }),
   },
   (t) => [
+    foreignKey({ columns: [t.replacesTaskId], foreignColumns: [t.id], name: 'fulfillment_tasks_replaces_fk' })
+      .onDelete('set null'),
     index('fulfillment_tasks_order_idx').on(t.orderId, t.createdAt),
     index('fulfillment_tasks_store_status_idx').on(t.storeId, t.status),
     index('fulfillment_tasks_status_idx').on(t.status),
+    index('fulfillment_tasks_replaces_idx').on(t.replacesTaskId).where(sql`${t.replacesTaskId} is not null`),
     // A closed task is terminal; an open one is not.
     check(
       'fulfillment_tasks_closed_coherent',
