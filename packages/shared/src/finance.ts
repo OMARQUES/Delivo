@@ -49,6 +49,14 @@ export const LEDGER_ENTRY_LABELS: Record<LedgerEntryType, string> = {
   STORE_RESCUE_HALF_FEE_DEBIT: 'Meia-taxa de resgate (loja)',
 }
 
+/**
+ * OPS-EXCEPTIONS-01: who funds a ledger entry. Sale proceeds are CUSTOMER-funded; the
+ * platform commission is PLATFORM; Driver pay, remedies and rescues are STORE-funded; DRIVER
+ * covers debts/offsets. Delivery entry *types* stay generic so nothing reveals a redelivery.
+ */
+export const LEDGER_FUNDING_SOURCES = ['PLATFORM', 'STORE', 'DRIVER', 'CUSTOMER'] as const
+export type LedgerFundingSource = (typeof LEDGER_FUNDING_SOURCES)[number]
+
 export const FINANCE_DOCUMENT_STATUSES = ['OPEN', 'PAID'] as const
 export type FinanceDocumentStatus = (typeof FINANCE_DOCUMENT_STATUSES)[number]
 

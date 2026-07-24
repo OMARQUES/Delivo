@@ -1,5 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm'
-import type { LedgerEntryType } from '@delivery/shared/constants'
+import type { DriverAssignmentMode, LedgerEntryType, LedgerFundingSource } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
 import { driverShifts, ledgerEntries, orders, stores } from '../db/schema'
 
@@ -12,6 +12,10 @@ type LedgerInput = {
   orderId: string | null
   storeId?: string | null
   driverId?: string | null
+  fulfillmentTaskId?: string | null
+  deliveryAssignmentId?: string | null
+  returnObligationId?: string | null
+  fundingSource?: LedgerFundingSource | null
 }
 
 const ONLINE = new Set(['PIX_ONLINE', 'CARD_ONLINE'])
@@ -271,6 +275,85 @@ export async function recordPerDeliveryAdjustment(
         uniqueKey: `${orderId}:store-per-delivery-adj:v${input.seq}`,
         orderId, storeId: input.storeId,
       },
+    )
+  }
+  await insertEntries(db, entries)
+}
+
+// ---------------------------------------------------------------------------
+// OPS-EXCEPTIONS-01 phase 5: fulfillment-correlated ledger writers.
+//
+// Delivery pay is credited once per assignment-task; return compensation is tied to the
+// obligation + assignment. Delivery entry TYPES stay generic (nothing reveals a redelivery).
+// All are Store-funded and idempotent via their business keys. Additive alongside the legacy
+// order-scoped writers until the phase-10 cutover.
+// ---------------------------------------------------------------------------
+
+/** Driver delivery pay, credited once per assignment-task, Store-funded. Zero pay writes nothing. */
+export async function recordAssignmentTaskDeliveryLedger(
+  db: LedgerWriter,
+  input: {
+    orderId: string
+    storeId: string
+    driverUserId: string
+    assignmentId: string
+    taskId: string
+    mode: DriverAssignmentMode
+    payCents: number
+  },
+): Promise<void> {
+  if (input.payCents <= 0) return
+  const driverType: LedgerEntryType = input.mode === 'SHIFT' ? 'DRIVER_PER_DELIVERY_CREDIT' : 'DRIVER_DELIVERY_CREDIT'
+  const storeType: LedgerEntryType = input.mode === 'SHIFT' ? 'STORE_PER_DELIVERY_DEBIT' : 'STORE_DRIVER_FEE_DEBIT'
+  const common = {
+    orderId: input.orderId,
+    fulfillmentTaskId: input.taskId,
+    deliveryAssignmentId: input.assignmentId,
+    fundingSource: 'STORE' as const,
+  }
+  await insertEntries(db, [
+    { party: 'DRIVER', type: driverType, amountCents: input.payCents, description: 'Frete do entregador', uniqueKey: `atask:${input.assignmentId}:${input.taskId}:driver`, driverId: input.driverUserId, ...common },
+    { party: 'STORE', type: storeType, amountCents: -input.payCents, description: 'Frete do entregador (loja)', uniqueKey: `atask:${input.assignmentId}:${input.taskId}:store`, storeId: input.storeId, ...common },
+  ])
+}
+
+/** Return compensation tied to the obligation + assignment, Store-funded. Zero total writes nothing. */
+export async function recordReturnObligationLedger(
+  db: LedgerWriter,
+  obligation: {
+    id: string
+    orderId: string
+    storeId: string
+    driverUserId: string
+    assignmentId: string | null
+    compensationMode: DriverAssignmentMode | null
+    basePayCents: number | null
+    bonusCents: number | null
+  },
+): Promise<void> {
+  const base = obligation.basePayCents ?? 0
+  const bonus = obligation.bonusCents ?? 0
+  if (base + bonus <= 0) return
+  const common = {
+    orderId: obligation.orderId,
+    returnObligationId: obligation.id,
+    deliveryAssignmentId: obligation.assignmentId ?? null,
+    fundingSource: 'STORE' as const,
+  }
+  const entries: LedgerInput[] = []
+  if (obligation.compensationMode === 'SHIFT') {
+    if (base > 0) entries.push(
+      { party: 'DRIVER', type: 'DRIVER_PER_DELIVERY_CREDIT', amountCents: base, description: 'Extra liberado após devolução', uniqueKey: `return:${obligation.id}:driver-base`, driverId: obligation.driverUserId, ...common },
+      { party: 'STORE', type: 'STORE_PER_DELIVERY_DEBIT', amountCents: -base, description: 'Extra após devolução (loja)', uniqueKey: `return:${obligation.id}:store-base`, storeId: obligation.storeId, ...common },
+    )
+  } else {
+    if (base > 0) entries.push(
+      { party: 'DRIVER', type: 'DRIVER_DELIVERY_CREDIT', amountCents: base, description: 'Frete liberado após devolução', uniqueKey: `return:${obligation.id}:driver-base`, driverId: obligation.driverUserId, ...common },
+      { party: 'STORE', type: 'STORE_DRIVER_FEE_DEBIT', amountCents: -base, description: 'Frete da devolução (loja)', uniqueKey: `return:${obligation.id}:store-base`, storeId: obligation.storeId, ...common },
+    )
+    if (bonus > 0) entries.push(
+      { party: 'DRIVER', type: 'DRIVER_RETURN_ROUTE_CREDIT', amountCents: bonus, description: 'Bônus da rota de devolução', uniqueKey: `return:${obligation.id}:driver-bonus`, driverId: obligation.driverUserId, ...common },
+      { party: 'STORE', type: 'STORE_RETURN_ROUTE_DEBIT', amountCents: -bonus, description: 'Bônus da rota de devolução (loja)', uniqueKey: `return:${obligation.id}:store-bonus`, storeId: obligation.storeId, ...common },
     )
   }
   await insertEntries(db, entries)

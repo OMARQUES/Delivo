@@ -85,7 +85,7 @@ export type CreateTaskReturnObligationInput = {
  * frozen per-task pay: a general-pool return also earns the route bonus; a shift return does
  * not. Returns the obligation id.
  */
-export async function createTaskReturnObligation(tx: DbTransaction, input: CreateTaskReturnObligationInput): Promise<string> {
+export async function createTaskReturnObligation(tx: Db | DbTransaction, input: CreateTaskReturnObligationInput): Promise<string> {
   const businessKey = `return:${input.taskId}:${input.assignmentId}`
   const [task] = await tx
     .select({ orderId: fulfillmentTasks.orderId, storeId: fulfillmentTasks.storeId })

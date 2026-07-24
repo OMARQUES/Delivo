@@ -4,6 +4,7 @@ import {
   FINANCE_DOCUMENT_STATUSES,
   LEDGER_ENTRY_LABELS,
   LEDGER_ENTRY_TYPES,
+  LEDGER_FUNDING_SOURCES,
 } from './finance'
 
 describe('finance constants', () => {
@@ -36,6 +37,10 @@ describe('finance constants', () => {
     expect(LEDGER_ENTRY_LABELS.DRIVER_RETURN_ROUTE_CREDIT).toBe('Rota de devolução')
     expect(LEDGER_ENTRY_LABELS.STORE_ITEM_REFUND_DEBIT).toBe('Reembolso de item ao cliente')
     expect(LEDGER_ENTRY_LABELS.DRIVER_RESCUE_HALF_FEE_CREDIT).toBe('Meia-taxa de resgate (deslocamento)')
+  })
+
+  it('exposes ledger funding sources', () => {
+    expect(LEDGER_FUNDING_SOURCES).toEqual(['PLATFORM', 'STORE', 'DRIVER', 'CUSTOMER'])
   })
 
   it('exposes finance document statuses with labels', () => {

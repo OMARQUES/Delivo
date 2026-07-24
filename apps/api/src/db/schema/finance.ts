@@ -1,11 +1,14 @@
-import { integer, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
-import { FINANCE_DOCUMENT_STATUSES, LEDGER_ENTRY_TYPES } from '@delivery/shared/constants'
+import { sql } from 'drizzle-orm'
+import { integer, index, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { FINANCE_DOCUMENT_STATUSES, LEDGER_ENTRY_TYPES, LEDGER_FUNDING_SOURCES } from '@delivery/shared/constants'
 import { orders } from './orders'
 import { stores } from './stores'
 import { users } from './users'
+import { deliveryAssignments, fulfillmentTasks, returnObligations } from './fulfillment'
 
 export const ledgerParty = pgEnum('ledger_party', ['STORE', 'DRIVER'])
 export const ledgerEntryType = pgEnum('ledger_entry_type', LEDGER_ENTRY_TYPES)
+export const ledgerFundingSource = pgEnum('ledger_funding_source', LEDGER_FUNDING_SOURCES)
 export const financeDocumentStatus = pgEnum('finance_document_status', FINANCE_DOCUMENT_STATUSES)
 
 export const ledgerEntries = pgTable(
@@ -20,9 +23,18 @@ export const ledgerEntries = pgTable(
     orderId: uuid('order_id').references(() => orders.id, { onDelete: 'restrict' }),
     storeId: uuid('store_id').references(() => stores.id, { onDelete: 'restrict' }),
     driverId: uuid('driver_id').references(() => users.id, { onDelete: 'restrict' }),
+    // OPS-EXCEPTIONS-01: correlate entries to the fulfillment core + record who funds them.
+    fulfillmentTaskId: uuid('fulfillment_task_id').references(() => fulfillmentTasks.id, { onDelete: 'set null' }),
+    deliveryAssignmentId: uuid('delivery_assignment_id').references(() => deliveryAssignments.id, { onDelete: 'set null' }),
+    returnObligationId: uuid('return_obligation_id').references(() => returnObligations.id, { onDelete: 'set null' }),
+    fundingSource: ledgerFundingSource('funding_source'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('ledger_entries_unique_key').on(t.uniqueKey)],
+  (t) => [
+    uniqueIndex('ledger_entries_unique_key').on(t.uniqueKey),
+    index('ledger_entries_task_idx').on(t.fulfillmentTaskId).where(sql`${t.fulfillmentTaskId} is not null`),
+    index('ledger_entries_return_idx').on(t.returnObligationId).where(sql`${t.returnObligationId} is not null`),
+  ],
 )
 
 export const storeInvoices = pgTable(

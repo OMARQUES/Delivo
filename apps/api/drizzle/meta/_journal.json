@@ -393,6 +393,13 @@
       "when": 1784918362719,
       "tag": "0055_blushing_scorpion",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1784920660863,
+      "tag": "0056_abandoned_fabian_cortez",
+      "breakpoints": true
     }
   ]
 }

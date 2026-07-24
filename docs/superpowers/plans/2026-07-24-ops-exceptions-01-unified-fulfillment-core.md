@@ -181,13 +181,16 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
   (idempotent per task+assignment; immutable compensation snapshot from the assignment's frozen
   per-task pay — pool base+route-bonus, shift base only), `driverDeclareReturn`, `confirmReturn`,
   `waiveReturn`. Store confirmation/waiver closes custody (one-open-per-task DB invariant). 7 tests.
-- **Slice 2 (TODO):** ledger additive columns (`fulfillmentTaskId`, `deliveryAssignmentId`,
-  `returnObligationId`, funding source) + finance rewrite (sale/commission 1×/order; Driver pay
-  1×/assignment-task; remedy/rescue debited to Store; return/half-fee tied to obligation/
-  assignment; address-change refusal/timeout = zero delivery + zero return); per-task cancellation
-  (cancel tasks without custody, open a return per task in custody, invalidate jobs/offers/handoffs/
-  chats, enqueue one commercial finance op). The order-level cancellation + finance cutover wiring
-  itself remains for Phase 10.
+- **Slice 2 (DONE):** ledger additive columns (`fulfillment_task_id`, `delivery_assignment_id`,
+  `return_obligation_id`, `funding_source` + `LEDGER_FUNDING_SOURCES` enum) via migration 0056,
+  and fulfillment-correlated finance writers: `recordAssignmentTaskDeliveryLedger` (Driver pay
+  1×/assignment-task, Store-funded, generic delivery types, zero-pay writes nothing) and
+  `recordReturnObligationLedger` (return base + pool route bonus tied to obligation+assignment,
+  zero writes nothing). Idempotent via business keys. Additive alongside legacy order-scoped
+  writers. Sale/commission 1×/order stays in `recordOrderLedger`. 6 api tests + shared funding test.
+- **Slice 3 (TODO):** per-task cancellation orchestration (cancel tasks without custody, open a
+  return per task in custody, invalidate jobs/offers/handoffs/chats, enqueue one commercial finance
+  op). The order-level cancellation + finance-writer wiring into live paths remains for Phase 10.
 
 ## Gates (Phase 11, full)
 
