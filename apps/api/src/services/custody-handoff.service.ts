@@ -1,16 +1,25 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, gt, isNull } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import {
   custodyHandoffs,
   deliveryAssignments,
   deliveryJobTasks,
+  deliveryJobs,
   fulfillmentEvents,
   fulfillmentTasks,
   handoffCodeAttempts,
+  pickupHandoffChallenges,
   users,
 } from '../db/schema'
-import { canTransitionFulfillmentTask } from '@delivery/shared'
-import { deriveCustomerHandoffCode, timingSafeEqual } from '../security/handoff-crypto'
+import { canTransitionDeliveryJob, canTransitionFulfillmentTask } from '@delivery/shared'
+import type { DeliveryJobStatus, PickupConfirmationMode } from '@delivery/shared'
+import {
+  deriveCustomerHandoffCode,
+  derivePickupPin,
+  signPickupQrToken,
+  timingSafeEqual,
+  verifyPickupQrToken,
+} from '../security/handoff-crypto'
 
 /**
  * OPS-EXCEPTIONS-01 phase 4: the single custody engine.
@@ -231,5 +240,226 @@ export async function confirmCustomerReceiptSelf(
       now,
     )
     return { result: 'COMPLETED' as const, task: delivered }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// STORE_TO_DRIVER pickup policy — PIN / QR / CLICK / NONE, scoped to job + generation
+// ---------------------------------------------------------------------------
+
+const QR_TTL_MS = 15 * 60_000
+const COLLECTIBLE_JOB: DeliveryJobStatus[] = ['ASSIGNED', 'AT_PICKUP']
+
+export type JobPickupProof = {
+  mode: PickupConfirmationMode
+  pin: string
+  qrToken: string | null
+  qrExpiresAt: string | null
+}
+
+type JobPickupContext = {
+  jobId: string
+  storeId: string
+  jobStatus: DeliveryJobStatus
+  assignmentId: string
+  driverUserId: string
+  mode: PickupConfirmationMode
+}
+
+/** Load the job + its active assignment (the pickup generation). Optionally row-locked. */
+async function loadJobPickupContext(tx: DbTransaction, jobId: string, forUpdate: boolean): Promise<JobPickupContext> {
+  const jobQuery = tx
+    .select({ id: deliveryJobs.id, storeId: deliveryJobs.storeId, status: deliveryJobs.status })
+    .from(deliveryJobs)
+    .where(eq(deliveryJobs.id, jobId))
+    .limit(1)
+  const [job] = await (forUpdate ? jobQuery.for('update') : jobQuery)
+  if (!job) throw new CustodyHandoffError('Coleta não encontrada', 404)
+  const assignmentQuery = tx
+    .select({
+      id: deliveryAssignments.id,
+      driverUserId: deliveryAssignments.driverUserId,
+      mode: deliveryAssignments.pickupConfirmationModeSnapshot,
+    })
+    .from(deliveryAssignments)
+    .where(and(eq(deliveryAssignments.jobId, jobId), eq(deliveryAssignments.status, 'ACTIVE')))
+    .limit(1)
+  const [assignment] = await (forUpdate ? assignmentQuery.for('update') : assignmentQuery)
+  if (!assignment || assignment.mode == null) throw new CustodyHandoffError('Coleta indisponível — job não atribuído', 409)
+  return {
+    jobId,
+    storeId: job.storeId,
+    jobStatus: job.status,
+    assignmentId: assignment.id,
+    driverUserId: assignment.driverUserId,
+    mode: assignment.mode,
+  }
+}
+
+/** Issue or renew the single active QR challenge for a job's pickup generation. */
+async function issueJobPickupQr(
+  tx: DbTransaction,
+  jobId: string,
+  generation: string,
+  secret: Uint8Array,
+  now: Date,
+): Promise<{ qrToken: string; qrExpiresAt: Date }> {
+  const [active] = await tx
+    .select({ id: pickupHandoffChallenges.id, expiresAt: pickupHandoffChallenges.expiresAt })
+    .from(pickupHandoffChallenges)
+    .where(and(
+      eq(pickupHandoffChallenges.jobId, jobId),
+      eq(pickupHandoffChallenges.assignmentGeneration, generation),
+      isNull(pickupHandoffChallenges.consumedAt),
+      gt(pickupHandoffChallenges.expiresAt, now),
+    ))
+    .limit(1)
+  if (active) {
+    return { qrToken: await signPickupQrToken(secret, { challengeId: active.id, expiresAt: active.expiresAt }), qrExpiresAt: active.expiresAt }
+  }
+  await tx.update(pickupHandoffChallenges).set({ consumedAt: now }).where(and(
+    eq(pickupHandoffChallenges.jobId, jobId),
+    eq(pickupHandoffChallenges.assignmentGeneration, generation),
+    isNull(pickupHandoffChallenges.consumedAt),
+  ))
+  const expiresAt = new Date(now.getTime() + QR_TTL_MS)
+  const [created] = await tx
+    .insert(pickupHandoffChallenges)
+    .values({ jobId, assignmentGeneration: generation, expiresAt })
+    .returning({ id: pickupHandoffChallenges.id })
+  return { qrToken: await signPickupQrToken(secret, { challengeId: created!.id, expiresAt }), qrExpiresAt: expiresAt }
+}
+
+export type PickupViewer = { role: 'STORE'; storeId: string } | { role: 'DRIVER'; driverUserId: string }
+
+/** The pickup proof for the Store or the assigned Driver: the PIN and, in QR mode, a fresh token. */
+export async function getJobPickupProof(
+  db: Db,
+  viewer: PickupViewer,
+  jobId: string,
+  secret: Uint8Array,
+  now: Date,
+): Promise<JobPickupProof> {
+  return db.transaction(async (tx) => {
+    const ctx = await loadJobPickupContext(tx, jobId, true)
+    if (viewer.role === 'STORE' ? ctx.storeId !== viewer.storeId : ctx.driverUserId !== viewer.driverUserId) {
+      throw new CustodyHandoffError('Coleta não encontrada', 404)
+    }
+    if (!COLLECTIBLE_JOB.includes(ctx.jobStatus)) throw new CustodyHandoffError('Coleta indisponível para este job', 409)
+    const pin = await derivePickupPin(secret, { resourceType: 'JOB', resourceId: jobId, assignmentGeneration: ctx.assignmentId })
+    if (ctx.mode !== 'QR') return { mode: ctx.mode, pin, qrToken: null, qrExpiresAt: null }
+    const qr = await issueJobPickupQr(tx, jobId, ctx.assignmentId, secret, now)
+    return { mode: ctx.mode, pin, qrToken: qr.qrToken, qrExpiresAt: qr.qrExpiresAt.toISOString() }
+  })
+}
+
+/** The canonical STORE_TO_DRIVER transfer, shared by CLICK / QR / QR_FALLBACK / NONE. */
+async function transferJobCustody(
+  tx: DbTransaction,
+  ctx: JobPickupContext,
+  actor: { role: 'STORE' | 'DRIVER'; userId: string },
+  now: Date,
+): Promise<{ collected: number }> {
+  if (!canTransitionDeliveryJob(ctx.jobStatus, 'IN_ROUTE')) throw new CustodyHandoffError('Job não está pronto para coleta', 409)
+  const moved = await tx
+    .update(deliveryJobs)
+    .set({ status: 'IN_ROUTE' })
+    .where(and(eq(deliveryJobs.id, ctx.jobId), eq(deliveryJobs.status, ctx.jobStatus)))
+    .returning({ id: deliveryJobs.id })
+  if (moved.length === 0) throw new CustodyHandoffError('Job mudou — recarregue', 409)
+
+  const memberships = await tx
+    .select({ taskId: deliveryJobTasks.taskId })
+    .from(deliveryJobTasks)
+    .where(and(eq(deliveryJobTasks.jobId, ctx.jobId), isNull(deliveryJobTasks.endedAt)))
+  let collected = 0
+  for (const { taskId } of memberships) {
+    const [activated] = await tx
+      .update(fulfillmentTasks)
+      .set({ status: 'ACTIVE' })
+      .where(and(eq(fulfillmentTasks.id, taskId), eq(fulfillmentTasks.status, 'READY')))
+      .returning({ id: fulfillmentTasks.id, orderId: fulfillmentTasks.orderId })
+    if (!activated) continue
+    collected += 1
+    await tx.insert(custodyHandoffs).values({
+      taskId,
+      jobId: ctx.jobId,
+      assignmentId: ctx.assignmentId,
+      policy: 'STORE_TO_DRIVER',
+      fromUserId: actor.role === 'STORE' ? actor.userId : null,
+      toUserId: ctx.driverUserId,
+      confirmationMode: ctx.mode,
+      occurredAt: now,
+    })
+    await tx.insert(fulfillmentEvents).values({
+      orderId: activated.orderId,
+      taskId,
+      jobId: ctx.jobId,
+      assignmentId: ctx.assignmentId,
+      actorRole: actor.role,
+      actorUserId: actor.userId,
+      code: 'CUSTODY_PICKED_UP',
+    })
+  }
+  // Any outstanding QR for this generation is now spent.
+  await tx.update(pickupHandoffChallenges).set({ consumedAt: now }).where(and(
+    eq(pickupHandoffChallenges.jobId, ctx.jobId),
+    eq(pickupHandoffChallenges.assignmentGeneration, ctx.assignmentId),
+    isNull(pickupHandoffChallenges.consumedAt),
+  ))
+  return { collected }
+}
+
+/** Store confirms pickup (CLICK, or QR_FALLBACK when scanning is unavailable). */
+export async function confirmJobPickup(
+  db: Db,
+  storeId: string,
+  jobId: string,
+  method: 'CLICK' | 'QR_FALLBACK',
+  actorUserId: string,
+  now: Date,
+): Promise<{ collected: number }> {
+  return db.transaction(async (tx) => {
+    const ctx = await loadJobPickupContext(tx, jobId, true)
+    if (ctx.storeId !== storeId) throw new CustodyHandoffError('Coleta não encontrada', 404)
+    if (method === 'CLICK' && ctx.mode !== 'CLICK') throw new CustodyHandoffError('Confirmação por clique indisponível para este modo', 409)
+    if (method === 'QR_FALLBACK' && ctx.mode !== 'QR') throw new CustodyHandoffError('Fallback indisponível para este modo', 409)
+    return transferJobCustody(tx, ctx, { role: 'STORE', userId: actorUserId }, now)
+  })
+}
+
+/** Driver collects directly when the effective mode is NONE. */
+export async function driverCollectJob(db: Db, driverUserId: string, jobId: string, now: Date): Promise<{ collected: number }> {
+  return db.transaction(async (tx) => {
+    const ctx = await loadJobPickupContext(tx, jobId, true)
+    if (ctx.driverUserId !== driverUserId) throw new CustodyHandoffError('Coleta não encontrada', 404)
+    if (ctx.mode !== 'NONE') throw new CustodyHandoffError('Este job exige comprovação de coleta', 409)
+    return transferJobCustody(tx, ctx, { role: 'DRIVER', userId: driverUserId }, now)
+  })
+}
+
+/** Driver consumes the Store's one-time pickup QR to collect. */
+export async function driverConsumeJobPickupQr(
+  db: Db,
+  driverUserId: string,
+  token: string,
+  secret: Uint8Array,
+  now: Date,
+): Promise<{ collected: number }> {
+  const verified = await verifyPickupQrToken(secret, token, now)
+  if (!verified) throw new CustodyHandoffError('QR inválido ou expirado', 409)
+  return db.transaction(async (tx) => {
+    const [challenge] = await tx
+      .select({ id: pickupHandoffChallenges.id, jobId: pickupHandoffChallenges.jobId, generation: pickupHandoffChallenges.assignmentGeneration, consumedAt: pickupHandoffChallenges.consumedAt })
+      .from(pickupHandoffChallenges)
+      .where(eq(pickupHandoffChallenges.id, verified.challengeId))
+      .for('update')
+      .limit(1)
+    if (!challenge || !challenge.jobId || challenge.consumedAt) throw new CustodyHandoffError('QR inválido ou expirado', 409)
+    const ctx = await loadJobPickupContext(tx, challenge.jobId, true)
+    if (ctx.driverUserId !== driverUserId) throw new CustodyHandoffError('Coleta não encontrada', 404)
+    if (ctx.mode !== 'QR' || challenge.generation !== ctx.assignmentId) throw new CustodyHandoffError('QR inválido ou expirado', 409)
+    await tx.update(pickupHandoffChallenges).set({ consumedAt: now }).where(eq(pickupHandoffChallenges.id, challenge.id))
+    return transferJobCustody(tx, ctx, { role: 'DRIVER', userId: driverUserId }, now)
   })
 }

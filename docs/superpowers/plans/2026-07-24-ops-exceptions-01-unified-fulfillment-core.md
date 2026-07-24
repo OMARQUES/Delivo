@@ -60,8 +60,8 @@ ledger commit together when task state changes).
 |------|-------|--------|--------|
 | 1 | Ledger, contracts & additive migration | DONE (`e3e84a9`) | `feat(fulfillment): add unified delivery core` |
 | 2 | Tasks + commercial projection | DONE (`6e2d6f3`) | `feat(fulfillment): derive commercial order progress` |
-| 3 | Dispatch, batches, assignments, shifts | TODO | `refactor(dispatch): use unified delivery jobs` |
-| 4 | Custody, arrival, handoff, chat, Push | TODO | `refactor(handoff): unify custody transfers` |
+| 3 | Dispatch, batches, assignments, shifts | DONE (`5a25480`) | `refactor(dispatch): use unified delivery jobs` |
+| 4 | Custody, arrival, handoff, chat, Push | IN_PROGRESS (slice 1 `8ac09e5`) | `refactor(handoff): unify custody transfers` |
 | 5 | Returns, cancellation, finance | TODO | `refactor(returns): settle fulfillment custody safely` |
 | 6 | Typed incident kernel | TODO | `refactor(incidents): add typed workflow modules` |
 | 7 | Claims, remedies, cargo damage | TODO | `refactor(ops): create remedies as normal fulfillment` |
@@ -150,6 +150,27 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
   `orders.status` `FULFILLING` write. Legacy `dispatch.service.ts`/`batch.service.ts` stay in
   place (unused by the new path) until the Phase-10 cutover + Phase-11 cleanup removes them.
   No schema change this phase (no new migration).
+
+## Phase 4 — scope notes (sliced for context safety)
+
+- **Slice 1 (DONE `8ac09e5`):** `custody-handoff.service.ts` customer-receipt policies
+  (DRIVER_TO_CUSTOMER, STORE_TO_CUSTOMER), task-scoped attempts/lock/self-confirm reusing the
+  hardened crypto; settles task custody (task→DELIVERED + custody_handoffs + fulfillment_event),
+  NOT order.status/finance. Migration 0054 (handoff_code_attempts.task_id; fulfillment_tasks
+  customer_confirm_available_at/reason).
+- **Slice 2 (DONE):** STORE_TO_DRIVER pickup policy — PIN/QR/CLICK/NONE via
+  `resolveEffectivePickupMode` + `derivePickupPin`/`signPickupQrToken`, scoped to job +
+  assignment generation. Effective mode frozen on the assignment at accept
+  (`resolveEffectivePickupModeForStore`, wired into `acceptDeliveryJob`); generation =
+  assignment id; job-scoped QR challenge; pickup moves job ASSIGNED→IN_ROUTE and each task
+  READY→ACTIVE with a STORE_TO_DRIVER custody row. Crypto gained a `JOB` pickup resource;
+  shared job machine gained `ASSIGNED→IN_ROUTE` (pickup without a separate arrival step).
+  Migration 0055 (delivery_assignments.pickup_confirmation_mode_snapshot;
+  pickup_handoff_challenges.job_id + job XOR/unique). 8 tests.
+- **Slice 3 (TODO):** DRIVER_TO_DRIVER rescue-transfer policy (rescue crypto; aligns with
+  phase 8) + push-relevance over live relations (assignment/task) instead of status lists.
+- **Deferred to phase 10 cutover:** rewiring routes off legacy pickup-handoff/handoff-completion/
+  customer-handoff, order.status DELIVERED write + finance, chat revoke-on-reassign wiring.
 
 ## Gates (Phase 11, full)
 

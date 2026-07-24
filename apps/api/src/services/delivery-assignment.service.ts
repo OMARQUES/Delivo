@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
-import type { Db } from '../db/client'
+import type { Db, DbTransaction } from '../db/client'
 import {
   deliveryAssignmentTasks,
   deliveryAssignments,
@@ -7,9 +7,12 @@ import {
   fulfillmentTasks,
   orders,
   returnObligations,
+  stores,
 } from '../db/schema'
 import { canTransitionDeliveryAssignment } from '@delivery/shared'
-import type { DeliveryAssignmentStatus, DriverAssignmentMode, DriverRequestTarget } from '@delivery/shared'
+import type { DeliveryAssignmentStatus, DriverAssignmentMode, DriverRequestTarget, PickupConfirmationMode } from '@delivery/shared'
+import { resolveEffectivePickupMode } from '../security/handoff-crypto'
+import { getPlatformSettings } from './platform-settings.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 3: delivery assignments.
@@ -94,9 +97,28 @@ export async function computeTaskPays(
 }
 
 /**
- * Open a new ACTIVE assignment generation for a job with its frozen per-task pay. Returns the
- * new assignment id. The one-active-assignment-per-job partial unique makes concurrent opens
- * fail closed at the database.
+ * Resolve the effective pickup proof mode to freeze on a new assignment generation: the
+ * Store's configured mode, raised for the general pool per the platform flag.
+ */
+export async function resolveEffectivePickupModeForStore(
+  tx: DbTransaction,
+  storeId: string,
+  assignmentMode: DriverAssignmentMode,
+): Promise<PickupConfirmationMode> {
+  const [store] = await tx.select({ mode: stores.pickupConfirmationMode }).from(stores).where(eq(stores.id, storeId)).limit(1)
+  if (!store) throw new AssignmentError('Loja não encontrada', 404)
+  const settings = await getPlatformSettings(tx)
+  return resolveEffectivePickupMode({
+    storeMode: store.mode,
+    assignmentMode,
+    generalPoolPickupProofRequired: settings.generalPoolPickupProofRequired,
+  })
+}
+
+/**
+ * Open a new ACTIVE assignment generation for a job with its frozen per-task pay and pickup
+ * mode. Returns the new assignment id. The one-active-assignment-per-job partial unique makes
+ * concurrent opens fail closed at the database.
  */
 export async function openAssignment(
   tx: Tx,
@@ -105,6 +127,7 @@ export async function openAssignment(
     driverUserId: string
     shiftId: string | null
     mode: DriverAssignmentMode
+    pickupConfirmationModeSnapshot: PickupConfirmationMode
     taskPays: readonly { taskId: string; payCents: number }[]
   },
 ): Promise<string> {
@@ -115,6 +138,7 @@ export async function openAssignment(
       driverUserId: input.driverUserId,
       shiftId: input.shiftId,
       assignmentMode: input.mode,
+      pickupConfirmationModeSnapshot: input.pickupConfirmationModeSnapshot,
       status: 'ACTIVE',
     })
     .returning({ id: deliveryAssignments.id })

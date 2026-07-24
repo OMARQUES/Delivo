@@ -6,7 +6,7 @@ import { deliveryBatches } from './batches'
 import { stores } from './stores'
 import { users } from './users'
 import { incidentFulfillmentRuns } from './incidents'
-import { fulfillmentTasks } from './fulfillment'
+import { deliveryJobs, fulfillmentTasks } from './fulfillment'
 
 // ORDER-HANDOFF-02: race-safe verification state and audit.
 // These tables never store a plaintext code, PIN, QR token, or HMAC output.
@@ -60,6 +60,8 @@ export const pickupHandoffChallenges = pgTable(
     orderId: uuid('order_id').references(() => orders.id, { onDelete: 'cascade' }),
     batchId: uuid('batch_id').references(() => deliveryBatches.id, { onDelete: 'cascade' }),
     runId: uuid('run_id').references(() => incidentFulfillmentRuns.id, { onDelete: 'cascade' }),
+    // OPS-EXCEPTIONS-01: job-scoped pickup challenge (assignmentGeneration = assignment id).
+    jobId: uuid('job_id').references(() => deliveryJobs.id, { onDelete: 'cascade' }),
     assignmentGeneration: uuid('assignment_generation').notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
@@ -67,7 +69,7 @@ export const pickupHandoffChallenges = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
   },
   (t) => [
-    check('pickup_handoff_challenges_resource_xor', sql`num_nonnulls(${t.orderId}, ${t.batchId}, ${t.runId}) = 1`),
+    check('pickup_handoff_challenges_resource_xor', sql`num_nonnulls(${t.orderId}, ${t.batchId}, ${t.runId}, ${t.jobId}) = 1`),
     uniqueIndex('pickup_handoff_challenges_active_order_unique')
       .on(t.orderId, t.assignmentGeneration)
       .where(sql`${t.consumedAt} is null and ${t.orderId} is not null`),
@@ -77,6 +79,9 @@ export const pickupHandoffChallenges = pgTable(
     uniqueIndex('pickup_handoff_challenges_active_run_unique')
       .on(t.runId, t.assignmentGeneration)
       .where(sql`${t.consumedAt} is null and ${t.runId} is not null`),
+    uniqueIndex('pickup_handoff_challenges_active_job_unique')
+      .on(t.jobId, t.assignmentGeneration)
+      .where(sql`${t.consumedAt} is null and ${t.jobId} is not null`),
     index('pickup_handoff_challenges_expiry_idx').on(t.expiresAt),
   ],
 )

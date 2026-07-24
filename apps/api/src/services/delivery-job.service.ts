@@ -11,6 +11,7 @@ import {
   loadActiveShift,
   openAssignment,
   resolveDriverEligibility,
+  resolveEffectivePickupModeForStore,
 } from './delivery-assignment.service'
 
 /**
@@ -151,12 +152,14 @@ export async function acceptDeliveryJob(db: Db, driverUserId: string, jobId: str
 
     const taskIds = await activeTaskIdsForJob(tx, jobId)
     const taskPays = await computeTaskPays(tx, taskIds, eligibility.mode, activeShift?.perDeliveryCents ?? null)
+    const pickupMode = await resolveEffectivePickupModeForStore(tx, job.storeId, eligibility.mode)
     try {
       const assignmentId = await openAssignment(tx, {
         jobId,
         driverUserId,
         shiftId: eligibility.shiftId,
         mode: eligibility.mode,
+        pickupConfirmationModeSnapshot: pickupMode,
         taskPays,
       })
       return { jobId, assignmentId }

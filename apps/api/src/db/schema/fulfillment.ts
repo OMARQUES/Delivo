@@ -223,6 +223,9 @@ export const deliveryAssignments = pgTable(
     shiftId: uuid('shift_id').references(() => driverShifts.id, { onDelete: 'restrict' }),
     status: deliveryAssignmentStatus('status').notNull().default('ACTIVE'),
     assignmentMode: driverAssignmentMode('assignment_mode'),
+    // Effective pickup proof mode frozen at accept (store setting + assignment mode + global
+    // flag). The assignment id itself is the pickup/custody generation.
+    pickupConfirmationModeSnapshot: pickupConfirmationMode('pickup_confirmation_mode_snapshot'),
     // Bounded structured reason for a non-ACTIVE closure (e.g. RELEASED_BY_DRIVER).
     closeReasonCode: text('close_reason_code'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

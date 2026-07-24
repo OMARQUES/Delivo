@@ -386,6 +386,13 @@
       "when": 1784917129867,
       "tag": "0054_uneven_crystal",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1784918362719,
+      "tag": "0055_blushing_scorpion",
+      "breakpoints": true
     }
   ]
 }

@@ -129,6 +129,10 @@ describe('delivery job state machine', () => {
     expect(canTransitionDeliveryJob('PENDING', 'ASSIGNED')).toBe(true)
   })
 
+  it('allows pickup without a separate arrival step (ASSIGNED -> IN_ROUTE)', () => {
+    expect(canTransitionDeliveryJob('ASSIGNED', 'IN_ROUTE')).toBe(true)
+  })
+
   it('returns to PENDING on refusal/expiry or release before pickup', () => {
     expect(canTransitionDeliveryJob('OFFERED', 'PENDING')).toBe(true)
     expect(canTransitionDeliveryJob('ASSIGNED', 'PENDING')).toBe(true)

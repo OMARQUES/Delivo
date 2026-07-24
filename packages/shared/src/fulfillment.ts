@@ -123,7 +123,9 @@ const FULFILLMENT_TASK_TRANSITIONS: Record<FulfillmentTaskStatus, readonly Fulfi
 const DELIVERY_JOB_TRANSITIONS: Record<DeliveryJobStatus, readonly DeliveryJobStatus[]> = {
   PENDING: ['OFFERED', 'ASSIGNED', 'CANCELLED'],
   OFFERED: ['ASSIGNED', 'PENDING', 'CANCELLED'],
-  ASSIGNED: ['AT_PICKUP', 'PENDING', 'FAILED', 'CANCELLED'],
+  // ASSIGNED → IN_ROUTE: pickup without a separate arrival step (NONE/CLICK/QR collection);
+  // AT_PICKUP is the explicit arrived-at-store gate when a flow records arrival first.
+  ASSIGNED: ['AT_PICKUP', 'IN_ROUTE', 'PENDING', 'FAILED', 'CANCELLED'],
   AT_PICKUP: ['IN_ROUTE', 'PENDING', 'FAILED', 'CANCELLED'],
   IN_ROUTE: ['COMPLETED', 'FAILED', 'CANCELLED'],
   COMPLETED: [],
