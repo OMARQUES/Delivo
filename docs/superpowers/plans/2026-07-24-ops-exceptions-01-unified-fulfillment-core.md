@@ -188,9 +188,12 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
   `recordReturnObligationLedger` (return base + pool route bonus tied to obligation+assignment,
   zero writes nothing). Idempotent via business keys. Additive alongside legacy order-scoped
   writers. Sale/commission 1×/order stays in `recordOrderLedger`. 6 api tests + shared funding test.
-- **Slice 3 (TODO):** per-task cancellation orchestration (cancel tasks without custody, open a
-  return per task in custody, invalidate jobs/offers/handoffs/chats, enqueue one commercial finance
-  op). The order-level cancellation + finance-writer wiring into live paths remains for Phase 10.
+- **Slice 3 (DONE):** `cancelOrderFulfillment` in `fulfillment-task.service.ts` — cancels
+  not-picked-up tasks directly; opens a return obligation for each ACTIVE (in-custody) task then
+  cancels it; ends memberships and cancels a job (closing its assignment + spending its pickup QR)
+  only when no active task remains, so batch jobs shared with other orders survive. The order-level
+  customer refund/settlement op + chat revocation stay order-level, wired at the phase-10 cutover.
+  5 tests. No schema change.
 
 ## Gates (Phase 11, full)
 
