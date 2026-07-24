@@ -59,7 +59,7 @@ ledger commit together when task state changes).
 | Phase | Title | Status | Commit |
 |------|-------|--------|--------|
 | 1 | Ledger, contracts & additive migration | DONE (`e3e84a9`) | `feat(fulfillment): add unified delivery core` |
-| 2 | Tasks + commercial projection | IN_PROGRESS | `feat(fulfillment): derive commercial order progress` |
+| 2 | Tasks + commercial projection | DONE (`6e2d6f3`) | `feat(fulfillment): derive commercial order progress` |
 | 3 | Dispatch, batches, assignments, shifts | TODO | `refactor(dispatch): use unified delivery jobs` |
 | 4 | Custody, arrival, handoff, chat, Push | TODO | `refactor(handoff): unify custody transfers` |
 | 5 | Returns, cancellation, finance | TODO | `refactor(returns): settle fulfillment custody safely` |
@@ -134,6 +134,22 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
   the write-path rewrites — `FULFILLING` in Phase 3 (dispatch), `NOT_FULFILLED` in the
   resolution path (Phase 5), old values dropped in the Phase-10 cleanup. Phase 2 does not
   touch the legacy status write paths, so the app stays green.
+
+## Phase 3 — scope notes
+
+- Builds the NEW core additively: `delivery-assignment.service.ts` (shared GENERAL/OWN/
+  SPECIFIC eligibility rule, frozen per-task pay [pool = order fee, shift = flat per-delivery],
+  open/close generation, `assertCanStartShift`/`assertCanEndShift` guards) and
+  `delivery-job.service.ts` (create/offer/accept/release/refuse; singleton and batch are the
+  same job; concurrency via the `users` row lock + single-winner conditional job update +
+  one-active-assignment-per-job partial unique backstop; refusal idempotent via
+  `onConflictDoNothing`). 16-test matrix incl. two concurrent accepts, accept-vs-shift,
+  batch pay-per-task, shift guards.
+- **Deferred to Phase 10 cutover:** rewiring driver/store routes off legacy dispatch/batch/
+  driver-operations onto these services, the Push/chat/pickup-snapshot side effects, and the
+  `orders.status` `FULFILLING` write. Legacy `dispatch.service.ts`/`batch.service.ts` stay in
+  place (unused by the new path) until the Phase-10 cutover + Phase-11 cleanup removes them.
+  No schema change this phase (no new migration).
 
 ## Gates (Phase 11, full)
 
