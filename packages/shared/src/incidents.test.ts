@@ -203,3 +203,19 @@ describe('redaction helpers', () => {
     expect(Object.keys(projected)).not.toContain('lng')
   })
 })
+
+describe('incident families (unified core)', () => {
+  it('maps every incident type to a family', async () => {
+    const { INCIDENT_TYPES, INCIDENT_FAMILIES, incidentFamilyForType, defaultIncidentVisibility } = await import('./incidents')
+    expect(INCIDENT_FAMILIES).toEqual(['ITEM_CLAIM', 'DELIVERY_ATTEMPT', 'ASSIGNMENT_INTERRUPTION', 'CARGO_DAMAGE', 'SAFETY'])
+    for (const type of INCIDENT_TYPES) {
+      expect(INCIDENT_FAMILIES).toContain(incidentFamilyForType(type))
+    }
+    expect(incidentFamilyForType('ITEM_MISSING')).toBe('ITEM_CLAIM')
+    expect(incidentFamilyForType('DRIVER_NO_SHOW')).toBe('ASSIGNMENT_INTERRUPTION')
+    expect(incidentFamilyForType('UNSAFE_DELIVERY')).toBe('SAFETY')
+    // Only the customer's own claim family is customer-visible.
+    expect(defaultIncidentVisibility('ITEM_CLAIM')).toBe('CUSTOMER')
+    expect(defaultIncidentVisibility('SAFETY')).toBe('INTERNAL')
+  })
+})

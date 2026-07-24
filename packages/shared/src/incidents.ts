@@ -92,6 +92,47 @@ export const DAMAGE_CATEGORIES = [
 ] as const
 export type DamageCategory = (typeof DAMAGE_CATEGORIES)[number]
 
+/**
+ * OPS-EXCEPTIONS-01 (unified core): typed incident families. Each family owns its own state in
+ * its own table — there is no universal incident state machine. Multiple incidents coexist on
+ * one order as long as they do not collide on the same task/assignment/component.
+ */
+export const INCIDENT_FAMILIES = [
+  'ITEM_CLAIM',
+  'DELIVERY_ATTEMPT',
+  'ASSIGNMENT_INTERRUPTION',
+  'CARGO_DAMAGE',
+  'SAFETY',
+] as const
+export type IncidentFamily = (typeof INCIDENT_FAMILIES)[number]
+
+/** Whether an incident is customer-facing (their own claim) or internal ops-only. */
+export const INCIDENT_VISIBILITIES = ['INTERNAL', 'CUSTOMER'] as const
+export type IncidentVisibility = (typeof INCIDENT_VISIBILITIES)[number]
+
+const INCIDENT_TYPE_FAMILY: Record<IncidentType, IncidentFamily> = {
+  ITEM_MISSING: 'ITEM_CLAIM',
+  ITEM_WRONG: 'ITEM_CLAIM',
+  ITEM_DAMAGED: 'ITEM_CLAIM',
+  CUSTOMER_UNAVAILABLE: 'DELIVERY_ATTEMPT',
+  WRONG_ADDRESS: 'DELIVERY_ATTEMPT',
+  REFUSED_PAYMENT: 'DELIVERY_ATTEMPT',
+  DRIVER_NO_SHOW: 'ASSIGNMENT_INTERRUPTION',
+  DRIVER_CANNOT_CONTINUE: 'ASSIGNMENT_INTERRUPTION',
+  GOODS_DAMAGED_IN_TRANSIT: 'CARGO_DAMAGE',
+  UNSAFE_DELIVERY: 'SAFETY',
+}
+
+/** The family that owns a given incident type. */
+export function incidentFamilyForType(type: IncidentType): IncidentFamily {
+  return INCIDENT_TYPE_FAMILY[type]
+}
+
+/** ITEM_CLAIM is the customer's own claim (customer-visible); every other family is internal. */
+export function defaultIncidentVisibility(family: IncidentFamily): IncidentVisibility {
+  return family === 'ITEM_CLAIM' ? 'CUSTOMER' : 'INTERNAL'
+}
+
 export const FULFILLMENT_RUN_KINDS = ['CORRECTIVE', 'RESCUE'] as const
 export type FulfillmentRunKind = (typeof FULFILLMENT_RUN_KINDS)[number]
 

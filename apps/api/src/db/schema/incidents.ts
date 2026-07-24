@@ -10,11 +10,13 @@ import {
   FULFILLMENT_LEG_STATUSES,
   FULFILLMENT_RUN_KINDS,
   FULFILLMENT_RUN_STATUSES,
+  INCIDENT_FAMILIES,
   INCIDENT_ORIGIN_ROLES,
   INCIDENT_OUTCOMES,
   INCIDENT_RESPONSIBILITIES,
   INCIDENT_STATES,
   INCIDENT_TYPES,
+  INCIDENT_VISIBILITIES,
   LOCATION_PROOF_PURPOSES,
   RECOVERY_MODES,
   RECOVERY_PICKUP_MODES,
@@ -25,6 +27,7 @@ import { customerAddresses, driverRequestTarget, orderItemOptions, orderItems, o
 import { stores } from './stores'
 import { users } from './users'
 import { pickupConfirmationMode } from './handoff-enums'
+import { deliveryAssignments, fulfillmentTasks } from './fulfillment'
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -482,5 +485,75 @@ export const incidentEvidenceAudit = pgTable(
     index('incident_evidence_audit_evidence_idx').on(t.evidenceId),
     index('incident_evidence_audit_incident_idx').on(t.incidentId),
     index('incident_evidence_audit_purge_at_idx').on(t.purgeAt),
+  ],
+)
+
+// ---------------------------------------------------------------------------
+// OPS-EXCEPTIONS-01 unified core: typed incident envelope (multi per order).
+//
+// A fresh envelope, distinct from the legacy one-active-per-order order_incidents. Multiple
+// incidents coexist on an order; a partial unique on conflict_key (while open) blocks a second
+// incident that collides on the same family+resource (task/assignment/component). No universal
+// state machine — each family keeps its own state in its own table (phases 7-9).
+// ---------------------------------------------------------------------------
+
+export const incidentFamily = pgEnum('incident_family', INCIDENT_FAMILIES)
+export const incidentVisibility = pgEnum('incident_visibility', INCIDENT_VISIBILITIES)
+
+export const fulfillmentIncidents = pgTable(
+  'fulfillment_incidents',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'restrict' }),
+    affectedTaskId: uuid('affected_task_id').references(() => fulfillmentTasks.id, { onDelete: 'set null' }),
+    affectedAssignmentId: uuid('affected_assignment_id').references(() => deliveryAssignments.id, { onDelete: 'set null' }),
+    storeId: uuid('store_id').notNull().references(() => stores.id, { onDelete: 'restrict' }),
+    customerId: uuid('customer_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    family: incidentFamily('family').notNull(),
+    type: incidentType('type').notNull(),
+    originRole: incidentOriginRole('origin_role').notNull(),
+    originUserId: uuid('origin_user_id').references(() => users.id, { onDelete: 'set null' }),
+    visibility: incidentVisibility('visibility').notNull().default('INTERNAL'),
+    // Family+resource conflict key (e.g. `ITEM_CLAIM:<taskItemId>`); one open incident per key.
+    conflictKey: text('conflict_key').notNull(),
+    holdsStoreProceeds: boolean('holds_store_proceeds').notNull().default(false),
+    currentDeadlineAt: timestamp('current_deadline_at', { withTimezone: true }),
+    publicReasonCode: text('public_reason_code'),
+    privateNote: text('private_note'),
+    outcome: incidentOutcome('outcome'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (t) => [
+    // At most one OPEN incident per conflict resource; closed history is unbounded.
+    uniqueIndex('fulfillment_incidents_conflict_open_unique').on(t.conflictKey).where(sql`${t.closedAt} is null`),
+    index('fulfillment_incidents_order_idx').on(t.orderId, t.createdAt),
+    index('fulfillment_incidents_store_family_idx').on(t.storeId, t.family),
+    index('fulfillment_incidents_task_idx').on(t.affectedTaskId).where(sql`${t.affectedTaskId} is not null`),
+    index('fulfillment_incidents_deadline_idx').on(t.currentDeadlineAt).where(sql`${t.closedAt} is null`),
+    // A terminal outcome exists exactly when the incident is closed.
+    check('fulfillment_incidents_outcome_coherent', sql`(${t.outcome} is null) = (${t.closedAt} is null)`),
+    check('fulfillment_incidents_public_reason_bounded', sql`${t.publicReasonCode} is null or char_length(${t.publicReasonCode}) <= 64`),
+    check('fulfillment_incidents_private_note_bounded', sql`${t.privateNote} is null or char_length(${t.privateNote}) <= 1000`),
+  ],
+)
+
+export const fulfillmentIncidentEvents = pgTable(
+  'fulfillment_incident_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull().references(() => fulfillmentIncidents.id, { onDelete: 'cascade' }),
+    orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'restrict' }),
+    actorRole: incidentOriginRole('actor_role').notNull(),
+    actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    code: text('code').notNull(),
+    requestKey: text('request_key').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('fulfillment_incident_events_incident_idx').on(t.incidentId, t.createdAt),
+    uniqueIndex('fulfillment_incident_events_request_key_unique').on(t.incidentId, t.requestKey),
+    check('fulfillment_incident_events_code_bounded', sql`char_length(${t.code}) <= 64`),
   ],
 )

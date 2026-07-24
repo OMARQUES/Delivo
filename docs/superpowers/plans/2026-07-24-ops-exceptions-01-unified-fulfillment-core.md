@@ -63,7 +63,7 @@ ledger commit together when task state changes).
 | 3 | Dispatch, batches, assignments, shifts | DONE (`5a25480`) | `refactor(dispatch): use unified delivery jobs` |
 | 4 | Custody, arrival, handoff, chat, Push | DONE core (`8ac09e5`,`4a1fcad`); DRIVER_TO_DRIVER→P8, push→P10 | `refactor(handoff): unify custody transfers` |
 | 5 | Returns, cancellation, finance | DONE (`c88cec5`,`4664042`,`353c3a3`) | `refactor(returns): settle fulfillment custody safely` |
-| 6 | Typed incident kernel | IN_PROGRESS (slice 1) | `refactor(incidents): add typed workflow modules` |
+| 6 | Typed incident kernel | DONE (`8002907` + envelope/kernel) | `refactor(incidents): add typed workflow modules` |
 | 7 | Claims, remedies, cargo damage | TODO | `refactor(ops): create remedies as normal fulfillment` |
 | 8 | Attempts, no-show, interruption, rescue, safety | TODO | `refactor(rescue): transfer existing fulfillment tasks` |
 | 9 | Address change multi-task | TODO | `refactor(routes): scope address changes per fulfillment` |
@@ -203,12 +203,20 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
   `cancelDeadline`, `failDeadline` (release-for-retry or dead-letter at the attempt budget). A
   crashed worker's lease expires and the row is reclaimed. 8 tests incl. two-worker disjoint claim
   and crash/retry. No schema change (`workflow_deadlines` from phase 1).
-- **Slice 2+ (TODO):** the incident envelope (add `affectedTaskId`/family/visibility to
-  `order_incidents`, or a new task-scoped envelope) + the kernel primitives (auth/tenant, lock
-  ordering, request idempotency, immutable events, capabilities, close/outcome, evidence/location
-  integration) + per-family tables/handlers (item claims, delivery attempts, assignment
-  interruption/no-show, cargo damage, safety). Multiple independent incidents coexist; conflicts on
-  the same task/assignment/component fail atomically.
+- **Slice 2 (DONE):** a NEW envelope `fulfillment_incidents` + `fulfillment_incident_events`
+  (migration 0057), distinct from the legacy one-active-per-order `order_incidents` so multiple
+  incidents coexist. Kernel `fulfillment-incident.service.ts`: `openFulfillmentIncident`
+  (idempotent, conflict-atomic via a `conflict_key` partial-unique — one open incident per
+  family+resource, others coexist), `recordFulfillmentIncidentEvent` (idempotent per request key),
+  `transitionFulfillmentIncident`, `closeFulfillmentIncident` (outcome frees the key), and
+  `assertIncidentTenant` (backend auth/tenant + customer visibility). Shared: `INCIDENT_FAMILIES`,
+  `INCIDENT_VISIBILITIES`, `incidentFamilyForType`, `defaultIncidentVisibility`. Reuses the legacy
+  kernel's savepoint-idempotency helpers. 7 tests.
+- **Per-family DATA tables + handlers deferred to consuming phases (additive-first):** item
+  claims/cargo damage/remedies (Phase 7); delivery attempts/assignment interruption/safety
+  (Phase 8); address change (Phase 9). Each creates its own family table + registers its handler
+  and specific state — the kernel has no universal state machine. Evidence/location integration
+  reuses the existing minimized stores when those families land.
 
 ## Gates (Phase 11, full)
 
