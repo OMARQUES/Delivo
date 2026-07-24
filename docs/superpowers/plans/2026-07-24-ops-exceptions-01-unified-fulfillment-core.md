@@ -61,8 +61,8 @@ ledger commit together when task state changes).
 | 1 | Ledger, contracts & additive migration | DONE (`e3e84a9`) | `feat(fulfillment): add unified delivery core` |
 | 2 | Tasks + commercial projection | DONE (`6e2d6f3`) | `feat(fulfillment): derive commercial order progress` |
 | 3 | Dispatch, batches, assignments, shifts | DONE (`5a25480`) | `refactor(dispatch): use unified delivery jobs` |
-| 4 | Custody, arrival, handoff, chat, Push | IN_PROGRESS (slice 1 `8ac09e5`) | `refactor(handoff): unify custody transfers` |
-| 5 | Returns, cancellation, finance | TODO | `refactor(returns): settle fulfillment custody safely` |
+| 4 | Custody, arrival, handoff, chat, Push | DONE core (`8ac09e5`,`4a1fcad`); DRIVER_TO_DRIVER→P8, push→P10 | `refactor(handoff): unify custody transfers` |
+| 5 | Returns, cancellation, finance | IN_PROGRESS (slice 1) | `refactor(returns): settle fulfillment custody safely` |
 | 6 | Typed incident kernel | TODO | `refactor(incidents): add typed workflow modules` |
 | 7 | Claims, remedies, cargo damage | TODO | `refactor(ops): create remedies as normal fulfillment` |
 | 8 | Attempts, no-show, interruption, rescue, safety | TODO | `refactor(rescue): transfer existing fulfillment tasks` |
@@ -167,10 +167,27 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
   shared job machine gained `ASSIGNED→IN_ROUTE` (pickup without a separate arrival step).
   Migration 0055 (delivery_assignments.pickup_confirmation_mode_snapshot;
   pickup_handoff_challenges.job_id + job XOR/unique). 8 tests.
-- **Slice 3 (TODO):** DRIVER_TO_DRIVER rescue-transfer policy (rescue crypto; aligns with
-  phase 8) + push-relevance over live relations (assignment/task) instead of status lists.
+- **Slice 3 (FOLDED, user decision 2026-07-24):** DRIVER_TO_DRIVER rescue-transfer policy is
+  built inside **Phase 8** (where the rescue job/return flow that uses it lives, avoiding
+  rework); push-relevance-over-live-relations lands at the **Phase-10 cutover** (where Push
+  wiring is rewired). Phase 4's custody engine is considered done for the normal lifecycle.
 - **Deferred to phase 10 cutover:** rewiring routes off legacy pickup-handoff/handoff-completion/
   customer-handoff, order.status DELIVERED write + finance, chat revoke-on-reassign wiring.
+
+## Phase 5 — scope notes (sliced)
+
+- **Slice 1 (DONE):** first-class task return obligations in `return-obligation.service.ts`
+  (additive, alongside the legacy order-scoped writer until cutover): `createTaskReturnObligation`
+  (idempotent per task+assignment; immutable compensation snapshot from the assignment's frozen
+  per-task pay — pool base+route-bonus, shift base only), `driverDeclareReturn`, `confirmReturn`,
+  `waiveReturn`. Store confirmation/waiver closes custody (one-open-per-task DB invariant). 7 tests.
+- **Slice 2 (TODO):** ledger additive columns (`fulfillmentTaskId`, `deliveryAssignmentId`,
+  `returnObligationId`, funding source) + finance rewrite (sale/commission 1×/order; Driver pay
+  1×/assignment-task; remedy/rescue debited to Store; return/half-fee tied to obligation/
+  assignment; address-change refusal/timeout = zero delivery + zero return); per-task cancellation
+  (cancel tasks without custody, open a return per task in custody, invalidate jobs/offers/handoffs/
+  chats, enqueue one commercial finance op). The order-level cancellation + finance cutover wiring
+  itself remains for Phase 10.
 
 ## Gates (Phase 11, full)
 
