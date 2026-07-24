@@ -1,5 +1,10 @@
 # First-class Order and Delivery Incidents Implementation Plan
 
+> **SUPERSEDED (2026-07-24) — historical.** The parallel corrective/rescue engine this
+> plan produced is being replaced by the single fulfillment core in
+> [`2026-07-24-ops-exceptions-01-unified-fulfillment-core.md`](2026-07-24-ops-exceptions-01-unified-fulfillment-core.md)
+> (`OPS-EXCEPTIONS-01`). Kept for provenance; do not execute.
+
 > **For implementation agents:** execute inline in the primary agent only. Never
 > create or use subagents. Read this complete plan before editing. Follow TDD,
 > review every diff, run the focused gate, and commit each completed task before

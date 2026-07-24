@@ -1,5 +1,11 @@
 # First-class corrective Driver flow implementation plan
 
+> **SUPERSEDED (2026-07-24) — historical.** `OPS-EXCEPTIONS-COR-01` is subsumed by the
+> unified fulfillment core in
+> [`2026-07-24-ops-exceptions-01-unified-fulfillment-core.md`](2026-07-24-ops-exceptions-01-unified-fulfillment-core.md).
+> A correction is now a normal `FulfillmentTask`, not a `CORRECTIVE` run with adapters.
+> Kept for provenance; do not execute.
+
 > Execute inline with `superpowers:executing-plans`; repository policy forbids subagents.
 
 **Goal:** make `CORRECTIVE` fulfillment runs follow the same secure operational phases as

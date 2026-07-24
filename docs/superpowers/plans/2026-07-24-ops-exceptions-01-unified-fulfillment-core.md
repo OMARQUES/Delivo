@@ -1,0 +1,121 @@
+# OPS-EXCEPTIONS-01 — Unified fulfillment core (execution plan)
+
+**Branch:** `ops-exceptions-01` (created in place from `main`; preserves the user's
+uncommitted working-tree changes — no worktree, no stash, no staging of foreign files).
+
+**Source spec:** the full OPS-EXCEPTIONS-01 brief supplied by the user (mirrored in
+`docs/tasks.md` under `OPS-EXCEPTIONS-01`). This file is the *execution* plan derived
+from it, plus the decisions and running ledger so a fresh session can resume mid-work.
+
+## Goal
+
+Replace the parallel corrective/rescue engines with a single fulfillment core:
+
+```
+Order
+ └─ FulfillmentTask 1..N        manifest + promised destination
+      └─ DeliveryJob 0..N       pickup/route grouping 1..N tasks of one Store
+           └─ DeliveryAssignment 0..N   immutable Driver+shift+pay generation
+                └─ CustodyHandoff / ReturnObligation
+```
+
+Corrections and rescues become *normal tasks/jobs* — never special `CORRECTION_RUN` /
+`RESCUE_RUN` flows. Incidents decide policy; they never re-implement dispatch, pickup,
+handoff, return, chat, or finance.
+
+## Execution decisions (locked)
+
+1. **Migration sequencing — additive first, drop last.** Chosen over plan-literal
+   "drop in Phase 1" because ~47 files (68 `delivery_batches`/`batchId`, 39 fulfillment
+   runs, 18 `activeRecoveryRunId`, …) reference the models to be removed. Dropping schema
+   defs in Phase 1 would stop ~25 source files compiling, so *no* phase could run tests
+   until Phases 3–10 finished — incompatible with phase-by-phase, context-safe execution.
+   - Phase 1 migration is **purely additive**: new fulfillment tables + new nullable
+     columns/FKs on existing tables. Old tables/columns stay, unused.
+   - Each phase rewrites its services onto the new tables (TDD, build green after each).
+   - A **final cleanup migration** (Phase 10) drops every old model + removes old schema
+     defs. End state is identical to the literal plan: no old models, no adapters, no
+     feature flags, no dual-read/write, no backfill. The retained-but-dead old tables in
+     between are *not* dual-write — each service flips to new tables in its own phase.
+2. **OrderStatus reshape deferred to Phase 2.** The target `OrderStatus`
+   (`… READY | FULFILLING | DELIVERED | NOT_FULFILLED | CANCELLED`) renames the current
+   `AWAITING_DRIVER | OUT_FOR_DELIVERY | DELIVERY_FAILED`. That is a destructive enum
+   change tied to commercial projection, so it lands in Phase 2 (order-progress), not
+   Phase 1. Phase 1 only introduces the *new* fulfillment enums.
+3. **No subagents** (repo rule `.claude/rules/no-subagents.md`): all work inline.
+4. **TDD** for every unit; **verification-before-completion** before each commit.
+
+## Invariants (DB-enforced, from the spec)
+
+- one active assignment per job; one active job per task; one open return per task;
+- one accepted address change per task; one active operational family per task;
+- manifest always tied to the same order.
+
+## Phase ledger
+
+Status keys: TODO / IN_PROGRESS / DONE. Update as each phase lands (code + migration +
+ledger commit together when task state changes).
+
+| Phase | Title | Status | Commit |
+|------|-------|--------|--------|
+| 1 | Ledger, contracts & additive migration | IN_PROGRESS | `feat(fulfillment): add unified delivery core` |
+| 2 | Tasks + commercial projection | TODO | `feat(fulfillment): derive commercial order progress` |
+| 3 | Dispatch, batches, assignments, shifts | TODO | `refactor(dispatch): use unified delivery jobs` |
+| 4 | Custody, arrival, handoff, chat, Push | TODO | `refactor(handoff): unify custody transfers` |
+| 5 | Returns, cancellation, finance | TODO | `refactor(returns): settle fulfillment custody safely` |
+| 6 | Typed incident kernel | TODO | `refactor(incidents): add typed workflow modules` |
+| 7 | Claims, remedies, cargo damage | TODO | `refactor(ops): create remedies as normal fulfillment` |
+| 8 | Attempts, no-show, interruption, rescue, safety | TODO | `refactor(rescue): transfer existing fulfillment tasks` |
+| 9 | Address change multi-task | TODO | `refactor(routes): scope address changes per fulfillment` |
+| 10 | API/UI cutover + destructive drop migration | TODO | `refactor(ui): unify fulfillment operations` |
+| 11 | Hardening, migration-from-zero, evidence, close | TODO | ledger only |
+
+## Phase 1 — checklist (current)
+
+**Additive-first scope refinement (consequence of decision #1):** because each phase now
+gets its own additive migration, Phase 1 creates only the *core interlocking* new tables
+(below). The incident-family tables (`incident_item_claims`,
+`incident_delivery_attempts`, `incident_assignment_interruptions`,
+`incident_cargo_damage`, `incident_safety_reports`, `incident_remedies`) and the
+address-change tables land in their consuming phases (6–9), whose service design fixes
+their exact shape. Likewise the additive *alters* to existing tables move to the phase
+that first reads them: `order_communications.deliveryAssignmentId` (Phase 4);
+`ledger_entries` fulfillment/assignment/return FKs + funding source and
+`return_evidence.returnObligationId` (Phase 5); `order_incidents` envelope
+(`affectedTaskId`, family, visibility) (Phase 6); handoff attempt/challenge task/job/
+generation FKs (Phase 4). This keeps every migration additive and every phase green.
+
+Phase-1 core tables: `fulfillment_tasks`, `fulfillment_task_items`, `delivery_jobs`,
+`delivery_job_tasks`, `delivery_assignments`, `delivery_assignment_tasks`,
+`delivery_job_refusals`, `fulfillment_events`, `custody_handoffs`, `return_obligations`,
+`workflow_deadlines`.
+
+Files: create `packages/shared/src/fulfillment.ts` (+ test), create
+`apps/api/src/db/schema/fulfillment.ts`; one additive migration.
+
+1. `docs/tasks.md`: `OPS-EXCEPTIONS-01` → IN_PROGRESS; `OPS-EXCEPTIONS-COR-01` →
+   SUPERSEDED (evidence preserved).
+2. Mark old specs/plans historical/superseded.
+3. RED: shared contract tests — new enums, transition maps, guards, DB-invariant intent.
+4. GREEN: `fulfillment.ts` (FulfillmentTaskStatus, DeliveryJobStatus,
+   DeliveryAssignmentStatus, PickupSource + transitions/guards); export from index.
+5. `db/schema/fulfillment.ts`: fulfillment_tasks, fulfillment_task_items, delivery_jobs,
+   delivery_job_tasks, delivery_assignments, delivery_assignment_tasks,
+   delivery_job_refusals, fulfillment_events, custody_handoffs, return_obligations,
+   workflow_deadlines, incident_item_claims, incident_delivery_attempts,
+   incident_assignment_interruptions, incident_cargo_damage, incident_safety_reports,
+   incident_remedies, fulfillment_address_change_requests,
+   fulfillment_address_change_tasks — with FKs, checks, partial uniques for the invariants.
+6. Additive alters: `order_incidents.affectedTaskId` + envelope fields; ledger gains
+   `fulfillmentTaskId`, `deliveryAssignmentId`, `returnObligationId`, funding source;
+   claims/handoff/return-evidence/communications FKs to new tables — all **nullable**,
+   old columns retained.
+7. `drizzle-kit generate` → additive-only migration (0052).
+8. Migration-from-zero on a disposable local DB; rerun = no-op; run schema/invariant tests.
+9. Commit `feat(fulfillment): add unified delivery core`.
+
+## Gates (Phase 11, full)
+
+`pnpm --filter @delivery/{shared,api,web,driver} test`, `pnpm typecheck`, `pnpm lint`,
+`pnpm test`, `pnpm build`, staging builds, `wrangler deploy --env staging --dry-run`,
+`git diff --check`, `git status --short`, migration-from-zero twice, scan for old symbols.

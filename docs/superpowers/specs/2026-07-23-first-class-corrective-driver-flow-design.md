@@ -1,5 +1,10 @@
 # First-class corrective Driver flow
 
+> **SUPERSEDED (2026-07-24) — historical.** Design absorbed into the unified fulfillment
+> core (`OPS-EXCEPTIONS-01`); see
+> [`../plans/2026-07-24-ops-exceptions-01-unified-fulfillment-core.md`](../plans/2026-07-24-ops-exceptions-01-unified-fulfillment-core.md).
+> Kept for provenance.
+
 ## Problem
 
 `OPS-EXCEPTIONS-01` can create a Store-funded corrective delivery without creating a
