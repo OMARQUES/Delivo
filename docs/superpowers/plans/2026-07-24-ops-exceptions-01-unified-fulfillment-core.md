@@ -62,8 +62,8 @@ ledger commit together when task state changes).
 | 2 | Tasks + commercial projection | DONE (`6e2d6f3`) | `feat(fulfillment): derive commercial order progress` |
 | 3 | Dispatch, batches, assignments, shifts | DONE (`5a25480`) | `refactor(dispatch): use unified delivery jobs` |
 | 4 | Custody, arrival, handoff, chat, Push | DONE core (`8ac09e5`,`4a1fcad`); DRIVER_TO_DRIVER→P8, push→P10 | `refactor(handoff): unify custody transfers` |
-| 5 | Returns, cancellation, finance | IN_PROGRESS (slice 1) | `refactor(returns): settle fulfillment custody safely` |
-| 6 | Typed incident kernel | TODO | `refactor(incidents): add typed workflow modules` |
+| 5 | Returns, cancellation, finance | DONE (`c88cec5`,`4664042`,`353c3a3`) | `refactor(returns): settle fulfillment custody safely` |
+| 6 | Typed incident kernel | IN_PROGRESS (slice 1) | `refactor(incidents): add typed workflow modules` |
 | 7 | Claims, remedies, cargo damage | TODO | `refactor(ops): create remedies as normal fulfillment` |
 | 8 | Attempts, no-show, interruption, rescue, safety | TODO | `refactor(rescue): transfer existing fulfillment tasks` |
 | 9 | Address change multi-task | TODO | `refactor(routes): scope address changes per fulfillment` |
@@ -194,6 +194,21 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
   only when no active task remains, so batch jobs shared with other orders survive. The order-level
   customer refund/settlement op + chat revocation stay order-level, wired at the phase-10 cutover.
   5 tests. No schema change.
+
+## Phase 6 — scope notes (sliced)
+
+- **Slice 1 (DONE):** `workflow-deadline.service.ts` — the shared deadline/lease/cron kernel over
+  `workflow_deadlines`: `scheduleDeadline` (idempotent by business key), `claimDueDeadlines`
+  (bounded batch, `FOR UPDATE SKIP LOCKED`, bumps attempt + lease), `completeDeadline`,
+  `cancelDeadline`, `failDeadline` (release-for-retry or dead-letter at the attempt budget). A
+  crashed worker's lease expires and the row is reclaimed. 8 tests incl. two-worker disjoint claim
+  and crash/retry. No schema change (`workflow_deadlines` from phase 1).
+- **Slice 2+ (TODO):** the incident envelope (add `affectedTaskId`/family/visibility to
+  `order_incidents`, or a new task-scoped envelope) + the kernel primitives (auth/tenant, lock
+  ordering, request idempotency, immutable events, capabilities, close/outcome, evidence/location
+  integration) + per-family tables/handlers (item claims, delivery attempts, assignment
+  interruption/no-show, cargo damage, safety). Multiple independent incidents coexist; conflicts on
+  the same task/assignment/component fail atomically.
 
 ## Gates (Phase 11, full)
 
