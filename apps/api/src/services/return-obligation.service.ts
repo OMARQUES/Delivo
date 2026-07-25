@@ -77,6 +77,8 @@ export type CreateTaskReturnObligationInput = {
   assignmentId: string
   reason: ReturnReason
   now: Date
+  /** Interrupted-driver returns (no-show/cannot-continue/unsafe) pay zero for the return trip. */
+  zeroPay?: boolean
 }
 
 /**
@@ -106,9 +108,9 @@ export async function createTaskReturnObligation(tx: Db | DbTransaction, input: 
     .limit(1)
 
   const mode: ReturnCompensationMode = assignment.mode
-  const basePayCents = Math.max(0, pay?.payCents ?? 0)
+  const basePayCents = input.zeroPay ? 0 : Math.max(0, pay?.payCents ?? 0)
   const settings = await getPlatformSettings(tx)
-  const bonusPercent = mode === 'GENERAL_POOL' ? settings.returnRouteBonusPercent : 0
+  const bonusPercent = !input.zeroPay && mode === 'GENERAL_POOL' ? settings.returnRouteBonusPercent : 0
   const bonusCents = Math.round((basePayCents * bonusPercent) / 100)
   const totalPayCents = basePayCents + bonusCents
 

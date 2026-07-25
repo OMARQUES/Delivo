@@ -414,6 +414,13 @@
       "when": 1784937284108,
       "tag": "0058_bored_doomsday",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1784939013531,
+      "tag": "0059_omniscient_lord_tyger",
+      "breakpoints": true
     }
   ]
 }

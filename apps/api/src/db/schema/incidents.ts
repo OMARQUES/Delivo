@@ -27,7 +27,7 @@ import { customerAddresses, driverRequestTarget, orderItemOptions, orderItems, o
 import { stores } from './stores'
 import { users } from './users'
 import { pickupConfirmationMode } from './handoff-enums'
-import { deliveryAssignments, fulfillmentTaskItems, fulfillmentTasks } from './fulfillment'
+import { deliveryAssignments, fulfillmentTaskItems, fulfillmentTasks, workflowDeadlines } from './fulfillment'
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -641,5 +641,46 @@ export const incidentCargoDamage = pgTable(
     uniqueIndex('incident_cargo_damage_incident_unique').on(t.incidentId),
     index('incident_cargo_damage_task_idx').on(t.taskId),
     check('incident_cargo_damage_refund_valid', sql`${t.refundCents} is null or ${t.refundCents} >= 0`),
+  ],
+)
+
+// ---------------------------------------------------------------------------
+// OPS-EXCEPTIONS-01 phase 8: delivery-attempt and safety family tables.
+// ---------------------------------------------------------------------------
+
+export const incidentAttemptResolution = pgEnum('incident_attempt_resolution', ['RESUMED', 'FAILED'])
+
+export const incidentDeliveryAttempts = pgTable(
+  'incident_delivery_attempts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull().references(() => fulfillmentIncidents.id, { onDelete: 'cascade' }),
+    taskId: uuid('task_id').notNull().references(() => fulfillmentTasks.id, { onDelete: 'restrict' }),
+    assignmentId: uuid('assignment_id').references(() => deliveryAssignments.id, { onDelete: 'set null' }),
+    reason: incidentType('reason').notNull(),
+    contactDeadlineId: uuid('contact_deadline_id').references(() => workflowDeadlines.id, { onDelete: 'set null' }),
+    resolution: incidentAttemptResolution('resolution'),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex('incident_delivery_attempts_incident_unique').on(t.incidentId),
+    index('incident_delivery_attempts_task_idx').on(t.taskId),
+  ],
+)
+
+export const incidentSafetyReports = pgTable(
+  'incident_safety_reports',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull().references(() => fulfillmentIncidents.id, { onDelete: 'cascade' }),
+    taskId: uuid('task_id').notNull().references(() => fulfillmentTasks.id, { onDelete: 'restrict' }),
+    assignmentId: uuid('assignment_id').references(() => deliveryAssignments.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('incident_safety_reports_incident_unique').on(t.incidentId),
+    index('incident_safety_reports_task_idx').on(t.taskId),
   ],
 )

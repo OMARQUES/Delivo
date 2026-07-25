@@ -1,0 +1,119 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { eq } from 'drizzle-orm'
+import {
+  closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
+} from './helpers/test-db'
+import {
+  deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
+  fulfillmentIncidents, fulfillmentTasks, incidentDeliveryAttempts, orders, returnObligations, workflowDeadlines,
+} from '../src/db/schema'
+import {
+  failDeliveryAttempt, reportDeliveryAttempt, reportUnsafeDelivery, resumeDeliveryAttempt,
+} from '../src/services/fulfillment-delivery-attempt.service'
+
+beforeAll(migrateTestDb)
+beforeEach(truncateAll)
+afterAll(closeTestDb)
+
+let storeId: string
+let customerId: string
+let driverId: string
+let orderId: string
+let taskId: string
+let jobId: string
+let assignmentId: string
+
+beforeEach(async () => {
+  const store = await createActiveStoreTestFixture({
+    name: 'Loja', slug: `loja-${crypto.randomUUID().slice(0, 8)}`, category: 'RESTAURANTE', phone: '11999999999',
+    city: 'São Paulo', addressText: 'Rua 1', lat: -23.5, lng: -46.6,
+    owner: { name: 'Dono', email: `owner-${crypto.randomUUID()}@t.local` },
+  })
+  storeId = store.id
+  customerId = (await createVerifiedTestUser({ name: 'Cliente', email: `c-${crypto.randomUUID()}@t.local`, role: 'CUSTOMER' })).id
+  driverId = (await createVerifiedTestUser({ name: 'Entregador', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })).id
+  const [order] = await testDb.insert(orders).values({
+    storeId, customerId, fulfillment: 'DELIVERY', paymentMethod: 'PIX_ONLINE',
+    subtotalCents: 2000, deliveryFeeCents: 500, totalCents: 2500, status: 'READY',
+    addressText: 'Rua Cliente', addressLat: -23.4, addressLng: -46.5, idempotencyKey: crypto.randomUUID(),
+  }).returning()
+  orderId = order!.id
+  const [task] = await testDb.insert(fulfillmentTasks).values({
+    orderId, storeId, customerId, fulfillment: 'DELIVERY', origin: 'ORIGINAL', status: 'ACTIVE',
+    destAddressText: 'Rua Cliente', destLat: -23.4, destLng: -46.5,
+  }).returning()
+  taskId = task!.id
+  const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'IN_ROUTE' }).returning()
+  jobId = job!.id
+  await testDb.insert(deliveryJobTasks).values({ jobId, taskId })
+  const [assignment] = await testDb.insert(deliveryAssignments).values({ jobId, driverUserId: driverId, status: 'ACTIVE', assignmentMode: 'GENERAL_POOL' }).returning()
+  assignmentId = assignment!.id
+  await testDb.insert(deliveryAssignmentTasks).values({ assignmentId, taskId, payCents: 500 })
+})
+
+const loc = () => ({ lat: -23.4, lng: -46.5, accuracyM: 10, sampleTimestamp: new Date().toISOString() })
+const report = (reason: 'CUSTOMER_UNAVAILABLE' | 'WRONG_ADDRESS' | 'REFUSED_PAYMENT') =>
+  reportDeliveryAttempt(testDb, { taskId, driverUserId: driverId, reason, location: loc(), requestKey: crypto.randomUUID(), now: new Date(), enforced: false })
+const taskStatus = async () => (await testDb.select({ s: fulfillmentTasks.status }).from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId)))[0]!.s
+
+describe('reportDeliveryAttempt', () => {
+  it('CUSTOMER_UNAVAILABLE opens a contact window with a scheduled deadline; task stays ACTIVE', async () => {
+    const { incidentId, outcome } = await report('CUSTOMER_UNAVAILABLE')
+    expect(outcome).toBe('CONTACT_WINDOW')
+    const [attempt] = await testDb.select().from(incidentDeliveryAttempts).where(eq(incidentDeliveryAttempts.incidentId, incidentId))
+    expect(attempt!.contactDeadlineId).not.toBeNull()
+    const [deadline] = await testDb.select().from(workflowDeadlines).where(eq(workflowDeadlines.id, attempt!.contactDeadlineId!))
+    expect(deadline!.handlerKind).toBe('DELIVERY_CONTACT')
+    expect(await taskStatus()).toBe('ACTIVE')
+  })
+
+  it('rejects an attempt from a driver who is not the custody holder', async () => {
+    const other = (await createVerifiedTestUser({ name: 'Outro', email: `o-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })).id
+    await expect(reportDeliveryAttempt(testDb, { taskId, driverUserId: other, reason: 'CUSTOMER_UNAVAILABLE', location: loc(), requestKey: crypto.randomUUID(), now: new Date(), enforced: false })).rejects.toThrow()
+  })
+
+  it('REFUSED_PAYMENT fails and returns immediately with no contact window', async () => {
+    const { outcome, incidentId } = await report('REFUSED_PAYMENT')
+    expect(outcome).toBe('FAILED')
+    expect(await taskStatus()).toBe('AWAITING_RETURN')
+    const [ret] = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
+    expect(ret!.status).toBe('OPEN')
+    const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
+    expect(inc!.outcome).toBe('RETURNED')
+  })
+})
+
+describe('resume / fail', () => {
+  it('resume closes the attempt and keeps the task deliverable', async () => {
+    const { incidentId } = await report('CUSTOMER_UNAVAILABLE')
+    await resumeDeliveryAttempt(testDb, { incidentId, driverUserId: driverId, now: new Date() })
+    const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
+    expect(inc!.outcome).toBe('RELEASED')
+    expect(await taskStatus()).toBe('ACTIVE')
+  })
+
+  it('fail moves the task to AWAITING_RETURN and opens a paid return', async () => {
+    const { incidentId } = await report('WRONG_ADDRESS')
+    await failDeliveryAttempt(testDb, { incidentId, now: new Date() })
+    expect(await taskStatus()).toBe('AWAITING_RETURN')
+    const [ret] = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
+    expect(ret!.status).toBe('OPEN')
+    expect(ret!.totalPayCents).toBeGreaterThan(0) // customer-fault attempt: return trip is paid
+  })
+})
+
+describe('reportUnsafeDelivery', () => {
+  it('stops immediately, returns for zero pay, and ends the generation; incident stays open for ADMIN', async () => {
+    const { incidentId } = await reportUnsafeDelivery(testDb, { taskId, driverUserId: driverId, note: 'ameaça', requestKey: crypto.randomUUID(), now: new Date() })
+    expect(await taskStatus()).toBe('AWAITING_RETURN')
+    const [ret] = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
+    expect(ret!.totalPayCents).toBe(0) // interrupted driver: zero pay
+    const [assignment] = await testDb.select().from(deliveryAssignments).where(eq(deliveryAssignments.id, assignmentId))
+    expect(assignment!.status).toBe('FAILED')
+    const [job] = await testDb.select().from(deliveryJobs).where(eq(deliveryJobs.id, jobId))
+    expect(job!.status).toBe('FAILED')
+    const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
+    expect(inc).toMatchObject({ family: 'SAFETY', visibility: 'INTERNAL' })
+    expect(inc!.closedAt).toBeNull() // ADMIN decides next
+  })
+})
