@@ -42,14 +42,17 @@ import {
 import { getDriverContext, getDriverDeliveries, getDriverOpportunities } from '../services/driver-operations.service'
 import { JobError, acceptDeliveryJob, refuseDeliveryJob, releaseDeliveryJob } from '../services/delivery-job.service'
 import { listDriverActiveJobs, listDriverJobOpportunities } from '../services/driver-job-view.service'
+import { listDriverActiveOperations } from '../services/driver-operations-view.service'
 import { CustodyHandoffError, completeCustomerReceipt, driverCollectJob, driverConsumeJobPickupQr, getJobPickupProof } from '../services/custody-handoff.service'
 import { failDeliveryAttempt, reportDeliveryAttempt, reportUnsafeDelivery, resumeDeliveryAttempt } from '../services/fulfillment-delivery-attempt.service'
 import { reportDriverCannotContinue } from '../services/assignment-interruption.service'
 import { ReturnObligationError, driverDeclareReturn } from '../services/return-obligation.service'
 import { rescueSourceUnavailable, transferSourceCustody } from '../services/rescue.service'
+import { reportTaskCargoDamage } from '../services/cargo-damage.service'
+import { AddressChangeError, driverDecideAddressChange } from '../services/fulfillment-address-change.service'
 import { IncidentError } from '../services/incident.service'
 import { AssignmentError } from '../services/delivery-assignment.service'
-import { LocationSampleSchema } from '@delivery/shared'
+import { DamageCategorySchema, LocationSampleSchema } from '@delivery/shared'
 import {
   confirmLink, confirmLinkTermsChange, listDriverLinks, rejectLinkTermsChange, StoreDriverError,
 } from '../services/store-driver.service'
@@ -103,6 +106,7 @@ function rethrow(e: unknown): never {
   if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })
   if (e instanceof ReturnObligationError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof AssignmentError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof AddressChangeError) throw new HTTPException(e.status, { message: e.message })
   throw e
 }
 
@@ -243,6 +247,31 @@ driverRoutes.openapi(createRoute({
   method: 'post', path: '/driver/delivery-jobs/{id}/source-unavailable', request: { params: IdParam },
   responses: { 200: { description: 'Fonte indisponível para resgate', content: { 'application/json': { schema: Out } } } },
 }), async (c) => { await rescueSourceUnavailable(c.get('db'), { rescueJobId: c.req.valid('param').id, rescuerUserId: c.get('auth')!.sub, now: new Date() }).catch(rethrow); return c.json({ recorded: true }, 200) })
+
+// Unified active-work read: task-centric operations + open return obligations for the Driver.
+driverRoutes.openapi(createRoute({
+  method: 'get', path: '/driver/operations',
+  responses: { 200: { description: 'Trabalho ativo do entregador', content: { 'application/json': { schema: Out } } } },
+}), async (c) => c.json(await listDriverActiveOperations(c.get('db'), c.get('auth')!.sub), 200))
+
+// Cargo damage in transit: metadata-only report (category + private note); fails the task and
+// opens an INTERNAL incident, custody settled by the return obligation.
+const DamageBody = z.object({ damageCategory: DamageCategorySchema.optional(), note: z.string().min(1).max(1000).optional(), requestId: z.string().min(8).max(200) })
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/fulfillment-tasks/{id}/damage', request: { params: IdParam, body: { content: { 'application/json': { schema: DamageBody } } } },
+  responses: { 200: { description: 'Avaria registrada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { const b = c.req.valid('json'); return c.json(await reportTaskCargoDamage(c.get('db'), { taskId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, damageCategory: b.damageCategory ?? null, note: b.note ?? null, requestKey: b.requestId, now: new Date() }).catch(rethrow), 200) })
+
+// Delayed address change: the Driver decides the pending proposal targeting their generation.
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/address-changes/{id}/accept', request: { params: IdParam },
+  responses: { 200: { description: 'Nova rota aceita', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { await driverDecideAddressChange(c.get('db'), { proposalId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, accept: true, now: new Date() }).catch(rethrow); return c.json({ accepted: true }, 200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/address-changes/{id}/refuse', request: { params: IdParam },
+  responses: { 200: { description: 'Nova rota recusada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { await driverDecideAddressChange(c.get('db'), { proposalId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, accept: false, now: new Date() }).catch(rethrow); return c.json({ refused: true }, 200) })
 
 driverRoutes.openapi(createRoute({
   method: 'get', path: '/driver/offers',

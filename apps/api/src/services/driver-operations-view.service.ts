@@ -1,0 +1,247 @@
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
+import type { Db } from '../db/client'
+import {
+  deliveryAssignmentTasks,
+  deliveryAssignments,
+  deliveryJobTasks,
+  deliveryJobs,
+  fulfillmentAddressChangeTasks,
+  fulfillmentIncidents,
+  fulfillmentTasks,
+  orders,
+  returnObligations,
+  stores,
+  users,
+} from '../db/schema'
+import type { FulfillmentTaskStatus, PickupConfirmationMode } from '@delivery/shared'
+
+/**
+ * OPS-EXCEPTIONS-01 phase 10: the Driver's active-work read, task-centric over the unified core.
+ *
+ * The unit of active work is a fulfillment task the Driver currently holds under an ACTIVE
+ * assignment — READY (collect at the source) or ACTIVE (in custody, deliver to the customer).
+ * Each card carries the order/customer/store snapshot the Driver needs plus its open incident and
+ * pending address-change proposal. Returns are the Driver's open return obligations. This replaces
+ * the order/batch/correction-run reads (`/driver/deliveries/operations`); the legacy read stays
+ * until the Driver UI is flipped and the phase-10 destructive step removes it.
+ */
+
+export type DriverTaskIncident = {
+  id: string
+  family: string
+  type: string
+  visibility: string
+  currentDeadlineAt: string | null
+  isOriginDriver: boolean
+}
+
+export type DriverTaskAddressChange = {
+  id: string
+  status: string
+  proposedDriverPayCents: number
+}
+
+export type DriverActiveTaskCard = {
+  taskId: string
+  orderId: string
+  jobId: string
+  assignmentId: string
+  status: FulfillmentTaskStatus
+  origin: string
+  fulfillment: 'DELIVERY' | 'PICKUP'
+  pickupSource: 'STORE' | 'DRIVER'
+  pickupMode: PickupConfirmationMode | null
+  custodyHeld: boolean
+  payCents: number
+  paymentMethod: string
+  totalCents: number
+  changeForCents: number | null
+  deliveryFeeCents: number | null
+  note: string | null
+  storeName: string
+  storeAddressText: string
+  storeLat: number
+  storeLng: number
+  storePhone: string
+  customerName: string
+  customerPhone: string | null
+  destAddressText: string | null
+  destAddressReference: string | null
+  destLat: number | null
+  destLng: number | null
+  incident: DriverTaskIncident | null
+  addressChange: DriverTaskAddressChange | null
+}
+
+export type DriverReturnCard = {
+  obligationId: string
+  taskId: string
+  orderId: string
+  status: string
+  storeName: string
+  storeAddressText: string
+  driverReturnedAt: string | null
+  totalPayCents: number | null
+}
+
+export type DriverOperations = {
+  active: DriverActiveTaskCard[]
+  returns: DriverReturnCard[]
+}
+
+/** One open incident + one pending address change per task, keyed for O(1) card enrichment. */
+async function loadTaskAnnotations(db: Db, driverUserId: string, taskIds: string[]) {
+  const incidents = new Map<string, DriverTaskIncident>()
+  const addressChanges = new Map<string, DriverTaskAddressChange>()
+  if (taskIds.length === 0) return { incidents, addressChanges }
+
+  const incidentRows = await db
+    .select({
+      id: fulfillmentIncidents.id,
+      taskId: fulfillmentIncidents.affectedTaskId,
+      family: fulfillmentIncidents.family,
+      type: fulfillmentIncidents.type,
+      visibility: fulfillmentIncidents.visibility,
+      currentDeadlineAt: fulfillmentIncidents.currentDeadlineAt,
+      originUserId: fulfillmentIncidents.originUserId,
+    })
+    .from(fulfillmentIncidents)
+    .where(and(inArray(fulfillmentIncidents.affectedTaskId, taskIds), isNull(fulfillmentIncidents.closedAt)))
+    .orderBy(desc(fulfillmentIncidents.createdAt))
+  for (const r of incidentRows) {
+    // Most recent open incident wins when several families coexist on one task.
+    if (!r.taskId || incidents.has(r.taskId)) continue
+    incidents.set(r.taskId, {
+      id: r.id, family: r.family, type: r.type, visibility: r.visibility,
+      currentDeadlineAt: r.currentDeadlineAt?.toISOString() ?? null,
+      isOriginDriver: r.originUserId === driverUserId,
+    })
+  }
+
+  const acRows = await db
+    .select({
+      id: fulfillmentAddressChangeTasks.id,
+      taskId: fulfillmentAddressChangeTasks.taskId,
+      status: fulfillmentAddressChangeTasks.status,
+      proposedDriverPayCents: fulfillmentAddressChangeTasks.proposedDriverPayCents,
+    })
+    .from(fulfillmentAddressChangeTasks)
+    .where(and(inArray(fulfillmentAddressChangeTasks.taskId, taskIds), eq(fulfillmentAddressChangeTasks.status, 'PENDING')))
+  for (const r of acRows) {
+    addressChanges.set(r.taskId, { id: r.id, status: r.status, proposedDriverPayCents: r.proposedDriverPayCents })
+  }
+
+  return { incidents, addressChanges }
+}
+
+/** Active tasks the Driver holds under an ACTIVE assignment, plus open return obligations. */
+export async function listDriverActiveOperations(db: Db, driverUserId: string): Promise<DriverOperations> {
+  const rows = await db
+    .select({
+      taskId: fulfillmentTasks.id,
+      orderId: fulfillmentTasks.orderId,
+      status: fulfillmentTasks.status,
+      origin: fulfillmentTasks.origin,
+      fulfillment: fulfillmentTasks.fulfillment,
+      destAddressText: fulfillmentTasks.destAddressText,
+      destAddressReference: fulfillmentTasks.destAddressReference,
+      destLat: fulfillmentTasks.destLat,
+      destLng: fulfillmentTasks.destLng,
+      jobId: deliveryJobs.id,
+      pickupSource: deliveryJobs.pickupSource,
+      jobCreatedAt: deliveryJobs.createdAt,
+      routeSequence: deliveryJobTasks.routeSequence,
+      assignmentId: deliveryAssignments.id,
+      pickupMode: deliveryAssignments.pickupConfirmationModeSnapshot,
+      payCents: deliveryAssignmentTasks.payCents,
+      paymentMethod: orders.paymentMethod,
+      totalCents: orders.totalCents,
+      changeForCents: orders.changeForCents,
+      deliveryFeeCents: orders.deliveryFeeCents,
+      note: orders.note,
+      storeName: stores.name,
+      storeAddressText: stores.addressText,
+      storeLat: stores.lat,
+      storeLng: stores.lng,
+      storePhone: stores.phone,
+      customerName: users.name,
+      customerPhone: users.phone,
+    })
+    .from(deliveryAssignments)
+    .innerJoin(deliveryJobs, eq(deliveryAssignments.jobId, deliveryJobs.id))
+    .innerJoin(deliveryJobTasks, and(eq(deliveryJobTasks.jobId, deliveryJobs.id), isNull(deliveryJobTasks.endedAt)))
+    .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
+    .innerJoin(orders, eq(fulfillmentTasks.orderId, orders.id))
+    .innerJoin(stores, eq(fulfillmentTasks.storeId, stores.id))
+    .innerJoin(users, eq(fulfillmentTasks.customerId, users.id))
+    .leftJoin(deliveryAssignmentTasks, and(eq(deliveryAssignmentTasks.assignmentId, deliveryAssignments.id), eq(deliveryAssignmentTasks.taskId, fulfillmentTasks.id)))
+    .where(and(
+      eq(deliveryAssignments.driverUserId, driverUserId),
+      eq(deliveryAssignments.status, 'ACTIVE'),
+      inArray(fulfillmentTasks.status, ['READY', 'ACTIVE']),
+    ))
+    .orderBy(deliveryJobs.createdAt, deliveryJobTasks.routeSequence)
+
+  const { incidents, addressChanges } = await loadTaskAnnotations(db, driverUserId, rows.map((r) => r.taskId))
+
+  const active: DriverActiveTaskCard[] = rows.map((r) => ({
+    taskId: r.taskId,
+    orderId: r.orderId,
+    jobId: r.jobId,
+    assignmentId: r.assignmentId,
+    status: r.status,
+    origin: r.origin,
+    fulfillment: r.fulfillment,
+    pickupSource: r.pickupSource,
+    pickupMode: r.pickupMode,
+    custodyHeld: r.status === 'ACTIVE',
+    payCents: r.payCents ?? 0,
+    paymentMethod: r.paymentMethod,
+    totalCents: r.totalCents,
+    changeForCents: r.changeForCents,
+    deliveryFeeCents: r.deliveryFeeCents,
+    note: r.note,
+    storeName: r.storeName,
+    storeAddressText: r.storeAddressText,
+    storeLat: r.storeLat,
+    storeLng: r.storeLng,
+    storePhone: r.storePhone,
+    customerName: r.customerName,
+    customerPhone: r.customerPhone,
+    destAddressText: r.destAddressText,
+    destAddressReference: r.destAddressReference,
+    destLat: r.destLat,
+    destLng: r.destLng,
+    incident: incidents.get(r.taskId) ?? null,
+    addressChange: addressChanges.get(r.taskId) ?? null,
+  }))
+
+  const returnRows = await db
+    .select({
+      obligationId: returnObligations.id,
+      taskId: returnObligations.taskId,
+      orderId: returnObligations.orderId,
+      status: returnObligations.status,
+      driverReturnedAt: returnObligations.driverReturnedAt,
+      totalPayCents: returnObligations.totalPayCents,
+      storeName: stores.name,
+      storeAddressText: stores.addressText,
+    })
+    .from(returnObligations)
+    .innerJoin(stores, eq(returnObligations.storeId, stores.id))
+    .where(and(eq(returnObligations.driverUserId, driverUserId), isNull(returnObligations.closedAt)))
+    .orderBy(desc(returnObligations.createdAt))
+
+  const returns: DriverReturnCard[] = returnRows.map((r) => ({
+    obligationId: r.obligationId,
+    taskId: r.taskId,
+    orderId: r.orderId,
+    status: r.status,
+    storeName: r.storeName,
+    storeAddressText: r.storeAddressText,
+    driverReturnedAt: r.driverReturnedAt?.toISOString() ?? null,
+    totalPayCents: r.totalPayCents,
+  }))
+
+  return { active, returns }
+}
