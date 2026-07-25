@@ -9,10 +9,12 @@ import {
   fulfillmentTasks,
   handoffCodeAttempts,
   pickupHandoffChallenges,
+  stores,
   users,
 } from '../db/schema'
-import { canTransitionDeliveryJob, canTransitionFulfillmentTask } from '@delivery/shared'
-import type { DeliveryJobStatus, PickupConfirmationMode } from '@delivery/shared'
+import { canTransitionDeliveryJob, canTransitionFulfillmentTask, resolveStoreClaimWindowMinutes } from '@delivery/shared'
+import type { AppEnv, DeliveryJobStatus, PickupConfirmationMode } from '@delivery/shared'
+import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
 import {
   deriveCustomerHandoffCode,
   derivePickupPin,
@@ -58,6 +60,7 @@ export type CustomerReceiptInput = {
   submittedCode: string
   secret: Uint8Array
   now: Date
+  appEnv?: AppEnv
 } & (
   | { policy: 'DRIVER_TO_CUSTOMER'; driverUserId: string }
   | { policy: 'STORE_TO_CUSTOMER'; storeId: string; actorUserId: string }
@@ -100,13 +103,19 @@ async function settleCustomerCustody(
   generation: { jobId: string; assignmentId: string } | null,
   fromUserId: string,
   now: Date,
+  appEnv: AppEnv,
 ): Promise<typeof fulfillmentTasks.$inferSelect> {
   if (!canTransitionFulfillmentTask(task.status, 'DELIVERED')) {
     throw new CustodyHandoffError('Task não está pronta para entrega', 409)
   }
+  // Snapshot this task's post-delivery item-claim window at the moment custody settles.
+  const [store] = await tx.select({ w: stores.postDeliveryClaimWindowMinutes }).from(stores).where(eq(stores.id, task.storeId)).limit(1)
+  const platformWindow = resolveIncidentSettings(await getPlatformSettings(tx), appEnv).itemClaimWindowMinutes
+  const claimWindowMinutes = resolveStoreClaimWindowMinutes(store?.w ?? null, platformWindow)
+  const claimWindowUntil = new Date(now.getTime() + claimWindowMinutes * 60_000)
   const [delivered] = await tx
     .update(fulfillmentTasks)
-    .set({ status: 'DELIVERED', closedAt: now })
+    .set({ status: 'DELIVERED', closedAt: now, claimWindowUntil })
     .where(and(eq(fulfillmentTasks.id, task.id), eq(fulfillmentTasks.status, task.status)))
     .returning()
   if (!delivered) throw new CustodyHandoffError('Task mudou — recarregue', 409)
@@ -210,7 +219,7 @@ export async function completeCustomerReceipt(
       return { result: 'INVALID_OR_LOCKED' as const }
     }
 
-    const delivered = await settleCustomerCustody(tx, task, input.policy, generation, fromUserId, input.now)
+    const delivered = await settleCustomerCustody(tx, task, input.policy, generation, fromUserId, input.now, input.appEnv ?? 'local')
     return { result: 'COMPLETED' as const, task: delivered }
   })
 }
@@ -221,6 +230,7 @@ export async function confirmCustomerReceiptSelf(
   customerId: string,
   taskId: string,
   now: Date,
+  appEnv: AppEnv = 'local',
 ): Promise<{ result: CustodyReceiptResult; task?: typeof fulfillmentTasks.$inferSelect }> {
   return db.transaction(async (tx) => {
     const task = await lockTask(tx, taskId)
@@ -238,6 +248,7 @@ export async function confirmCustomerReceiptSelf(
       generation ? { jobId: generation.jobId, assignmentId: generation.assignmentId } : null,
       customerId,
       now,
+      appEnv,
     )
     return { result: 'COMPLETED' as const, task: delivered }
   })

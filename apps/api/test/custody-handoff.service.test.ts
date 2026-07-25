@@ -64,6 +64,8 @@ describe('completeCustomerReceipt — DRIVER_TO_CUSTOMER', () => {
     expect(out.result).toBe('COMPLETED')
     const [task] = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId))
     expect(task!.status).toBe('DELIVERED')
+    // The post-delivery claim window is snapshotted on the task at settlement.
+    expect(task!.claimWindowUntil).not.toBeNull()
     const [custody] = await testDb.select().from(custodyHandoffs).where(eq(custodyHandoffs.taskId, taskId))
     expect(custody).toMatchObject({ policy: 'DRIVER_TO_CUSTOMER', toUserId: customerId, fromUserId: driverId })
   })
