@@ -218,6 +218,34 @@ Files: create `packages/shared/src/fulfillment.ts` (+ test), create
   and specific state — the kernel has no universal state machine. Evidence/location integration
   reuses the existing minimized stores when those families land.
 
+## Phase 10 — cutover sequence (in green commits; destructive drop strictly last)
+
+The new engine (phases 2–9) is fully built + tested but dormant behind the routes (only checkout
+task-creation + READY release are wired). P10 flips consumers onto it, then removes the legacy.
+Rule: flip each surface's route + its UI + its tests together so every commit stays green; no
+adapters (end-state forbids them). Ordered steps:
+
+1. **Customer read projection (DONE-first, additive):** expose `getOrderProgress` (progress +
+   generic delivery cards) on `GET /orders/:id`. No contract break.
+2. **Driver routes + Driver UI + driver tests:** one `deliveryJobs[]` collection for opportunities
+   and active work; accept/refuse/release/arrive/pickup/deliver/problem/return call
+   delivery-job/custody-handoff/delivery-attempt/rescue services; `pickupSource=DRIVER` shows
+   transfer actions. Rewrite `driver.routes.test.ts` + `apps/driver` views together.
+3. **Store/Admin routes + Store UI:** tasks/jobs on the order; incidents as contextual actions;
+   replacement via normal dispatch; returns/rescue on the right task/job.
+4. **orders.status write path:** drive `FULFILLING`/`DELIVERED`/`NOT_FULFILLED` from the
+   projection (add the enum values), latch DELIVERED; chat revoke-on-reassign; push relevance over
+   live relations.
+5. **Destructive drop migration + legacy removal (LAST):** drop delivery_batches,
+   incident_fulfillment_runs/orders/items/run_refusals, rescue_transfer_challenges, orders
+   driver/pickup/return/recovery/handoff columns + activeRecoveryRunId, old enum values; delete
+   dispatch/batch/driver-operations/pickup-handoff/handoff-completion/customer-handoff/item-claim/
+   incident-fulfillment/cargo-recovery/rescue-transfer/delayed-address-change legacy services +
+   old incident.service/projection/deadline. Then the phase-11 scans + full gates.
+
+Each step is one or more commits; the app is green (api tests + typecheck + lint; frontend build
+after its UI step) at every commit. Only step 5 is destructive.
+
 ## Gates (Phase 11, full)
 
 `pnpm --filter @delivery/{shared,api,web,driver} test`, `pnpm typecheck`, `pnpm lint`,

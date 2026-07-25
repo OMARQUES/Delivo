@@ -30,6 +30,7 @@ import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { addEvent } from './order-events'
 import { createOriginalFulfillmentTask } from './fulfillment-task.service'
+import { getOrderProgress } from './order-progress.service'
 import { ensureCustomerStoreConversation, unreadCountsByOrder } from './order-communication.service'
 import { listReturnEvidenceDescriptors } from './return.service'
 import { enqueueStoreOrderAvailable } from '../push/enqueue.service'
@@ -346,7 +347,7 @@ export async function getCustomerOrder(
   // After the owning order is authorized, the store, optional driver, detail,
   // payment, amendment, and handoff reads are independent — run them concurrently.
   // The latest payment operation depends on the payment and follows it.
-  const [detail, storeRow, driverRow, payment, amendment, handoff, unread] = await Promise.all([
+  const [detail, storeRow, driverRow, payment, amendment, handoff, unread, fulfillmentProgress] = await Promise.all([
     withDetail(db, order),
     db.select({ name: stores.name, phone: stores.phone, slug: stores.slug })
       .from(stores).where(eq(stores.id, order.storeId)).limit(1),
@@ -359,6 +360,8 @@ export async function getCustomerOrder(
     // only for the owning Customer, in visible statuses, and when the secret is set.
     handoffSecret ? resolveCustomerOrderHandoff(db, customerId, order, handoffSecret) : Promise.resolve(null),
     unreadCountsByOrder(db, { userId: customerId, role: 'CUSTOMER', storeId: null }, [order.id], new Date()),
+    // OPS-EXCEPTIONS-01 phase 10: task-derived commercial progress (generic; no internal state).
+    getOrderProgress(db, order.id),
   ])
   const store = storeRow[0]
   const driverName = order.driverId ? (driverRow[0]?.name?.split(' ')[0] ?? null) : null
@@ -389,6 +392,7 @@ export async function getCustomerOrder(
     amendment,
     paymentResolution,
     handoff,
+    fulfillmentProgress,
     conversationUnreadCount: unread[order.id] ?? 0,
     cancellationPolicy: resolveCustomerCancellationPolicy(order),
     payment: payment && order.status === 'AWAITING_PAYMENT'
