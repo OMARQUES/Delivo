@@ -42,6 +42,14 @@ import {
 import { getDriverContext, getDriverDeliveries, getDriverOpportunities } from '../services/driver-operations.service'
 import { JobError, acceptDeliveryJob, refuseDeliveryJob, releaseDeliveryJob } from '../services/delivery-job.service'
 import { listDriverActiveJobs, listDriverJobOpportunities } from '../services/driver-job-view.service'
+import { CustodyHandoffError, completeCustomerReceipt, driverCollectJob, driverConsumeJobPickupQr, getJobPickupProof } from '../services/custody-handoff.service'
+import { failDeliveryAttempt, reportDeliveryAttempt, reportUnsafeDelivery, resumeDeliveryAttempt } from '../services/fulfillment-delivery-attempt.service'
+import { reportDriverCannotContinue } from '../services/assignment-interruption.service'
+import { ReturnObligationError, driverDeclareReturn } from '../services/return-obligation.service'
+import { rescueSourceUnavailable, transferSourceCustody } from '../services/rescue.service'
+import { IncidentError } from '../services/incident.service'
+import { AssignmentError } from '../services/delivery-assignment.service'
+import { LocationSampleSchema } from '@delivery/shared'
 import {
   confirmLink, confirmLinkTermsChange, listDriverLinks, rejectLinkTermsChange, StoreDriverError,
 } from '../services/store-driver.service'
@@ -91,6 +99,10 @@ function rethrow(e: unknown): never {
   if (e instanceof PickupHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof HandoffCompletionError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof JobError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })
+  if (e instanceof ReturnObligationError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof AssignmentError) throw new HTTPException(e.status, { message: e.message })
   throw e
 }
 
@@ -142,6 +154,95 @@ driverRoutes.openapi(createRoute({
   method: 'post', path: '/driver/delivery-jobs/{id}/refuse', request: { params: IdParam, body: { content: { 'application/json': { schema: RefuseJobBody } } } },
   responses: { 200: { description: 'Job recusado', content: { 'application/json': { schema: Out } } } },
 }), async (c) => { await refuseDeliveryJob(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json').requestId).catch(rethrow); return c.json({ refused: true }, 200) })
+
+// --- Unified job-centric custody actions (additive; legacy order/batch equivalents removed at cutover) ---
+const AttemptBody = z.object({ reason: z.enum(['CUSTOMER_UNAVAILABLE', 'WRONG_ADDRESS', 'REFUSED_PAYMENT']), location: LocationSampleSchema, requestId: z.string().min(8).max(200) })
+const UnsafeBody = z.object({ note: z.string().min(1).max(1000), requestId: z.string().min(8).max(200) })
+const CannotContinueBody = z.object({ recoveryMode: z.enum(['STORE_RETURN', 'RESCUE']).optional(), requestId: z.string().min(8).max(200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'get', path: '/driver/delivery-jobs/{id}/pickup-proof', request: { params: IdParam },
+  responses: { 200: { description: 'Comprovante de coleta', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  await protectPickupProof(c)
+  const secret = resolveHandoffSecret(c)
+  return c.json(await getJobPickupProof(c.get('db'), { role: 'DRIVER', driverUserId: c.get('auth')!.sub }, c.req.valid('param').id, secret, new Date()).catch(rethrow), 200)
+})
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/{id}/collect', request: { params: IdParam },
+  responses: { 200: { description: 'Coleta direta (modo NONE)', content: { 'application/json': { schema: Out } } } },
+}), async (c) => c.json(await driverCollectJob(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, new Date()).catch(rethrow), 200))
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/pickup-qr', request: { body: { content: { 'application/json': { schema: PickupQrScanSchema } } } },
+  responses: { 200: { description: 'QR de coleta consumido', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  await consumeAll(c, [POLICIES.handoffPickupQrScanPrincipalMinute], c.get('auth')!.sub)
+  const secret = resolveHandoffSecret(c)
+  return c.json(await driverConsumeJobPickupQr(c.get('db'), c.get('auth')!.sub, c.req.valid('json').token, secret, new Date()).catch(rethrow), 200)
+})
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/fulfillment-tasks/{id}/deliver', request: { params: IdParam, body: { content: { 'application/json': { schema: HandoffCodeSubmitSchema } } } },
+  responses: { 200: { description: 'Entrega ao cliente', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
+  const secret = resolveHandoffSecret(c)
+  const outcome = await completeCustomerReceipt(c.get('db'), {
+    policy: 'DRIVER_TO_CUSTOMER', taskId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub,
+    submittedCode: c.req.valid('json').code, secret, now: new Date(), appEnv: c.env.APP_ENV,
+  }).catch(rethrow)
+  if (outcome.result === 'INVALID_OR_LOCKED') throw new HTTPException(409, { message: HANDOFF_GENERIC_MESSAGE })
+  return c.json({ result: outcome.result }, 200)
+})
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/fulfillment-tasks/{id}/delivery-attempt', request: { params: IdParam, body: { content: { 'application/json': { schema: AttemptBody } } } },
+  responses: { 200: { description: 'Tentativa de entrega registrada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  const b = c.req.valid('json')
+  const enforced = resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT)
+  return c.json(await reportDeliveryAttempt(c.get('db'), {
+    taskId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, reason: b.reason, location: b.location,
+    requestKey: b.requestId, now: new Date(), appEnv: c.env.APP_ENV, enforced,
+  }).catch(rethrow), 200)
+})
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/incidents/{id}/resume', request: { params: IdParam },
+  responses: { 200: { description: 'Entrega retomada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { await resumeDeliveryAttempt(c.get('db'), { incidentId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, now: new Date() }).catch(rethrow); return c.json({ resumed: true }, 200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/incidents/{id}/fail', request: { params: IdParam },
+  responses: { 200: { description: 'Tentativa encerrada com devolução', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { await failDeliveryAttempt(c.get('db'), { incidentId: c.req.valid('param').id, now: new Date() }).catch(rethrow); return c.json({ failed: true }, 200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/fulfillment-tasks/{id}/unsafe', request: { params: IdParam, body: { content: { 'application/json': { schema: UnsafeBody } } } },
+  responses: { 200: { description: 'Entrega insegura registrada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { const b = c.req.valid('json'); return c.json(await reportUnsafeDelivery(c.get('db'), { taskId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, note: b.note, requestKey: b.requestId, now: new Date() }).catch(rethrow), 200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/{id}/cannot-continue', request: { params: IdParam, body: { content: { 'application/json': { schema: CannotContinueBody } } } },
+  responses: { 200: { description: 'Interrupção registrada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { const b = c.req.valid('json'); return c.json(await reportDriverCannotContinue(c.get('db'), { jobId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, recoveryMode: b.recoveryMode, requestKey: b.requestId, now: new Date() }).catch(rethrow), 200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/return-obligations/{id}/declare', request: { params: IdParam },
+  responses: { 200: { description: 'Devolução declarada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { await driverDeclareReturn(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, new Date()).catch(rethrow); return c.json({ declared: true }, 200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/{id}/transfer', request: { params: IdParam },
+  responses: { 200: { description: 'Custódia transferida (resgate)', content: { 'application/json': { schema: Out } } } },
+}), async (c) => c.json(await transferSourceCustody(c.get('db'), { rescueJobId: c.req.valid('param').id, rescuerUserId: c.get('auth')!.sub, now: new Date() }).catch(rethrow), 200))
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/{id}/source-unavailable', request: { params: IdParam },
+  responses: { 200: { description: 'Fonte indisponível para resgate', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { await rescueSourceUnavailable(c.get('db'), { rescueJobId: c.req.valid('param').id, rescuerUserId: c.get('auth')!.sub, now: new Date() }).catch(rethrow); return c.json({ recorded: true }, 200) })
 
 driverRoutes.openapi(createRoute({
   method: 'get', path: '/driver/offers',
