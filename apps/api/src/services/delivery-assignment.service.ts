@@ -81,10 +81,12 @@ export async function computeTaskPays(
   taskIds: readonly string[],
   mode: DriverAssignmentMode,
   perDeliveryCents: number | null,
+  rescue = false,
 ): Promise<{ taskId: string; payCents: number }[]> {
   if (taskIds.length === 0) return []
   if (mode === 'SHIFT') {
-    const pay = perDeliveryCents ?? 0
+    // A shift Driver is salaried; a rescue leg pays them nothing extra.
+    const pay = rescue ? 0 : perDeliveryCents ?? 0
     return taskIds.map((taskId) => ({ taskId, payCents: pay }))
   }
   const rows = await tx
@@ -93,7 +95,11 @@ export async function computeTaskPays(
     .innerJoin(orders, eq(fulfillmentTasks.orderId, orders.id))
     .where(inArray(fulfillmentTasks.id, [...taskIds]))
   const byTask = new Map(rows.map((r) => [r.taskId, r.feeCents ?? 0]))
-  return taskIds.map((taskId) => ({ taskId, payCents: byTask.get(taskId) ?? 0 }))
+  // A general-pool rescuer earns 50% of the leg's delivery fee.
+  return taskIds.map((taskId) => {
+    const fee = byTask.get(taskId) ?? 0
+    return { taskId, payCents: rescue ? Math.round(fee / 2) : fee }
+  })
 }
 
 /**

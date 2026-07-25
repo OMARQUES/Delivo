@@ -125,6 +125,8 @@ export async function acceptDeliveryJob(db: Db, driverUserId: string, jobId: str
         status: deliveryJobs.status,
         target: deliveryJobs.target,
         requestedDriverId: deliveryJobs.requestedDriverId,
+        pickupSource: deliveryJobs.pickupSource,
+        sourceDriverUserId: deliveryJobs.sourceDriverUserId,
       })
       .from(deliveryJobs)
       .where(eq(deliveryJobs.id, jobId))
@@ -150,8 +152,10 @@ export async function acceptDeliveryJob(db: Db, driverUserId: string, jobId: str
       .returning({ id: deliveryJobs.id })
     if (claimed.length === 0) throw new JobError('Job já foi pego ou não está disponível', 409)
 
+    // A rescuer cannot rescue their own interrupted job.
+    if (job.pickupSource === 'DRIVER' && job.sourceDriverUserId === driverUserId) throw new JobError('Job indisponível para você', 409)
     const taskIds = await activeTaskIdsForJob(tx, jobId)
-    const taskPays = await computeTaskPays(tx, taskIds, eligibility.mode, activeShift?.perDeliveryCents ?? null)
+    const taskPays = await computeTaskPays(tx, taskIds, eligibility.mode, activeShift?.perDeliveryCents ?? null, job.pickupSource === 'DRIVER')
     const pickupMode = await resolveEffectivePickupModeForStore(tx, job.storeId, eligibility.mode)
     try {
       const assignmentId = await openAssignment(tx, {
