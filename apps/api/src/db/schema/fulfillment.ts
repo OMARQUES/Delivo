@@ -436,3 +436,58 @@ export const workflowDeadlines = pgTable(
     check('workflow_deadlines_last_failure_bounded', sql`${t.lastFailure} is null or char_length(${t.lastFailure}) <= 64`),
   ],
 )
+
+// ---------------------------------------------------------------------------
+// OPS-EXCEPTIONS-01 phase 9: delayed address change, scoped per task + generation.
+//
+// A group holds the customer's proposed address; each eligible customer-bound task gets a child
+// proposal targeting its current assignment generation, decided independently by that Driver.
+// ---------------------------------------------------------------------------
+
+export const addressChangeStatus = pgEnum('address_change_status', [
+  'PENDING', 'ACCEPTED', 'REFUSED', 'TIMED_OUT', 'REPLACED', 'CANCELLED',
+])
+
+export const fulfillmentAddressChangeRequests = pgTable(
+  'fulfillment_address_change_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'restrict' }),
+    customerId: uuid('customer_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    proposedAddressId: uuid('proposed_address_id').notNull().references(() => customerAddresses.id, { onDelete: 'restrict' }),
+    // Immutable address snapshot.
+    addressText: text('address_text').notNull(),
+    addressReference: text('address_reference'),
+    lat: doublePrecision('lat').notNull(),
+    lng: doublePrecision('lng').notNull(),
+    distanceKm: real('distance_km'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('fulfillment_address_change_requests_order_idx').on(t.orderId, t.createdAt)],
+)
+
+export const fulfillmentAddressChangeTasks = pgTable(
+  'fulfillment_address_change_tasks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    requestId: uuid('request_id').notNull().references(() => fulfillmentAddressChangeRequests.id, { onDelete: 'cascade' }),
+    taskId: uuid('task_id').notNull().references(() => fulfillmentTasks.id, { onDelete: 'restrict' }),
+    // The assignment generation the proposal targets; a change of generation makes it stale.
+    assignmentId: uuid('assignment_id').references(() => deliveryAssignments.id, { onDelete: 'set null' }),
+    status: addressChangeStatus('status').notNull().default('PENDING'),
+    // Frozen at accept; promised Driver pay never decreases.
+    proposedDriverPayCents: integer('proposed_driver_pay_cents').notNull(),
+    deadlineId: uuid('deadline_id').references(() => workflowDeadlines.id, { onDelete: 'set null' }),
+    decidedByDriverId: uuid('decided_by_driver_id').references(() => users.id, { onDelete: 'set null' }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    // One pending proposal per task (a new one replaces it) and one accepted change per task.
+    uniqueIndex('fulfillment_address_change_pending_unique').on(t.taskId).where(sql`${t.status} = 'PENDING'`),
+    uniqueIndex('fulfillment_address_change_accepted_unique').on(t.taskId).where(sql`${t.status} = 'ACCEPTED'`),
+    index('fulfillment_address_change_tasks_request_idx').on(t.requestId),
+    check('fulfillment_address_change_pay_valid', sql`${t.proposedDriverPayCents} >= 0`),
+  ],
+)

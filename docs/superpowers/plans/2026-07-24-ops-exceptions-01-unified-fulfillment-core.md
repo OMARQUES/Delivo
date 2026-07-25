@@ -66,7 +66,7 @@ ledger commit together when task state changes).
 | 6 | Typed incident kernel | DONE (`8002907` + envelope/kernel) | `refactor(incidents): add typed workflow modules` |
 | 7 | Claims, remedies, cargo damage | DONE (`5b7a7a4` + item claims) | `refactor(ops): create remedies as normal fulfillment` |
 | 8 | Attempts, no-show, interruption, rescue, safety | DONE (`8bcfc6e`,`b086761` + rescue) | `refactor(rescue): transfer existing fulfillment tasks` |
-| 9 | Address change multi-task | TODO | `refactor(routes): scope address changes per fulfillment` |
+| 9 | Address change multi-task | DONE (migration 0061) | `refactor(routes): scope address changes per fulfillment` |
 | 10 | API/UI cutover + destructive drop migration | TODO | `refactor(ui): unify fulfillment operations` |
 | 11 | Hardening, migration-from-zero, evidence, close | TODO | ledger only |
 
