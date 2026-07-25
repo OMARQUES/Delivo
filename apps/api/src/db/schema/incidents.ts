@@ -27,7 +27,7 @@ import { customerAddresses, driverRequestTarget, orderItemOptions, orderItems, o
 import { stores } from './stores'
 import { users } from './users'
 import { pickupConfirmationMode } from './handoff-enums'
-import { deliveryAssignments, fulfillmentTaskItems, fulfillmentTasks, workflowDeadlines } from './fulfillment'
+import { deliveryAssignments, deliveryJobs, fulfillmentTaskItems, fulfillmentTasks, workflowDeadlines } from './fulfillment'
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -682,5 +682,29 @@ export const incidentSafetyReports = pgTable(
   (t) => [
     uniqueIndex('incident_safety_reports_incident_unique').on(t.incidentId),
     index('incident_safety_reports_task_idx').on(t.taskId),
+  ],
+)
+
+// ---------------------------------------------------------------------------
+// OPS-EXCEPTIONS-01 phase 8: assignment-interruption family (no-show / cannot-continue).
+// ---------------------------------------------------------------------------
+
+export const incidentInterruptionKind = pgEnum('incident_interruption_kind', ['NO_SHOW', 'CANNOT_CONTINUE'])
+
+export const incidentAssignmentInterruptions = pgTable(
+  'incident_assignment_interruptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull().references(() => fulfillmentIncidents.id, { onDelete: 'cascade' }),
+    jobId: uuid('job_id').references(() => deliveryJobs.id, { onDelete: 'set null' }),
+    assignmentId: uuid('assignment_id').references(() => deliveryAssignments.id, { onDelete: 'set null' }),
+    kind: incidentInterruptionKind('kind').notNull(),
+    /** Set only for a post-custody CANNOT_CONTINUE: STORE_RETURN or RESCUE (mutually exclusive). */
+    recoveryMode: recoveryMode('recovery_mode'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('incident_assignment_interruptions_incident_unique').on(t.incidentId),
+    index('incident_assignment_interruptions_assignment_idx').on(t.assignmentId),
   ],
 )

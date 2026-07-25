@@ -421,6 +421,13 @@
       "when": 1784939013531,
       "tag": "0059_omniscient_lord_tyger",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1784939704969,
+      "tag": "0060_brief_victor_mancha",
+      "breakpoints": true
     }
   ]
 }
