@@ -88,6 +88,9 @@ export const fulfillmentTasks = pgTable(
     // from other tasks of the same order.
     customerConfirmAvailableAt: timestamp('customer_confirm_available_at', { withTimezone: true }),
     customerConfirmReason: text('customer_confirm_reason'),
+    // Post-delivery item-claim window for this task, snapshotted when custody settles to the
+    // customer. A claim on the task is only accepted while now <= claim_window_until.
+    claimWindowUntil: timestamp('claim_window_until', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
     closedAt: timestamp('closed_at', { withTimezone: true }),

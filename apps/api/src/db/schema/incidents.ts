@@ -27,7 +27,7 @@ import { customerAddresses, driverRequestTarget, orderItemOptions, orderItems, o
 import { stores } from './stores'
 import { users } from './users'
 import { pickupConfirmationMode } from './handoff-enums'
-import { deliveryAssignments, fulfillmentTasks } from './fulfillment'
+import { deliveryAssignments, fulfillmentTaskItems, fulfillmentTasks } from './fulfillment'
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -555,5 +555,91 @@ export const fulfillmentIncidentEvents = pgTable(
     index('fulfillment_incident_events_incident_idx').on(t.incidentId, t.createdAt),
     uniqueIndex('fulfillment_incident_events_request_key_unique').on(t.incidentId, t.requestKey),
     check('fulfillment_incident_events_code_bounded', sql`char_length(${t.code}) <= 64`),
+  ],
+)
+
+// ---------------------------------------------------------------------------
+// OPS-EXCEPTIONS-01 phase 7: item-claim, cargo-damage and remedy family tables.
+// Each family keeps its own state; all hang off the fulfillment_incidents envelope.
+// ---------------------------------------------------------------------------
+
+export const incidentRemedyKind = pgEnum('incident_remedy_kind', ['CORRECTION', 'REPLACEMENT'])
+export const incidentCargoResolution = pgEnum('incident_cargo_resolution', ['REPLACEMENT', 'REFUND', 'WAIVED'])
+
+/** A remedy is a normal REMEDY fulfillment task linked back to the incident that spawned it. */
+export const incidentRemedies = pgTable(
+  'incident_remedies',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull().references(() => fulfillmentIncidents.id, { onDelete: 'cascade' }),
+    remedyTaskId: uuid('remedy_task_id').notNull().references(() => fulfillmentTasks.id, { onDelete: 'restrict' }),
+    replacedTaskId: uuid('replaced_task_id').references(() => fulfillmentTasks.id, { onDelete: 'set null' }),
+    kind: incidentRemedyKind('kind').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('incident_remedies_remedy_task_unique').on(t.remedyTaskId),
+    index('incident_remedies_incident_idx').on(t.incidentId),
+  ],
+)
+
+export const incidentItemClaims = pgTable(
+  'incident_item_claims',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull().references(() => fulfillmentIncidents.id, { onDelete: 'cascade' }),
+    taskId: uuid('task_id').notNull().references(() => fulfillmentTasks.id, { onDelete: 'restrict' }),
+    type: incidentType('type').notNull(),
+    preference: customerRemedyPreference('preference').notNull(),
+    /** Store decision (null until decided). */
+    decision: storeClaimDecision('decision'),
+    /** Customer dispute of the Store decision (before pickup of any remedy). */
+    disputedAt: timestamp('disputed_at', { withTimezone: true }),
+    refundCents: integer('refund_cents'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex('incident_item_claims_incident_unique').on(t.incidentId),
+    index('incident_item_claims_task_idx').on(t.taskId),
+    check('incident_item_claims_refund_valid', sql`${t.refundCents} is null or ${t.refundCents} >= 0`),
+  ],
+)
+
+export const incidentItemClaimComponents = pgTable(
+  'incident_item_claim_components',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    claimId: uuid('claim_id').notNull().references(() => incidentItemClaims.id, { onDelete: 'cascade' }),
+    fulfillmentTaskItemId: uuid('fulfillment_task_item_id').notNull().references(() => fulfillmentTaskItems.id, { onDelete: 'restrict' }),
+    quantity: integer('quantity').notNull(),
+    unitValueCents: integer('unit_value_cents').notNull(),
+    componentTotalCents: integer('component_total_cents').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('incident_item_claim_components_unique').on(t.claimId, t.fulfillmentTaskItemId),
+    check('incident_item_claim_components_quantity_positive', sql`${t.quantity} > 0`),
+    check('incident_item_claim_components_value_valid', sql`${t.unitValueCents} >= 0 and ${t.componentTotalCents} >= 0`),
+  ],
+)
+
+export const incidentCargoDamage = pgTable(
+  'incident_cargo_damage',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull().references(() => fulfillmentIncidents.id, { onDelete: 'cascade' }),
+    taskId: uuid('task_id').notNull().references(() => fulfillmentTasks.id, { onDelete: 'restrict' }),
+    damageCategory: incidentDamageCategory('damage_category'),
+    /** Store resolution (null until resolved). */
+    resolution: incidentCargoResolution('resolution'),
+    refundCents: integer('refund_cents'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex('incident_cargo_damage_incident_unique').on(t.incidentId),
+    index('incident_cargo_damage_task_idx').on(t.taskId),
+    check('incident_cargo_damage_refund_valid', sql`${t.refundCents} is null or ${t.refundCents} >= 0`),
   ],
 )

@@ -358,3 +358,25 @@ export async function recordReturnObligationLedger(
   }
   await insertEntries(db, entries)
 }
+
+/**
+ * Store-funded exact customer refund for an item claim or a cargo-damage refund. One entry per
+ * incident (idempotent), no Driver credit. Zero writes nothing.
+ */
+export async function recordItemRefund(
+  db: LedgerWriter,
+  input: { incidentId: string; orderId: string; storeId: string; amountCents: number; taskId?: string | null },
+): Promise<void> {
+  if (input.amountCents <= 0) return
+  await insertEntries(db, [{
+    party: 'STORE',
+    type: 'STORE_ITEM_REFUND_DEBIT',
+    amountCents: -input.amountCents,
+    description: 'Reembolso de item ao cliente',
+    uniqueKey: `refund:${input.incidentId}`,
+    orderId: input.orderId,
+    storeId: input.storeId,
+    fulfillmentTaskId: input.taskId ?? null,
+    fundingSource: 'STORE',
+  }])
+}

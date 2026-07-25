@@ -5,6 +5,7 @@ import {
   deliveryJobs,
   fulfillmentTaskItems,
   fulfillmentTasks,
+  incidentRemedies,
   orderItems,
   pickupHandoffChallenges,
 } from '../db/schema'
@@ -188,4 +189,65 @@ export async function cancelOrderFulfillment(
   }
 
   return { cancelledTasks, returnsOpened, cancelledJobs }
+}
+
+/** A frozen remedy manifest line (from the commercial snapshot / the task being replaced). */
+export type RemedyManifestLine = {
+  orderItemId: string
+  quantity: number
+  nameSnapshot: string
+  unitValueCents: number
+}
+
+export type CreateRemedyFulfillmentTaskInput = {
+  orderId: string
+  storeId: string
+  customerId: string
+  fulfillment: 'DELIVERY' | 'PICKUP'
+  destination: { addressText: string | null; addressReference: string | null; lat: number | null; lng: number | null; distanceKm: number | null } | null
+  manifest: readonly RemedyManifestLine[]
+  incidentId: string
+  kind: 'CORRECTION' | 'REPLACEMENT'
+  replacesTaskId?: string | null
+}
+
+/**
+ * Create a remedy as a NORMAL fulfillment task (origin REMEDY, status READY so it dispatches
+ * immediately), link it to its parent incident via incident_remedies, and set replacesTaskId
+ * so the commercial progress projection follows the supersession chain. Manifest lines come
+ * only from the commercial snapshot. Returns the new task id.
+ */
+export async function createRemedyFulfillmentTask(tx: Tx, input: CreateRemedyFulfillmentTaskInput): Promise<string> {
+  const isDelivery = input.fulfillment === 'DELIVERY'
+  const [task] = await tx.insert(fulfillmentTasks).values({
+    orderId: input.orderId,
+    storeId: input.storeId,
+    customerId: input.customerId,
+    origin: 'REMEDY',
+    status: 'READY',
+    replacesTaskId: input.replacesTaskId ?? null,
+    fulfillment: input.fulfillment,
+    destAddressText: isDelivery ? input.destination?.addressText ?? null : null,
+    destAddressReference: isDelivery ? input.destination?.addressReference ?? null : null,
+    destLat: isDelivery ? input.destination?.lat ?? null : null,
+    destLng: isDelivery ? input.destination?.lng ?? null : null,
+    distanceKm: isDelivery ? input.destination?.distanceKm ?? null : null,
+  }).returning({ id: fulfillmentTasks.id })
+  if (!task) throw new Error('remedy task unavailable')
+  if (input.manifest.length > 0) {
+    await tx.insert(fulfillmentTaskItems).values(input.manifest.map((line) => ({
+      taskId: task.id,
+      orderItemId: line.orderItemId,
+      quantity: line.quantity,
+      nameSnapshot: line.nameSnapshot,
+      unitValueCents: line.unitValueCents,
+    })))
+  }
+  await tx.insert(incidentRemedies).values({
+    incidentId: input.incidentId,
+    remedyTaskId: task.id,
+    replacedTaskId: input.replacesTaskId ?? null,
+    kind: input.kind,
+  })
+  return task.id
 }
