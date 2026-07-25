@@ -40,6 +40,8 @@ import {
   releaseBatch,
 } from '../services/batch.service'
 import { getDriverContext, getDriverDeliveries, getDriverOpportunities } from '../services/driver-operations.service'
+import { JobError, acceptDeliveryJob, refuseDeliveryJob, releaseDeliveryJob } from '../services/delivery-job.service'
+import { listDriverActiveJobs, listDriverJobOpportunities } from '../services/driver-job-view.service'
 import {
   confirmLink, confirmLinkTermsChange, listDriverLinks, rejectLinkTermsChange, StoreDriverError,
 } from '../services/store-driver.service'
@@ -88,6 +90,7 @@ function rethrow(e: unknown): never {
   if (e instanceof ShiftProposalError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof PickupHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof HandoffCompletionError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof JobError) throw new HTTPException(e.status, { message: e.message })
   throw e
 }
 
@@ -111,6 +114,34 @@ async function protectPickupProof(c: Context<AppContext>): Promise<void> {
 const Out = z.object({}).passthrough()
 const IdParam = z.object({ id: z.uuid() })
 const ShiftProposalParam = z.object({ id: z.uuid(), proposalId: z.uuid() })
+const RefuseJobBody = z.object({ requestId: z.string().min(8).max(200) })
+
+// OPS-EXCEPTIONS-01 phase 10: unified job-centric driver surface. One collection for
+// opportunities + active work, with the same accept/release/refuse actions for original,
+// corrective, and rescue jobs. The legacy order/batch endpoints below are removed in the
+// phase-10 destructive step once the Driver UI is flipped onto these.
+driverRoutes.openapi(createRoute({
+  method: 'get', path: '/driver/delivery-jobs',
+  responses: { 200: { description: 'Jobs do entregador', content: { 'application/json': { schema: Out } } } },
+}), async (c) => c.json({
+  opportunities: await listDriverJobOpportunities(c.get('db'), c.get('auth')!.sub),
+  active: await listDriverActiveJobs(c.get('db'), c.get('auth')!.sub),
+}, 200))
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/{id}/accept', request: { params: IdParam },
+  responses: { 200: { description: 'Job aceito', content: { 'application/json': { schema: Out } } } },
+}), async (c) => c.json(await acceptDeliveryJob(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow), 200))
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/{id}/release', request: { params: IdParam },
+  responses: { 200: { description: 'Job liberado', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { await releaseDeliveryJob(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow); return c.json({ released: true }, 200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/{id}/refuse', request: { params: IdParam, body: { content: { 'application/json': { schema: RefuseJobBody } } } },
+  responses: { 200: { description: 'Job recusado', content: { 'application/json': { schema: Out } } } },
+}), async (c) => { await refuseDeliveryJob(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json').requestId).catch(rethrow); return c.json({ refused: true }, 200) })
 
 driverRoutes.openapi(createRoute({
   method: 'get', path: '/driver/offers',
