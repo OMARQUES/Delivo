@@ -217,10 +217,11 @@ describe('rotas de devolução', () => {
     expect((await upload('image/png')).status).toBe(201)
 
     const descriptor = { id: expect.any(String), contentType: 'image/webp', createdAt: expect.any(String) }
+    // Store + admin surface the evidence descriptors without leaking the raw object key; the
+    // driver's own returns read moved to the unified /driver/operations, which carries no evidence.
     for (const [path, token] of [
       ['/admin/returns', adminToken],
       ['/store/me/orders?scope=returns', storeToken],
-      ['/driver/deliveries?scope=returns', driverToken],
     ] as const) {
       const res = await req(path, {}, token)
       expect(res.status).toBe(200)
@@ -232,8 +233,6 @@ describe('rotas de devolução', () => {
       const [row] = JSON.parse(text) as Record<string, unknown>[]
       expect(row).toMatchObject({ id: order.id, returnEvidence: [descriptor, descriptor] })
     }
-    const driverList = await req('/driver/deliveries?scope=returns', {}, driverToken)
-    expect(await driverList.json()).toMatchObject([{ id: order.id, returnPhotoCount: 2 }])
   })
 
   it('falha fechada com erro sanitizado quando bucket, banco ou retenção quebram', async () => {

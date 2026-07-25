@@ -167,11 +167,9 @@ describe('cross-tenant isolation — foreign resources are inaccessible', () => 
     await testDb.update(orders).set({ driverId: driverA.user.id, status: 'OUT_FOR_DELIVERY' }).where(eq(orders.id, order.id))
     const driverB = await createTestSession({ sub: crypto.randomUUID(), role: 'DRIVER', name: 'DriverB' }, env.JWT_SECRET)
 
+    // Order-level isolation on a kept read; the unified job/task custody actions enforce the same
+    // foreign-driver fail-closed in the custody-handoff / delivery-attempt / rescue service suites.
     expect((await req(`/driver/earnings/orders/${order.id}`, driverB)).status).toBe(404)
-    blocked((await req(`/driver/orders/${order.id}/collect`, driverB, { method: 'POST', body: '{}' })).status)
-    blocked((await req(`/driver/orders/${order.id}/pickup-proof`, driverB)).status)
-    // Deliver requires a code; a foreign driver with a well-formed body still fails closed.
-    blocked((await req(`/driver/orders/${order.id}/deliver`, driverB, { method: 'POST', body: JSON.stringify({ code: '000000' }) })).status)
   })
 })
 

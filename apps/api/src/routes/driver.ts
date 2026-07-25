@@ -1,45 +1,17 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { AvailabilitySchema, DeliveryFailSchema, StartShiftSchema } from '@delivery/shared/schemas'
-import { HandoffCodeSubmitSchema, PickupQrScanSchema, StoreArrivalSchema, resolveGeofenceEnforcement } from '@delivery/shared'
+import { AvailabilitySchema, StartShiftSchema } from '@delivery/shared/schemas'
+import { HandoffCodeSubmitSchema, PickupQrScanSchema, resolveGeofenceEnforcement } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { authMiddleware, requireRole } from '../middleware/auth'
-import {
-  consumePickupQr,
-  driverCollectBatch,
-  driverCollectOrder,
-  getDriverBatchPickupProof,
-  getDriverOrderPickupProof,
-  PickupHandoffError,
-} from '../services/pickup-handoff.service'
-import { HandoffCompletionError, verifyAndCompleteCustomerHandoff } from '../services/handoff-completion.service'
+import { PickupHandoffError } from '../services/pickup-handoff.service'
+import { HandoffCompletionError } from '../services/handoff-completion.service'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
-import {
-  DispatchError,
-  acceptDelivery,
-  acceptShiftDelivery,
-  confirmArrival,
-  failDelivery,
-  getDriverProfile,
-  listAvailableDeliveries,
-  listDriverDeliveries,
-  listShiftDeliveries,
-  refuseDirectDelivery,
-  releaseDelivery,
-  setAvailability,
-  setDriverPixKey,
-} from '../services/dispatch.service'
-import {
-  BatchError,
-  acceptBatch,
-  listAvailableBatches,
-  listShiftBatches,
-  refuseBatch,
-  releaseBatch,
-} from '../services/batch.service'
-import { getDriverContext, getDriverDeliveries, getDriverOpportunities } from '../services/driver-operations.service'
+import { DispatchError, getDriverProfile, setAvailability, setDriverPixKey } from '../services/dispatch.service'
+import { BatchError } from '../services/batch.service'
+import { getDriverContext } from '../services/driver-operations.service'
 import { JobError, acceptDeliveryJob, refuseDeliveryJob, releaseDeliveryJob } from '../services/delivery-job.service'
 import { listDriverActiveJobs, listDriverJobOpportunities } from '../services/driver-job-view.service'
 import { listDriverActiveOperations } from '../services/driver-operations-view.service'
@@ -366,63 +338,6 @@ driverRoutes.openapi(createRoute({
   responses: { 200: { description: 'Turnos recentes', content: { 'application/json': { schema: z.array(Out) } } } },
 }), async (c) => c.json(await listDriverRecentShifts(c.get('db'), c.get('auth')!.sub), 200))
 
-driverRoutes.openapi(createRoute({
-  method: 'get', path: '/driver/shift-deliveries',
-  responses: { 200: { description: 'Entregas do turno', content: { 'application/json': { schema: z.array(Out) } } } },
-}), async (c) => c.json(await listShiftDeliveries(c.get('db'), c.get('auth')!.sub), 200))
-
-driverRoutes.openapi(createRoute({
-  method: 'get', path: '/driver/shift-batches',
-  responses: { 200: { description: 'Pacotes do turno', content: { 'application/json': { schema: z.array(Out) } } } },
-}), async (c) => c.json(await listShiftBatches(c.get('db'), c.get('auth')!.sub), 200))
-
-driverRoutes.openapi(createRoute({
-  method: 'post', path: '/driver/orders/{id}/accept-shift', request: { params: IdParam },
-  responses: { 200: { description: 'Entrega do turno aceita', content: { 'application/json': { schema: Out } } } },
-}), async (c) => c.json(await acceptShiftDelivery(
-  c.get('db'), c.get('auth')!.sub, c.req.valid('param').id,
-).catch(rethrow), 200))
-
-driverRoutes.openapi(createRoute({
-  method: 'post', path: '/driver/orders/{id}/refuse-direct', request: { params: IdParam },
-  responses: { 200: { description: 'Direcionamento recusado', content: { 'application/json': { schema: Out } } } },
-}), async (c) => c.json(await refuseDirectDelivery(
-  c.get('db'), c.get('auth')!.sub, c.req.valid('param').id,
-).catch(rethrow), 200))
-
-driverRoutes.openapi(createRoute({
-  method: 'post', path: '/driver/batches/{id}/refuse', request: { params: IdParam },
-  responses: { 200: { description: 'Pacote recusado', content: { 'application/json': { schema: Out } } } },
-}), async (c) => c.json(await refuseBatch(
-  c.get('db'), c.get('auth')!.sub, c.req.valid('param').id,
-).catch(rethrow), 200))
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/driver/orders/{id}/arrived',
-    request: { params: IdParam, body: { content: { 'application/json': { schema: StoreArrivalSchema } } } },
-    responses: { 200: { description: 'Chegada registrada', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(toDriverActionResult(await confirmArrival(
-    c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json'),
-    { enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT) },
-  ).catch(rethrow)), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'get',
-    path: '/driver/deliveries/operations',
-    responses: {
-      200: {
-        description: 'Entregas ativas e devoluções pendentes',
-        content: { 'application/json': { schema: z.object({ active: z.array(Out), returns: z.array(Out) }) } },
-      },
-    },
-  }),
-  async (c) => c.json(await getDriverDeliveries(c.get('db'), c.get('auth')!.sub), 200),
-)
-
 driverRoutes.openapi(
   createRoute({
     method: 'get',
@@ -446,98 +361,6 @@ driverRoutes.openapi(
 
 driverRoutes.openapi(
   createRoute({
-    method: 'get',
-    path: '/driver/opportunities',
-    responses: { 200: { description: 'Oportunidades (modo derivado no servidor)', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(await getDriverOpportunities(c.get('db'), c.get('auth')!.sub), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'get',
-    path: '/driver/batches',
-    responses: { 200: { description: 'Pacotes disponíveis', content: { 'application/json': { schema: z.array(Out) } } } },
-  }),
-  async (c) => c.json(await listAvailableBatches(c.get('db'), c.get('auth')!.sub), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/batches/{id}/accept',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Pacote aceito', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(await acceptBatch(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/batches/{id}/release',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Pacote liberado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(await releaseBatch(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/batches/{id}/collect',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Pacote coletado', content: { 'application/json': { schema: Out } } } },
-  }),
-  // NONE mode only: the assigned Driver's own batch collect. CLICK/QR are rejected here.
-  async (c) => c.json(await driverCollectBatch(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'get',
-    path: '/driver/orders/{id}/pickup-proof',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Prova de coleta (PIN, nunca QR ao entregador)', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const secret = resolveHandoffSecret(c)
-    await protectPickupProof(c)
-    return c.json(await getDriverOrderPickupProof(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, secret).catch(rethrow), 200)
-  },
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'get',
-    path: '/driver/batches/{id}/pickup-proof',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Prova de coleta do pacote', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const secret = resolveHandoffSecret(c)
-    await protectPickupProof(c)
-    return c.json(await getDriverBatchPickupProof(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, secret).catch(rethrow), 200)
-  },
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/pickup-qr/consume',
-    request: { body: { content: { 'application/json': { schema: PickupQrScanSchema } } } },
-    responses: { 200: { description: 'Coleta confirmada via QR', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const secret = resolveHandoffSecret(c)
-    await consumeAll(c, [POLICIES.handoffPickupQrScanPrincipalMinute], c.get('auth')!.sub)
-    await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-    return c.json(await consumePickupQr(c.get('db'), c.get('auth')!.sub, c.req.valid('json').token, secret, new Date()).catch(rethrow), 200)
-  },
-)
-
-driverRoutes.openapi(
-  createRoute({
     method: 'patch',
     path: '/driver/me/availability',
     request: { body: { content: { 'application/json': { schema: AvailabilitySchema } } } },
@@ -554,77 +377,6 @@ driverRoutes.openapi(
     responses: { 200: { description: 'Salvo', content: { 'application/json': { schema: Out } } } },
   }),
   async (c) => c.json(await setDriverPixKey(c.get('db'), c.get('auth')!.sub, c.req.valid('json').pixKey), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'get',
-    path: '/driver/available',
-    responses: { 200: { description: 'Entregas disponíveis', content: { 'application/json': { schema: z.array(Out) } } } },
-  }),
-  async (c) => c.json(await listAvailableDeliveries(c.get('db'), c.get('auth')!.sub), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'get',
-    path: '/driver/deliveries',
-    request: { query: z.object({ scope: z.enum(['active', 'done', 'returns']).default('active') }) },
-    responses: { 200: { description: 'Minhas entregas', content: { 'application/json': { schema: z.array(Out) } } } },
-  }),
-  async (c) => c.json(await listDriverDeliveries(c.get('db'), c.get('auth')!.sub, c.req.valid('query').scope), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/orders/{id}/accept',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Aceita', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(await acceptDelivery(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/orders/{id}/release',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Liberada', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(await releaseDelivery(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/orders/{id}/collect',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Coletada', content: { 'application/json': { schema: Out } } } },
-  }),
-  // NONE mode only: the assigned Driver's own collect. CLICK/QR are rejected here.
-  async (c) => c.json(toDriverActionResult(await driverCollectOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id).catch(rethrow)), 200),
-)
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/orders/{id}/deliver',
-    request: { params: IdParam, body: { content: { 'application/json': { schema: HandoffCodeSubmitSchema } } } },
-    responses: { 200: { description: 'Entregue', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const secret = resolveHandoffSecret(c)
-    await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
-    await consumeAll(c, [POLICIES.handoffCodeSubmitIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-    const outcome = await verifyAndCompleteCustomerHandoff(c.get('db'), {
-      purpose: 'DELIVERY', driverUserId: c.get('auth')!.sub, orderId: c.req.valid('param').id,
-      submittedCode: c.req.valid('json').code, secret, now: new Date(),
-      appEnv: c.env.APP_ENV,
-    }).catch(rethrow)
-    if (outcome.result !== 'COMPLETED') throw new HTTPException(409, { message: HANDOFF_GENERIC_MESSAGE })
-    return c.json(toDriverActionResult(outcome.order!), 200)
-  },
 )
 
 driverRoutes.openapi(
@@ -710,17 +462,3 @@ driverRoutes.put('/driver/orders/:id/return-photo', async (c) => {
     throw new HTTPException(500, { message: 'Internal Server Error' })
   }
 })
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/orders/{id}/fail',
-    request: { params: IdParam, body: { content: { 'application/json': { schema: DeliveryFailSchema } } } },
-    responses: { 200: { description: 'Falha registrada', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) =>
-    c.json(toDriverActionResult(await failDelivery(
-      c.get('db'), c.get('auth')!.sub, c.req.valid('param').id,
-      c.req.valid('json'),
-    ).catch(rethrow)), 200),
-)
