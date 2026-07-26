@@ -1,6 +1,6 @@
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { fulfillmentIncidents, fulfillmentTasks, orders } from '../db/schema'
+import { fulfillmentIncidents, fulfillmentTaskItems, fulfillmentTasks, orders } from '../db/schema'
 import { deriveOrderProgress } from '@delivery/shared'
 import type { FulfillmentOutcome, FulfillmentTaskStatus, PublicOrderProgress } from '@delivery/shared'
 
@@ -88,11 +88,15 @@ export type CustomerIncidentCard = {
   outcome: string | null
 }
 
+/** A frozen manifest line the customer can claim against, with its task-scoped id. */
+export type ClaimableLine = { fulfillmentTaskItemId: string; nameSnapshot: string; quantity: number; unitValueCents: number }
+export type ClaimableTask = { taskId: string; claimWindowUntil: string; lines: ClaimableLine[] }
+
 export async function listCustomerFulfillmentIncidents(
   db: Db,
   orderId: string,
   customerId: string,
-): Promise<{ incidents: CustomerIncidentCard[]; claimableTasks: { taskId: string; claimWindowUntil: string }[] }> {
+): Promise<{ incidents: CustomerIncidentCard[]; claimableTasks: ClaimableTask[] }> {
   const [order] = await db.select({ customerId: orders.customerId }).from(orders).where(eq(orders.id, orderId)).limit(1)
   if (!order || order.customerId !== customerId) return { incidents: [], claimableTasks: [] }
 
@@ -120,6 +124,28 @@ export async function listCustomerFulfillmentIncidents(
     .where(and(eq(fulfillmentTasks.orderId, orderId), eq(fulfillmentTasks.status, 'DELIVERED')))
 
   const now = Date.now()
+  const openTasks = tasks.filter((t) => t.claimWindowUntil && t.claimWindowUntil.getTime() > now)
+
+  // The claim UI selects frozen manifest lines, so the window carries them with it.
+  const linesByTask = new Map<string, ClaimableLine[]>()
+  if (openTasks.length > 0) {
+    const lines = await db
+      .select({
+        id: fulfillmentTaskItems.id,
+        taskId: fulfillmentTaskItems.taskId,
+        nameSnapshot: fulfillmentTaskItems.nameSnapshot,
+        quantity: fulfillmentTaskItems.quantity,
+        unitValueCents: fulfillmentTaskItems.unitValueCents,
+      })
+      .from(fulfillmentTaskItems)
+      .where(inArray(fulfillmentTaskItems.taskId, openTasks.map((t) => t.id)))
+    for (const l of lines) {
+      const list = linesByTask.get(l.taskId) ?? []
+      list.push({ fulfillmentTaskItemId: l.id, nameSnapshot: l.nameSnapshot, quantity: l.quantity, unitValueCents: l.unitValueCents })
+      linesByTask.set(l.taskId, list)
+    }
+  }
+
   return {
     incidents: rows.map((r) => ({
       id: r.id, type: r.type, taskId: r.taskId,
@@ -127,8 +153,10 @@ export async function listCustomerFulfillmentIncidents(
       resolvedAt: r.closedAt?.toISOString() ?? null,
       outcome: r.outcome,
     })),
-    claimableTasks: tasks
-      .filter((t) => t.claimWindowUntil && t.claimWindowUntil.getTime() > now)
-      .map((t) => ({ taskId: t.id, claimWindowUntil: t.claimWindowUntil!.toISOString() })),
+    claimableTasks: openTasks.map((t) => ({
+      taskId: t.id,
+      claimWindowUntil: t.claimWindowUntil!.toISOString(),
+      lines: linesByTask.get(t.id) ?? [],
+    })),
   }
 }

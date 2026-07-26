@@ -22,10 +22,12 @@ type Item = {
   note: string | null
   options: { id: string; label: string }[]
 }
-type Incident = { id: string; type: string; state: string; outcome: string | null; currentDeadlineAt: string | null; selectedResolution: string | null; correctionAddressId: string | null }
-type FulfillmentRun = { runId: string; resourceKind: 'CORRECTION_RUN' | 'RESCUE_RUN'; status: string; legStatus: string; pickupMode: string | null; items: { name: string; quantity: number }[]; createdAt: string }
-type RouteChange = { id: string; status: string; version: number; responseDeadlineAt: string | null; createdAt: string }
-type IncidentRead = { incidents: Incident[]; fulfillmentRuns: FulfillmentRun[]; routeChanges: RouteChange[] }
+// OPS-EXCEPTIONS-01 phase 10: the customer sees CUSTOMER-visible incident envelopes and the
+// delivered tasks still inside their claim window, with the frozen manifest lines to claim against.
+type Incident = { id: string; type: string; taskId: string | null; openedAt: string; resolvedAt: string | null; outcome: string | null }
+type ClaimableLine = { fulfillmentTaskItemId: string; nameSnapshot: string; quantity: number; unitValueCents: number }
+type ClaimableTask = { taskId: string; claimWindowUntil: string; lines: ClaimableLine[] }
+type IncidentRead = { incidents: Incident[]; claimableTasks: ClaimableTask[] }
 type Address = { id: string; label: string | null; addressText: string; reference: string | null; lat: number; lng: number }
 type Order = {
   id: string
@@ -71,13 +73,11 @@ const copied = ref(false)
 const isCancelling = ref(false)
 const confirmingHandoff = ref(false)
 const incidents = ref<Incident[]>([])
-const fulfillmentRuns = ref<FulfillmentRun[]>([])
-const routeChanges = ref<RouteChange[]>([])
+const claimableTasks = ref<ClaimableTask[]>([])
 const addresses = ref<Address[]>([])
-const claimItemId = ref('')
-const claimOptionId = ref('')
+const claimLineId = ref('')
 const claimQuantity = ref(1)
-const claimComponents = ref<Array<{ kind: 'ITEM' | 'OPTION'; orderItemId: string; orderItemOptionId?: string; quantity: number; label: string }>>([])
+const claimComponents = ref<Array<{ fulfillmentTaskItemId: string; quantity: number; label: string }>>([])
 const claimPreference = ref<'REFUND' | 'REDELIVERY'>('REFUND')
 const claimType = ref<'ITEM_MISSING' | 'ITEM_WRONG' | 'ITEM_DAMAGED'>('ITEM_MISSING')
 const incidentBusy = ref(false)
@@ -109,14 +109,13 @@ async function load(ctx: RefreshRunContext): Promise<void> {
     const orderId = route.params.orderId as string
     const [next, incidentResult, addressRows] = await Promise.all([
       api<Order>(`/orders/${orderId}`),
-      api<IncidentRead>(`/orders/${orderId}/incidents`),
+      api<IncidentRead>(`/orders/${orderId}/fulfillment-incidents`),
       api<Address[]>('/me/addresses'),
     ])
     if (ctx.isStale()) return
     order.value = next
     incidents.value = incidentResult?.incidents ?? []
-    fulfillmentRuns.value = incidentResult?.fulfillmentRuns ?? []
-    routeChanges.value = incidentResult?.routeChanges ?? []
+    claimableTasks.value = incidentResult?.claimableTasks ?? []
     addresses.value = addressRows ?? []
     error.value = ''
   } catch (e) {
@@ -125,16 +124,15 @@ async function load(ctx: RefreshRunContext): Promise<void> {
 }
 
 async function openClaim() {
-  if (!order.value || claimComponents.value.length === 0 || incidentBusy.value) return
+  const task = claimableTask.value
+  if (!order.value || !task || claimComponents.value.length === 0 || incidentBusy.value) return
   incidentBusy.value = true; error.value = ''
   try {
-    await api(`/orders/${order.value.id}/incidents/item-claim`, {
+    await api(`/orders/${order.value.id}/fulfillment-tasks/${task.taskId}/item-claim`, {
       method: 'POST', body: JSON.stringify({
         type: claimType.value, preference: claimPreference.value,
         components: claimComponents.value.map((component) => ({
-          kind: component.kind,
-          orderItemId: component.orderItemId,
-          ...(component.orderItemOptionId ? { orderItemOptionId: component.orderItemOptionId } : {}),
+          fulfillmentTaskItemId: component.fulfillmentTaskItemId,
           quantity: component.quantity,
         })),
         requestId: crypto.randomUUID(),
@@ -147,44 +145,28 @@ async function openClaim() {
 }
 
 function addClaimComponent() {
-  const item = selectedClaimItem.value
-  if (!item) return
-  const kind = claimOptionId.value ? 'OPTION' as const : 'ITEM' as const
-  const key = `${item.id}:${claimOptionId.value || 'ITEM'}`
-  if (claimComponents.value.some((component) => `${component.orderItemId}:${component.orderItemOptionId || 'ITEM'}` === key)) return
-  if (claimComponents.value.some((component) => component.orderItemId === item.id && (kind === 'ITEM' || component.kind === 'ITEM'))) {
-    error.value = 'Não misture o item inteiro com um adicional do mesmo item.'
-    return
-  }
-  const option = item.options.find((entry) => entry.id === claimOptionId.value)
+  const line = selectedClaimLine.value
+  if (!line) return
+  if (claimComponents.value.some((component) => component.fulfillmentTaskItemId === line.fulfillmentTaskItemId)) return
   claimComponents.value.push({
-    kind, orderItemId: item.id, ...(option ? { orderItemOptionId: option.id } : {}),
-    quantity: Math.min(item.quantity, Math.max(1, Math.trunc(claimQuantity.value))),
-    label: option ? `${item.nameSnapshot}: ${option.label}` : item.nameSnapshot,
+    fulfillmentTaskItemId: line.fulfillmentTaskItemId,
+    quantity: Math.min(line.quantity, Math.max(1, Math.trunc(claimQuantity.value))),
+    label: line.nameSnapshot,
   })
 }
 
 async function disputeIncident(incidentId: string) {
   if (!order.value || incidentBusy.value) return
   incidentBusy.value = true
-  try { await api(`/orders/${order.value.id}/incidents/${incidentId}/dispute`, { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID() }) }); await refresh() }
+  try { await api(`/orders/${order.value.id}/fulfillment-incidents/${incidentId}/contest`, { method: 'POST', body: '{}' }); await refresh() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível contestar.' }
-  finally { incidentBusy.value = false }
-}
-
-async function uploadIncidentEvidence(incidentId: string, event: Event) {
-  const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ''
-  if (!order.value || !file) return
-  incidentBusy.value = true
-  try { await api(`/orders/${order.value.id}/incidents/${incidentId}/evidence`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }); await refresh() }
-  catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível anexar a foto.' }
   finally { incidentBusy.value = false }
 }
 
 async function proposeDelayedAddress() {
   if (!order.value || !delayedAddressId.value || incidentBusy.value) return
   incidentBusy.value = true
-  try { await api(`/orders/${order.value.id}/delayed-address-change`, { method: 'POST', body: JSON.stringify({ addressId: delayedAddressId.value, requestId: crypto.randomUUID() }) }); await refresh() }
+  try { await api(`/orders/${order.value.id}/address-change`, { method: 'POST', body: JSON.stringify({ addressId: delayedAddressId.value }) }); await refresh() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível propor o endereço.' }
   finally { incidentBusy.value = false }
 }
@@ -217,20 +199,6 @@ async function saveNewAddress() {
   } finally { incidentBusy.value = false }
 }
 
-async function proposeCorrectionAddress(incidentId: string) {
-  if (!order.value || !correctionAddressId.value || incidentBusy.value) return
-  incidentBusy.value = true; error.value = ''
-  try {
-    await api(`/orders/${order.value.id}/incidents/${incidentId}/correction-address`, {
-      method: 'POST',
-      body: JSON.stringify({ addressId: correctionAddressId.value, requestId: crypto.randomUUID() }),
-    })
-    await refresh()
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Não foi possível propor o endereço para a reentrega.'
-  } finally { incidentBusy.value = false }
-}
-
 function onCustomerPush(event: Event) {
   const detail = (event as CustomEvent<{ topic?: string; orderId?: string }>).detail
   if ((detail?.topic === 'customer-orders' || detail?.topic === 'order-conversations')
@@ -258,23 +226,15 @@ onBeforeUnmount(() => {
 
 const stepIndex = computed(() => (order.value ? STEPS.indexOf(order.value.status) : -1))
 const isFinal = computed(() => order.value && ['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED'].includes(order.value.status))
-const activeIncident = computed(() => incidents.value.find((incident) => !incident.outcome) ?? null)
-const selectedClaimItem = computed(() => order.value?.items.find((item) => item.id === claimItemId.value) ?? null)
-const claimEligible = computed(() => order.value?.status === 'DELIVERED'
-  && Boolean(order.value.postDeliveryClaimDeadlineAt)
-  && new Date(order.value.postDeliveryClaimDeadlineAt!).getTime() > now.value
-  && !activeIncident.value)
+const activeIncident = computed(() => incidents.value.find((incident) => !incident.resolvedAt) ?? null)
+// The claim window is authoritative on the delivered task, not on the commercial order.
+const claimableTask = computed(() => claimableTasks.value[0] ?? null)
+const selectedClaimLine = computed(() =>
+  claimableTask.value?.lines.find((line) => line.fulfillmentTaskItemId === claimLineId.value) ?? null)
+const claimEligible = computed(() => claimableTask.value !== null && !activeIncident.value)
 const lateAddressEligible = computed(() => Boolean(order.value?.cancellationPolicy?.lateEligibleAt)
   && !isFinal.value
   && now.value >= new Date(order.value!.cancellationPolicy!.lateEligibleAt!).getTime())
-const hasActiveCorrectionRun = computed(() => fulfillmentRuns.value.some((run) =>
-  run.resourceKind === 'CORRECTION_RUN' && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(run.status)))
-function canProposeCorrectionAddress(incident: Incident) {
-  return !incident.outcome
-    && ['ITEM_MISSING', 'ITEM_WRONG', 'ITEM_DAMAGED', 'GOODS_DAMAGED_IN_TRANSIT'].includes(incident.type)
-    && ['AWAITING_STORE', 'IN_CORRECTION'].includes(incident.state)
-    && !hasActiveCorrectionRun.value
-}
 const paymentCountdown = computed(() => {
   const exp = order.value?.payment?.expiresAt
   if (!exp) return null
@@ -485,53 +445,34 @@ async function confirmHandoff() {
         <h2 class="font-semibold">Ajuda com este pedido</h2>
         <ul v-if="incidents.length" class="space-y-2 text-sm">
           <li v-for="incident in incidents" :key="incident.id" class="rounded bg-white p-2">
-            <strong>{{ incident.type }}</strong> · {{ incident.outcome ?? incident.state }}
-            <span v-if="incident.currentDeadlineAt" class="block text-xs text-gray-500">Prazo: {{ new Date(incident.currentDeadlineAt).toLocaleString('pt-BR') }}</span>
-            <div v-if="!incident.outcome" class="mt-2 flex gap-2">
-              <button v-if="incident.state === 'IN_CORRECTION'" class="rounded border px-2 py-1" :disabled="incidentBusy" @click="disputeIncident(incident.id)">Contestar decisão</button>
-              <label class="cursor-pointer rounded border px-2 py-1">Anexar foto<input class="hidden" type="file" accept="image/jpeg,image/png,image/webp" :disabled="incidentBusy" @change="uploadIncidentEvidence(incident.id, $event)" /></label>
-            </div>
-            <div v-if="canProposeCorrectionAddress(incident)" class="mt-2 space-y-2 rounded border p-2">
-              <label class="block">Endereço alternativo para eventual reentrega
-                <select v-model="correctionAddressId" data-testid="correction-address-select" class="mt-1 w-full rounded border p-2">
-                  <option value="">Selecione um endereço</option>
-                  <option v-for="address in addresses" :key="address.id" :value="address.id">{{ address.label ? `${address.label} — ` : '' }}{{ address.addressText }}</option>
-                </select>
-              </label>
-              <div class="flex flex-wrap gap-2">
-                <button type="button" class="rounded border px-2 py-1" @click="beginNewAddress('CORRECTION')">Cadastrar endereço</button>
-                <button type="button" data-testid="correction-address-propose" class="rounded border px-2 py-1 disabled:opacity-50" :disabled="!correctionAddressId || incidentBusy" @click="proposeCorrectionAddress(incident.id)">Usar na reentrega</button>
-              </div>
-              <p v-if="incident.correctionAddressId" class="text-xs text-green-700">Endereço alternativo registrado. A loja escolherá o destino ao criar a reentrega.</p>
+            <strong>{{ incident.type }}</strong>
+            <span v-if="incident.outcome"> · {{ incident.outcome }}</span>
+            <span v-else class="text-purple-800"> · em análise</span>
+            <span class="block text-xs text-gray-500">Aberto em {{ new Date(incident.openedAt).toLocaleString('pt-BR') }}</span>
+            <div v-if="!incident.resolvedAt" class="mt-2 flex gap-2">
+              <button class="rounded border px-2 py-1" :disabled="incidentBusy" @click="disputeIncident(incident.id)">Contestar decisão</button>
             </div>
           </li>
         </ul>
-        <div v-if="claimEligible" class="space-y-2 border-t pt-2">
+        <div v-if="claimEligible && claimableTask" class="space-y-2 border-t pt-2">
+          <p class="text-xs text-gray-600">
+            Você pode reclamar itens desta entrega até
+            {{ new Date(claimableTask.claimWindowUntil).toLocaleString('pt-BR') }}.
+          </p>
           <label class="block">Problema
             <select v-model="claimType" class="mt-1 w-full rounded border p-2"><option value="ITEM_MISSING">Item faltando</option><option value="ITEM_WRONG">Item errado</option><option value="ITEM_DAMAGED">Item danificado</option></select>
           </label>
           <label class="block">Item
-            <select v-model="claimItemId" class="mt-1 w-full rounded border p-2" @change="claimOptionId = ''"><option value="">Selecione</option><option v-for="item in order.items" :key="item.id" :value="item.id">{{ item.nameSnapshot }}</option></select>
+            <select v-model="claimLineId" data-testid="claim-line-select" class="mt-1 w-full rounded border p-2">
+              <option value="">Selecione</option>
+              <option v-for="line in claimableTask.lines" :key="line.fulfillmentTaskItemId" :value="line.fulfillmentTaskItemId">{{ line.nameSnapshot }}</option>
+            </select>
           </label>
-          <label v-if="selectedClaimItem?.options.length" class="block">Componente
-            <select v-model="claimOptionId" class="mt-1 w-full rounded border p-2"><option value="">Item inteiro</option><option v-for="option in selectedClaimItem.options" :key="option.id" :value="option.id">Somente {{ option.label }}</option></select>
-          </label>
-          <label class="block">Quantidade <input v-model.number="claimQuantity" type="number" min="1" :max="selectedClaimItem?.quantity ?? 1" class="ml-2 w-20 rounded border p-1" /></label>
-          <button type="button" class="rounded border px-2 py-1" :disabled="!claimItemId" @click="addClaimComponent">Adicionar componente</button>
-          <ul v-if="claimComponents.length" class="space-y-1 text-sm"><li v-for="(component, index) in claimComponents" :key="`${component.orderItemId}:${component.orderItemOptionId ?? 'ITEM'}`" class="flex justify-between rounded bg-white p-2"><span>{{ component.quantity }}× {{ component.label }}</span><button class="underline" @click="claimComponents.splice(index, 1)">Remover</button></li></ul>
+          <label class="block">Quantidade <input v-model.number="claimQuantity" type="number" min="1" :max="selectedClaimLine?.quantity ?? 1" class="ml-2 w-20 rounded border p-1" /></label>
+          <button type="button" class="rounded border px-2 py-1" :disabled="!claimLineId" @click="addClaimComponent">Adicionar componente</button>
+          <ul v-if="claimComponents.length" class="space-y-1 text-sm"><li v-for="(component, index) in claimComponents" :key="component.fulfillmentTaskItemId" class="flex justify-between rounded bg-white p-2"><span>{{ component.quantity }}× {{ component.label }}</span><button class="underline" @click="claimComponents.splice(index, 1)">Remover</button></li></ul>
           <label class="block">Preferência <select v-model="claimPreference" class="ml-2 rounded border p-1"><option value="REFUND">Reembolso</option><option value="REDELIVERY">Reentrega</option></select></label>
           <button class="rounded bg-purple-700 px-3 py-2 text-white disabled:opacity-50" :disabled="claimComponents.length === 0 || incidentBusy" @click="openClaim">Abrir reclamação</button>
-        </div>
-        <div v-if="fulfillmentRuns.length" class="border-t pt-2 text-sm">
-          <h3 class="font-medium">Histórico de correções e resgates</h3>
-          <p v-for="run in fulfillmentRuns" :key="run.runId" class="mt-1 rounded bg-white p-2">
-            {{ run.resourceKind === 'CORRECTION_RUN' ? 'Correção' : 'Resgate' }} · {{ run.status }}
-            <span v-if="run.items.length" class="block text-xs text-gray-500">{{ run.items.map((item) => `${item.quantity}× ${item.name}`).join(', ') }}</span>
-          </p>
-        </div>
-        <div v-if="routeChanges.length" class="border-t pt-2 text-sm">
-          <h3 class="font-medium">Alterações de endereço</h3>
-          <p v-for="proposal in routeChanges" :key="proposal.id">Versão {{ proposal.version }} · {{ proposal.status }}</p>
         </div>
       </section>
 
