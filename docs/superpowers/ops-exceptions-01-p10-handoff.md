@@ -43,72 +43,76 @@ Each surface is flipped route + UI + tests together, staying build-green every c
 
 Migrations 0052–0061 all verified from-zero. Latest migration: **0061**.
 
-### Phase 10 steps 1–2 — customer + driver surfaces FULLY CUT OVER
+### Phase 10 steps 1–3 — ALL FOUR SURFACES CUT OVER
 | Step | Commit | Delivers |
 |---|---|---|
-| 1 | `4730d68` | `GET /orders/:id` returns `fulfillmentProgress` (getOrderProgress) additively |
-| 2a | `9fb8877` | `driver-job-view.service` (opportunities + active job cards) |
-| 2b-i | `15ea57a` | `GET /driver/delivery-jobs` + accept/release/refuse |
-| 2b-ii | `5246d3f` | job/task custody routes: pickup-proof/collect/pickup-qr, deliver (generic-409 no-oracle), delivery-attempt, incidents resume/fail, unsafe, cannot-continue, return declare, rescue transfer/source-unavailable |
-| 2c-A | `7b83401` | **AvailableView** rewritten onto unified opportunities |
-| 2c-B+C | `17fdc64` | `driver-operations-view.service` (`listDriverActiveOperations`) behind `GET /driver/operations`; `POST /driver/fulfillment-tasks/:id/damage`; `POST /driver/address-changes/:id/accept\|refuse` |
-| 2c-D | `d463011` | **DeliveriesView** rewritten task-centric onto `/driver/operations` + all unified action endpoints |
-| 2c-E | `62c8b34` | removed dead legacy driver fulfillment routes + unused imports; updated/deleted their tests |
+| 1 | `4730d68` | `GET /orders/:id` returns `fulfillmentProgress` additively |
+| 2a–2b | `9fb8877`,`15ea57a`,`5246d3f` | driver job read service; job accept/release/refuse; custody routes (pickup/deliver/attempt/unsafe/cannot-continue/return/rescue) |
+| 2c | `7b83401`,`17fdc64`,`d463011`,`62c8b34` | driver UI (Available + Deliveries) rewritten task-centric; `/driver/operations`; damage + address-change routes; **legacy driver endpoints removed** |
+| 3 store | `7ff8526`,`dfb355a` | `store-fulfillment-view` + `store-dispatch` services, `/store/me/fulfillment`, `/store/me/delivery-jobs*`, task handoff, return-obligation confirm/waive, incident decisions; new **Operação** screen at `/loja/operacao` |
+| 3 admin | `bea11f0`,`24872a7` | `admin-fulfillment-incident` service + `/admin/fulfillment-incidents*`; admin queue + detail UI on the unified envelope |
+| 3 customer | `eaeb356`,`6870a2c`,`d4e7be4`,`1271609` | `/orders/:id/fulfillment-incidents`, task-scoped confirm/item-claim/contest, `/orders/:id/address-change`; OrderTrackingView flipped |
 
-**The customer read projection and the entire driver app (opportunities, active work, pickup,
-deliver, problems, address change, returns, rescue) now run exclusively on the unified core.**
+**Locked product decisions (from the user, step 3):**
+1. **A package is not a model.** The Store selects 1..N READY tasks and they become ONE
+   `DeliveryJob`. The batch builder is gone from the UI; `delivery_batches` is dropped at step 5.
+2. **A remedy is one click** — creating it also dispatches it (pool by default).
+3. **UI stays utilitarian** — visual identity is the dedicated plan 11.
 
-### Verification (as of last commit `62c8b34`)
-- `@delivery/api`: typecheck + lint clean, **1652/1652 tests pass**.
-- `@delivery/driver`: typecheck + lint clean, **62 tests pass**, production build succeeds.
-- `delivery_test` was reset from zero after a container restart (contamination gotcha) before the
-  final api runs.
+**Also decided while implementing:**
+- `PublicDeliveryCard` gained `selfConfirmAvailable`. Both no-leak guards
+  (`order-progress.service.test`, `customer-order-progress.service.test`) were updated
+  deliberately: it is the customer's own capability, not internal vocabulary. The guards still
+  forbid any job/assignment/driver/incident/coordinate key — keep them that way.
+- Dropped with their engines (utilitarian scope): customer incident-evidence upload, the separate
+  corrective-address flow, the correction/rescue run history, the store batch builder, the driver
+  completed-history disclosure and return-evidence thumbnails.
 
----
+### Verification at `1271609`
+- `@delivery/api`: typecheck + lint clean, **1677/1677 tests**.
+- `@delivery/web`: typecheck + lint clean, **159/159 tests**, build succeeds.
+- `@delivery/driver`: typecheck + lint clean, **62/62 tests**, build succeeds.
 
-## 3. What REMAINS (Phase 10 steps 3–5 + Phase 11) — scoped, not started
+## 3. What REMAINS — steps 4 and 5, then phase 11
 
-This is a large, multi-session effort. Sizes measured on the current tree:
-
-### Step 3 — flip store / admin / incidents routes + their `apps/web` UIs onto the unified core
-Backend routes still on the legacy model (must be rewritten, not adapted):
-- `apps/api/src/routes/store-orders.ts` (426 lines) — imports `dispatch`, `batch`, `pickup-handoff`, `handoff-completion`
-- `apps/api/src/routes/incidents.ts` (791) — `pickup-handoff`, `item-claim`, `incident-fulfillment`, `cargo-recovery`, `rescue-transfer`, `delayed-address-change`
-- `apps/api/src/routes/admin-incidents.ts` (110) — `rescue-transfer`
-- `apps/api/src/routes/admin-handoff.ts` (58) — `handoff-completion`
-- `apps/api/src/routes/handoff.ts` (88) — `customer-handoff`
-- `apps/api/src/routes/orders.ts` (238) — `handoff-completion`
-
-Store-side equivalents needed on the unified core (some may already exist and only need wiring):
-store READY release (already wired via `releaseFulfillmentTasksForOrder`), store pickup confirm
-(`custody-handoff` STORE_TO_DRIVER — exists), store return confirm/waive (`return-obligation`
-`confirmReturn`/`waiveReturn` — exist), store cargo-damage resolve (`cargo-damage`
-`storeResolveTaskCargoDamage` — exists), item-claim store decision (`fulfillment-item-claim` —
-exists), admin incident actions (`fulfillment-incident` — exists). The work is a **store/admin read
-projection** (analogous to `driver-operations-view`) + rewiring these routes to the services above,
-plus rewriting the ~19 `apps/web` views/components that touch fulfillment/incident/handoff.
+Everything below is unstarted. Both surfaces run in parallel today: the new engine serves all four
+UIs, while the legacy engine still answers its (now unreferenced) routes.
 
 ### Step 4 — `orders.status` write path from the projection
-Drive `FULFILLING` / `DELIVERED` / `NOT_FULFILLED` from `deriveOrderProgress` (add the enum values),
-latch `DELIVERED`; chat revoke-on-reassign; push relevance over live relations. Currently
-`order.status` still uses legacy values (`OUT_FOR_DELIVERY`, `DELIVERY_FAILED`, …) written by legacy
-services. This is the bridge that makes the projection authoritative for the commercial order.
+Drive `FULFILLING` / `DELIVERED` / `NOT_FULFILLED` from `deriveOrderProgress` (add the enum values
+in a migration), latch `DELIVERED`, revoke chat on reassign, and scope push relevance to live
+relations. Today `order.status` still carries the legacy values (`OUT_FOR_DELIVERY`,
+`DELIVERY_FAILED`) written by legacy services — this step is what makes the projection
+authoritative for the commercial order. Expect fallout in order-status labels, transitions and the
+customer/store status UIs.
 
-### Step 5 — destructive drop (LAST) + legacy service deletion
-Only after steps 3–4 leave **zero** references. Drop `delivery_batches`,
-`incident_fulfillment_runs/orders/items/run_refusals`, `rescue_transfer_challenges`, the legacy
-`orders` driver/pickup/return/recovery/handoff columns + `active_recovery_run_id`, and old enum
-values. Delete ~4419 lines across `dispatch`, `batch`, `pickup-handoff`, `handoff-completion`,
-`customer-handoff`, `item-claim`, `incident-fulfillment`, `cargo-recovery`, `rescue-transfer`,
-`delayed-address-change` services (+ old `incident.service`/projection/deadline), and rewrite/delete
-their tests. Then symbol scans for dead references.
+### Step 5 — destructive drop (LAST) + legacy removal
+Only when nothing references them. Two coupled halves:
+- **Routes** (now dead, no frontend calls them): the legacy blocks of `store-orders.ts`
+  (request-driver/own/specific/withdraw, release-driver, handoff/verify, order+batch pickup
+  proof/confirm, batches CRUD, confirm-return, `/store/me/operations`), all of `incidents.ts`
+  **except** `GET /incident-evidence/:evidenceId` (SEC-MEDIA serving, self-contained), the legacy
+  `order_incidents` half of `admin-incidents.ts`, `admin-handoff.ts`, `handoff.ts`, and
+  `/orders/:id/handoff/confirm` in `orders.ts`.
+- **Services + schema**: ~4419 lines across `dispatch`, `batch`, `pickup-handoff`,
+  `handoff-completion`, `customer-handoff`, `item-claim`, `incident-fulfillment`, `cargo-recovery`,
+  `rescue-transfer`, `delayed-address-change` (+ old `incident.service`/projection/deadline), then a
+  migration dropping `delivery_batches`, `incident_fulfillment_*`, `rescue_transfer_challenges`, the
+  legacy `orders` driver/pickup/return/recovery/handoff columns + `active_recovery_run_id`, and the
+  old enum values.
+
+**Test blast radius for step 5** (measured): `incidents.routes.test.ts` (138),
+`store-orders.routes.test.ts` (429), `delayed-address-change.service.test.ts` (133),
+`returns.routes.test.ts` (415, partial), plus `authorization-matrix`/`authorization-boundary`
+manifests and ~10 legacy service test files (`dispatch`, `batch`, `pickup-handoff`,
+`handoff-completion`, `customer-handoff`, `item-claim`, `incident-fulfillment`, `cargo-recovery`,
+`delayed-address-change`). The authorization matrix asserts a forbidden actor gets exactly 403, so
+**every removed route must also be removed from its MANIFEST array** or it 404s and fails.
 
 ### Phase 11 — hardening + full gates + close
 `pnpm --filter @delivery/{shared,api,web,driver} test`, `pnpm typecheck`, `pnpm lint`, `pnpm build`,
 staging builds, `wrangler deploy --env staging --dry-run`, `git diff --check`, migration-from-zero
 twice, scan for old symbols.
-
----
 
 ## 4. Key decisions + gotchas (read before continuing)
 
