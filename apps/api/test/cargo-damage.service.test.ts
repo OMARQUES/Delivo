@@ -54,12 +54,12 @@ beforeEach(async () => {
 const report = () => reportTaskCargoDamage(testDb, { taskId, driverUserId: driverId, damageCategory: 'SPILLED', note: 'caiu', requestKey: crypto.randomUUID(), now: new Date() })
 
 describe('reportTaskCargoDamage', () => {
-  it('opens an internal incident and takes the task out of the deliverable set', async () => {
+  it('opens an internal incident and holds the task awaiting its return', async () => {
     const { incidentId } = await report()
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
     expect(inc).toMatchObject({ family: 'CARGO_DAMAGE', visibility: 'INTERNAL', affectedTaskId: taskId })
     const [task] = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId))
-    expect(task!.status).toBe('FAILED')
+    expect(task!.status).toBe('AWAITING_RETURN')
   })
 
   it('rejects a report from a driver who is not the custody holder', async () => {

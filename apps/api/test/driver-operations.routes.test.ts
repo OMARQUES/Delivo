@@ -75,14 +75,15 @@ describe('driver operations routes', () => {
     expect(body.active.map((a) => a.taskId)).toContain(t.taskId)
   })
 
-  it('reports cargo damage: task fails', async () => {
+  it('reports cargo damage: task awaits its return', async () => {
     const t = await activeTask('ACTIVE')
     const res = await app.request(`/driver/fulfillment-tasks/${t.taskId}/damage`, {
       method: 'POST', headers: h(), body: JSON.stringify({ damageCategory: 'SPILLED', note: 'caiu', requestId: crypto.randomUUID() }),
     }, env)
     expect(res.status).toBe(200)
     const [task] = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, t.taskId))
-    expect(task!.status).toBe('FAILED')
+    // Damaged goods are still in custody and the Store has not decided: not terminal yet.
+    expect(task!.status).toBe('AWAITING_RETURN')
   })
 
   it('accepts a pending address change: destination is updated', async () => {

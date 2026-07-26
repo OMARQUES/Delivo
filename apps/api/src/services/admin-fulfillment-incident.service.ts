@@ -157,6 +157,17 @@ export async function getAdminFulfillmentIncident(db: Db, incidentId: string): P
   }
 }
 
+/**
+ * Outcomes ADMIN may record directly.
+ *
+ * An outcome is a claim about what happened. REFUND_ISSUED, REDELIVERED, RETURNED and RESCUED
+ * assert a financial or physical effect that only the corresponding flow can actually produce
+ * (a provider refund, a remedy task delivered, a return confirmed, a rescue completed). Letting
+ * the admin stamp them here would record a settlement that never occurred, so the queue is limited
+ * to genuinely administrative closures.
+ */
+const ADMIN_CLOSEABLE_OUTCOMES = ['ADMIN_RESOLVED', 'NO_REFUND', 'RESPONSIBILITY_RECORDED'] as const
+
 /** Admin last word: close an open incident with an explicit outcome, audited on the envelope. */
 export async function adminResolveFulfillmentIncident(
   db: Db,
@@ -167,6 +178,13 @@ export async function adminResolveFulfillmentIncident(
       .where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
     if (!incident) throw new IncidentError('INCIDENT_NOT_FOUND', 'Incidente não encontrado', 404)
     if (incident.closedAt) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente já resolvido', 409)
+    if (!(ADMIN_CLOSEABLE_OUTCOMES as readonly string[]).includes(input.outcome)) {
+      throw new IncidentError(
+        'INCIDENT_NOT_ALLOWED',
+        'Este desfecho precisa ser produzido pelo fluxo correspondente, não registrado pelo ADMIN',
+        400,
+      )
+    }
 
     await recordFulfillmentIncidentEvent(tx, {
       incidentId: incident.id, orderId: incident.orderId, actorRole: 'ADMIN', actorUserId: input.adminUserId,

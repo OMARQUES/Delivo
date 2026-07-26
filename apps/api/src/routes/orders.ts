@@ -241,10 +241,11 @@ const ItemClaimBody = z.object({
   components: z.array(z.object({ fulfillmentTaskItemId: z.uuid(), quantity: z.number().int().positive() })).min(1).max(50),
   requestId: z.string().min(8).max(200),
 })
+// The customer proposes a destination, never a price: the Driver's new pay is derived
+// server-side and can only ever increase from the frozen value.
 const AddressChangeBody = z.object({
   addressId: z.uuid(),
   taskIds: z.array(z.uuid()).min(1).max(30).optional(),
-  newPayCents: z.number().int().nonnegative().optional(),
 })
 
 orderRoutes.openapi(createRoute({
@@ -297,6 +298,6 @@ orderRoutes.openapi(createRoute({
   const b = c.req.valid('json')
   return c.json(await createAddressChangeGroup(c.get('db'), {
     orderId: c.req.valid('param').id, customerUserId: c.get('auth')!.sub, addressId: b.addressId,
-    taskIds: b.taskIds, newPayCents: b.newPayCents, now: new Date(),
+    taskIds: b.taskIds, now: new Date(),
   }).catch(rethrow), 200)
 })

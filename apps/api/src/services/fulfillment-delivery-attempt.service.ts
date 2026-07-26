@@ -123,11 +123,24 @@ export async function resumeDeliveryAttempt(db: Db, input: { incidentId: string;
   })
 }
 
-/** Definitive failure (driver gives up or the contact window elapsed): fail + return the goods. */
-export async function failDeliveryAttempt(db: Db, input: { incidentId: string; now: Date }): Promise<void> {
+/**
+ * Definitive failure (driver gives up or the contact window elapsed): fail + return the goods.
+ *
+ * `driverUserId` is required for the Driver-initiated path and identifies the acting Driver; the
+ * incident must be their own. Omitting it marks a system call (the deadline runner, where the
+ * contact window simply elapsed) — a route must never omit it, or any authenticated Driver
+ * holding a UUID could fail another Driver's delivery and force a return.
+ */
+export async function failDeliveryAttempt(
+  db: Db,
+  input: { incidentId: string; now: Date; driverUserId?: string },
+): Promise<void> {
   return db.transaction(async (tx) => {
     const [incident] = await tx.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
     if (!incident || incident.family !== 'DELIVERY_ATTEMPT') throw new IncidentError('INCIDENT_NOT_FOUND', 'Tentativa não encontrada', 404)
+    if (input.driverUserId && incident.originUserId !== input.driverUserId) {
+      throw new IncidentError('INCIDENT_NOT_FOUND', 'Tentativa não encontrada', 404)
+    }
     if (incident.closedAt) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Tentativa já resolvida', 409)
     if (!incident.affectedTaskId || !incident.affectedAssignmentId) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Tentativa incompleta', 409)
     await settleAttemptFail(tx, incident.id, incident.affectedTaskId, incident.affectedAssignmentId, input.now)

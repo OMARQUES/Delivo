@@ -1,15 +1,17 @@
 import { and, eq, isNull } from 'drizzle-orm'
-import type { DamageCategory } from '@delivery/shared'
-import type { Db } from '../db/client'
+import { canTransitionDeliveryJob, type DamageCategory } from '@delivery/shared'
+import type { Db, DbTransaction } from '../db/client'
 import {
   deliveryAssignments,
   deliveryJobTasks,
+  deliveryJobs,
   fulfillmentIncidents,
   fulfillmentTaskItems,
   fulfillmentTasks,
   incidentCargoDamage,
 } from '../db/schema'
 import { IncidentError } from './incident.service'
+import { closeAssignment } from './delivery-assignment.service'
 import { syncOrderStatusFromTasks } from './order-progress.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
 import { createRemedyFulfillmentTask } from './fulfillment-task.service'
@@ -27,6 +29,34 @@ import { recordItemRefund } from './finance.service'
  */
 
 /** The driver reports the current task's cargo as damaged; the task leaves the deliverable set. */
+
+/**
+ * End a task's live membership and, when its job has nothing left to carry, close the job and its
+ * assignment. Used when a task leaves the deliverable set without being delivered.
+ */
+async function releaseGenerationForTask(
+  tx: DbTransaction,
+  taskId: string,
+  jobId: string,
+  assignmentId: string,
+  reason: string,
+  now: Date,
+): Promise<void> {
+  await tx.update(deliveryJobTasks).set({ endedAt: now })
+    .where(and(eq(deliveryJobTasks.jobId, jobId), eq(deliveryJobTasks.taskId, taskId), isNull(deliveryJobTasks.endedAt)))
+  const [remaining] = await tx.select({ id: deliveryJobTasks.id }).from(deliveryJobTasks)
+    .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt))).limit(1)
+  if (remaining) return
+  const [job] = await tx.select({ status: deliveryJobs.status }).from(deliveryJobs).where(eq(deliveryJobs.id, jobId)).limit(1)
+  if (job && canTransitionDeliveryJob(job.status, 'FAILED')) {
+    await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: now })
+      .where(and(eq(deliveryJobs.id, jobId), eq(deliveryJobs.status, job.status)))
+  }
+  const [live] = await tx.select({ id: deliveryAssignments.id }).from(deliveryAssignments)
+    .where(and(eq(deliveryAssignments.id, assignmentId), eq(deliveryAssignments.status, 'ACTIVE'))).limit(1)
+  if (live) await closeAssignment(tx, assignmentId, 'FAILED', reason)
+}
+
 export async function reportTaskCargoDamage(
   db: Db,
   input: { taskId: string; driverUserId: string; damageCategory?: DamageCategory | null; note?: string | null; requestKey: string; now: Date },
@@ -54,9 +84,15 @@ export async function reportTaskCargoDamage(
     await tx.insert(incidentCargoDamage).values({
       incidentId: incident.id, taskId: input.taskId, damageCategory: input.damageCategory ?? null,
     })
-    // Out of the deliverable set immediately. Custody is settled by the return obligation below.
-    await tx.update(fulfillmentTasks).set({ status: 'FAILED', closedAt: input.now })
+    // Out of the deliverable set, but NOT terminal: the goods are damaged and still in the
+    // Driver's custody, and the Store has not decided yet. AWAITING_RETURN keeps the order
+    // FULFILLING (the customer must not read "Entrega não realizada" before any decision); the
+    // task only becomes FAILED when the return closes, or is superseded by a replacement task.
+    await tx.update(fulfillmentTasks).set({ status: 'AWAITING_RETURN' })
       .where(and(eq(fulfillmentTasks.id, input.taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
+    // This Driver is no longer delivering it, so the generation must close with the task —
+    // otherwise the job stays IN_ROUTE and the assignment ACTIVE forever.
+    await releaseGenerationForTask(tx, input.taskId, membership.jobId, assignment.id, 'CARGO_DAMAGED', input.now)
     await syncOrderStatusFromTasks(tx, task.orderId)
     return { incidentId: incident.id }
   })

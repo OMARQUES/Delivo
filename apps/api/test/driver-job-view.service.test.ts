@@ -55,7 +55,8 @@ describe('listDriverJobOpportunities', () => {
     const opps = await listDriverJobOpportunities(testDb, poolDriver)
     expect(opps.map((o) => o.id)).toEqual([a.jobId])
     expect(opps[0]!.tasks).toHaveLength(1)
-    expect(opps[0]!.tasks[0]!.destAddressText).toBe('Rua Cliente')
+    // Pre-accept the customer's street address is withheld from the pool.
+    expect(opps[0]!.tasks[0]!.destAddressText).toBeNull()
   })
 
   it('shows a shift driver own/specific jobs at the store, not the general pool', async () => {

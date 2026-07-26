@@ -31,10 +31,9 @@ type Detail = {
   holder: { assignmentId: string; driverUserId: string; driverName: string; jobId: string } | null
 }
 
-const OUTCOMES = [
-  'ADMIN_RESOLVED', 'REFUND_ISSUED', 'NO_REFUND', 'REDELIVERED', 'RETURNED',
-  'RELEASED', 'RESCUED', 'SAFETY_STOPPED', 'RESPONSIBILITY_RECORDED',
-] as const
+// Only administrative closures. Effectful outcomes (refund, redelivery, return, rescue) are
+// produced by their own flows; the admin cannot stamp them here.
+const OUTCOMES = ['ADMIN_RESOLVED', 'NO_REFUND', 'RESPONSIBILITY_RECORDED'] as const
 
 const route = useRoute()
 const detail = ref<Detail | null>(null)

@@ -26,6 +26,11 @@ export type DriverJobTaskCard = {
   id: string
   fulfillment: 'DELIVERY' | 'PICKUP'
   status: string
+  /**
+   * Only populated once the Driver holds the job. An open offer must not disclose the customer's
+   * street address to every eligible Driver in the pool — they get distance and the Store, and
+   * the destination is released on accept.
+   */
   destAddressText: string | null
 }
 
@@ -39,7 +44,7 @@ export type DriverJobCard = {
   payCents: number | null
 }
 
-async function taskCardsByJob(db: Db, jobIds: string[]): Promise<Map<string, DriverJobTaskCard[]>> {
+async function taskCardsByJob(db: Db, jobIds: string[], revealDestination: boolean): Promise<Map<string, DriverJobTaskCard[]>> {
   const out = new Map<string, DriverJobTaskCard[]>()
   if (jobIds.length === 0) return out
   const rows = await db
@@ -57,7 +62,7 @@ async function taskCardsByJob(db: Db, jobIds: string[]): Promise<Map<string, Dri
     .orderBy(deliveryJobTasks.routeSequence)
   for (const r of rows) {
     const list = out.get(r.jobId) ?? []
-    list.push({ id: r.id, fulfillment: r.fulfillment, status: r.status, destAddressText: r.destAddressText })
+    list.push({ id: r.id, fulfillment: r.fulfillment, status: r.status, destAddressText: revealDestination ? r.destAddressText : null })
     out.set(r.jobId, list)
   }
   return out
@@ -89,7 +94,8 @@ export async function listDriverJobOpportunities(db: Db, driverUserId: string): 
     .orderBy(desc(deliveryJobs.createdAt))
     .limit(50)
 
-  const cards = await taskCardsByJob(db, rows.map((r) => r.id))
+  // Opportunities are pre-accept: withhold the destination.
+  const cards = await taskCardsByJob(db, rows.map((r) => r.id), false)
   return rows.map((r) => ({ id: r.id, status: r.status, pickupSource: r.pickupSource, storeName: r.storeName, target: r.target, tasks: cards.get(r.id) ?? [], payCents: null }))
 }
 
@@ -111,7 +117,8 @@ export async function listDriverActiveJobs(db: Db, driverUserId: string): Promis
     .orderBy(desc(deliveryJobs.createdAt))
     .limit(50)
 
-  const cards = await taskCardsByJob(db, rows.map((r) => r.id))
+  // The Driver holds these jobs, so the destination is theirs to see.
+  const cards = await taskCardsByJob(db, rows.map((r) => r.id), true)
   const pays = rows.length > 0
     ? await db.select({ assignmentId: deliveryAssignmentTasks.assignmentId, payCents: deliveryAssignmentTasks.payCents })
       .from(deliveryAssignmentTasks).where(inArray(deliveryAssignmentTasks.assignmentId, rows.map((r) => r.assignmentId)))

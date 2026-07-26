@@ -187,7 +187,7 @@ driverRoutes.openapi(createRoute({
 driverRoutes.openapi(createRoute({
   method: 'post', path: '/driver/incidents/{id}/fail', request: { params: IdParam },
   responses: { 200: { description: 'Tentativa encerrada com devolução', content: { 'application/json': { schema: Out } } } },
-}), async (c) => { await failDeliveryAttempt(c.get('db'), { incidentId: c.req.valid('param').id, now: new Date() }).catch(rethrow); return c.json({ failed: true }, 200) })
+}), async (c) => { await failDeliveryAttempt(c.get('db'), { incidentId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, now: new Date() }).catch(rethrow); return c.json({ failed: true }, 200) })
 
 driverRoutes.openapi(createRoute({
   method: 'post', path: '/driver/fulfillment-tasks/{id}/unsafe', request: { params: IdParam, body: { content: { 'application/json': { schema: UnsafeBody } } } },

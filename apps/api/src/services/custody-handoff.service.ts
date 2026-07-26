@@ -2,6 +2,7 @@ import { and, eq, gt, isNull } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import {
   custodyHandoffs,
+  deliveryAssignmentTasks,
   deliveryAssignments,
   deliveryJobTasks,
   deliveryJobs,
@@ -16,6 +17,8 @@ import { canTransitionDeliveryJob, canTransitionFulfillmentTask, resolveStoreCla
 import type { AppEnv, DeliveryJobStatus, PickupConfirmationMode } from '@delivery/shared'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
 import { syncOrderStatusFromTasks } from './order-progress.service'
+import { closeAssignment } from './delivery-assignment.service'
+import { recordAssignmentTaskDeliveryLedger } from './finance.service'
 import {
   deriveCustomerHandoffCode,
   derivePickupPin,
@@ -97,6 +100,82 @@ async function currentGenerationForTask(
   return { jobId: membership.jobId, assignmentId: assignment.id, driverUserId: assignment.driverUserId }
 }
 
+/**
+ * Close out a Driver generation once one of its tasks is delivered.
+ *
+ * The delivery of a task must be a single transactional settlement, otherwise the job stays
+ * ASSIGNED, the assignment stays ACTIVE, the membership stays open and the Driver is never paid.
+ * Per delivered task we end the membership and credit the frozen pay exactly once; when the job
+ * has no live membership left, the job and its assignment reach COMPLETED together.
+ */
+async function settleDeliveredGeneration(
+  tx: DbTransaction,
+  task: typeof fulfillmentTasks.$inferSelect,
+  generation: { jobId: string; assignmentId: string },
+  now: Date,
+): Promise<void> {
+  await tx
+    .update(deliveryJobTasks)
+    .set({ endedAt: now })
+    .where(and(
+      eq(deliveryJobTasks.jobId, generation.jobId),
+      eq(deliveryJobTasks.taskId, task.id),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+
+  // Driver pay is frozen per assignment-task; the writer is idempotent on that pair.
+  const [assignment] = await tx
+    .select({ driverUserId: deliveryAssignments.driverUserId, mode: deliveryAssignments.assignmentMode })
+    .from(deliveryAssignments)
+    .where(eq(deliveryAssignments.id, generation.assignmentId))
+    .limit(1)
+  const [pay] = await tx
+    .select({ payCents: deliveryAssignmentTasks.payCents })
+    .from(deliveryAssignmentTasks)
+    .where(and(
+      eq(deliveryAssignmentTasks.assignmentId, generation.assignmentId),
+      eq(deliveryAssignmentTasks.taskId, task.id),
+    ))
+    .limit(1)
+  if (assignment && pay) {
+    await recordAssignmentTaskDeliveryLedger(tx, {
+      orderId: task.orderId,
+      storeId: task.storeId,
+      driverUserId: assignment.driverUserId,
+      assignmentId: generation.assignmentId,
+      taskId: task.id,
+      mode: assignment.mode ?? 'GENERAL_POOL',
+      payCents: pay.payCents,
+    })
+  }
+
+  // Anything still live in this job keeps it running (a batch serving other orders).
+  const [remaining] = await tx
+    .select({ id: deliveryJobTasks.id })
+    .from(deliveryJobTasks)
+    .where(and(eq(deliveryJobTasks.jobId, generation.jobId), isNull(deliveryJobTasks.endedAt)))
+    .limit(1)
+  if (remaining) return
+
+  const [job] = await tx
+    .select({ status: deliveryJobs.status })
+    .from(deliveryJobs)
+    .where(eq(deliveryJobs.id, generation.jobId))
+    .limit(1)
+  if (job && canTransitionDeliveryJob(job.status, 'COMPLETED')) {
+    await tx
+      .update(deliveryJobs)
+      .set({ status: 'COMPLETED', closedAt: now })
+      .where(and(eq(deliveryJobs.id, generation.jobId), eq(deliveryJobs.status, job.status)))
+  }
+  const [live] = await tx
+    .select({ id: deliveryAssignments.id })
+    .from(deliveryAssignments)
+    .where(and(eq(deliveryAssignments.id, generation.assignmentId), eq(deliveryAssignments.status, 'ACTIVE')))
+    .limit(1)
+  if (live) await closeAssignment(tx, generation.assignmentId, 'COMPLETED', 'DELIVERED')
+}
+
 async function settleCustomerCustody(
   tx: DbTransaction,
   task: typeof fulfillmentTasks.$inferSelect,
@@ -109,6 +188,13 @@ async function settleCustomerCustody(
   if (!canTransitionFulfillmentTask(task.status, 'DELIVERED')) {
     throw new CustodyHandoffError('Task não está pronta para entrega', 409)
   }
+  // A Driver can only hand over goods they are actually holding. READY -> DELIVERED is legal in
+  // the state machine solely for the counter handoff (STORE_TO_CUSTOMER), where there is no
+  // Driver leg; allowing it for DRIVER_TO_CUSTOMER would let a Driver close a delivery without
+  // ever collecting at the Store, skipping the whole pickup proof.
+  if (policy === 'DRIVER_TO_CUSTOMER' && task.status !== 'ACTIVE') {
+    throw new CustodyHandoffError('Coleta na loja ainda não foi confirmada', 409)
+  }
   // Snapshot this task's post-delivery item-claim window at the moment custody settles.
   const [store] = await tx.select({ w: stores.postDeliveryClaimWindowMinutes }).from(stores).where(eq(stores.id, task.storeId)).limit(1)
   const platformWindow = resolveIncidentSettings(await getPlatformSettings(tx), appEnv).itemClaimWindowMinutes
@@ -120,6 +206,10 @@ async function settleCustomerCustody(
     .where(and(eq(fulfillmentTasks.id, task.id), eq(fulfillmentTasks.status, task.status)))
     .returning()
   if (!delivered) throw new CustodyHandoffError('Task mudou — recarregue', 409)
+  // One transactional settlement: end the membership, credit the Driver for this task, and close
+  // the job/assignment when nothing is left to deliver. Without this the delivery left the job
+  // ASSIGNED, the assignment ACTIVE and no ledger entry at all.
+  if (generation) await settleDeliveredGeneration(tx, delivered, generation, now)
   // The commercial status follows the projection: the order is DELIVERED once every leaf is.
   await syncOrderStatusFromTasks(tx, task.orderId)
   await tx.insert(custodyHandoffs).values({
@@ -156,6 +246,12 @@ export async function completeCustomerReceipt(
   return db.transaction(async (tx) => {
     const task = await lockTask(tx, input.taskId)
 
+    // Terminal first: settling a delivery closes the generation, so a replayed call would no
+    // longer find a live assignment and would misreport a 404 instead of ALREADY_TERMINAL.
+    if (task.status === 'DELIVERED' || task.status === 'FAILED' || task.status === 'CANCELLED') {
+      return { result: 'ALREADY_TERMINAL' as const }
+    }
+
     let generation: { jobId: string; assignmentId: string } | null = null
     let fromUserId: string
     if (input.policy === 'DRIVER_TO_CUSTOMER') {
@@ -166,10 +262,6 @@ export async function completeCustomerReceipt(
     } else {
       if (task.storeId !== input.storeId || task.fulfillment !== 'PICKUP') throw new CustodyHandoffError('Entrega não encontrada', 404)
       fromUserId = input.actorUserId
-    }
-
-    if (task.status === 'DELIVERED' || task.status === 'FAILED' || task.status === 'CANCELLED') {
-      return { result: 'ALREADY_TERMINAL' as const }
     }
 
     const actorId = fromUserId
