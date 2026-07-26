@@ -2785,6 +2785,13 @@ original, corrective, or rescue Drivers. Work is isolated on branch
 Shared **290**, API **1527**, Web **159**, and Driver **62** tests before tracked
 changes. No database reset, deploy, provider call, remote write, or user-owned-file
 mutation occurred.
+**Correction progress — canonical hold/incident state (2026-07-26):**
+`AWAITING_RESOLUTION` is now a non-terminal fulfillment-task state and remains
+Customer-visible `IN_PROGRESS`; the unified incident envelope owns its bounded state,
+requires `RESOLVED` together with closure/outcome, and enforces one open operational
+incident per commercial order. Focused red/green evidence: Shared fulfillment/progress
+**40/40** and API schema/incident/projection **28/28**. Migration `0063` is a branch-local
+TDD delta and must be folded into consolidated `0052` before cutover.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

@@ -3,6 +3,7 @@ import type {
   IncidentFamily,
   IncidentOriginRole,
   IncidentOutcome,
+  IncidentState,
   IncidentType,
   IncidentVisibility,
 } from '@delivery/shared'
@@ -14,9 +15,8 @@ import { IncidentError, uniqueViolationConstraint } from './incident.service'
 /**
  * OPS-EXCEPTIONS-01 phase 6: the typed-incident kernel.
  *
- * A fresh envelope (fulfillment_incidents) that allows many concurrent incidents per order,
- * one per (family, resource) conflict key. There is no universal state machine — each family
- * owns its state in its own table (phases 7-9). The kernel provides only the shared primitives:
+ * A single operational envelope per order. Family tables keep their typed payload while the
+ * envelope owns the shared state, deadline, hold, and terminal outcome. The kernel provides:
  * lock-ordered open (idempotent, conflict-atomic), immutable idempotent events, mutable-field
  * transition, close/outcome, and tenant/visibility checks. Deadlines are scheduled through the
  * workflow-deadline kernel; evidence/location integration reuses the existing minimized stores.
@@ -50,8 +50,7 @@ export type OpenFulfillmentIncidentResult = {
 /**
  * Open an incident. The caller must already hold the order lock. Idempotent: an exact retry
  * (same conflict key, requestKey, actor, openCode) returns the existing incident; a genuine
- * second incident colliding on the same conflict key fails atomically with INCIDENT_ALREADY_ACTIVE.
- * Incidents on different resources/families coexist freely.
+ * second operational incident on the order fails atomically with INCIDENT_ALREADY_ACTIVE.
  */
 export async function openFulfillmentIncident(
   tx: DbTransaction,
@@ -153,6 +152,7 @@ export async function recordFulfillmentIncidentEvent(
 }
 
 export type FulfillmentIncidentPatch = Partial<{
+  state: Exclude<IncidentState, 'RESOLVED'>
   visibility: IncidentVisibility
   holdsStoreProceeds: boolean
   currentDeadlineAt: Date | null
@@ -179,6 +179,7 @@ export async function closeFulfillmentIncident(
   const closedAt = new Date()
   const [row] = await tx.update(fulfillmentIncidents)
     .set({
+      state: 'RESOLVED',
       outcome: input.outcome,
       publicReasonCode: input.publicReasonCode ?? sql`${fulfillmentIncidents.publicReasonCode}`,
       closedAt,

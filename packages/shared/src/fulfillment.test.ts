@@ -42,6 +42,7 @@ describe('fulfillment enums', () => {
       'READY',
       'ACTIVE',
       'AWAITING_RETURN',
+      'AWAITING_RESOLUTION',
       'DELIVERED',
       'FAILED',
       'CANCELLED',
@@ -87,11 +88,22 @@ describe('fulfillment task state machine', () => {
     expect(canTransitionFulfillmentTask('AWAITING_RETURN', 'FAILED')).toBe(true)
   })
 
+  it('keeps an operational hold non-terminal after custody is resolved', () => {
+    expect(canTransitionFulfillmentTask('READY', 'AWAITING_RESOLUTION')).toBe(true)
+    expect(canTransitionFulfillmentTask('ACTIVE', 'AWAITING_RESOLUTION')).toBe(true)
+    expect(canTransitionFulfillmentTask('AWAITING_RETURN', 'AWAITING_RESOLUTION')).toBe(true)
+    expect(canTransitionFulfillmentTask('AWAITING_RESOLUTION', 'READY')).toBe(true)
+    expect(canTransitionFulfillmentTask('AWAITING_RESOLUTION', 'FAILED')).toBe(true)
+    expect(canTransitionFulfillmentTask('AWAITING_RESOLUTION', 'CANCELLED')).toBe(true)
+    expect(isTerminalFulfillmentTask('AWAITING_RESOLUTION')).toBe(false)
+  })
+
   it('allows cancellation from every non-terminal state', () => {
     expect(canTransitionFulfillmentTask('PLANNED', 'CANCELLED')).toBe(true)
     expect(canTransitionFulfillmentTask('READY', 'CANCELLED')).toBe(true)
     expect(canTransitionFulfillmentTask('ACTIVE', 'CANCELLED')).toBe(true)
     expect(canTransitionFulfillmentTask('AWAITING_RETURN', 'CANCELLED')).toBe(true)
+    expect(canTransitionFulfillmentTask('AWAITING_RESOLUTION', 'CANCELLED')).toBe(true)
   })
 
   it('rejects skipping and moving backwards', () => {

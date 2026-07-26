@@ -15,6 +15,7 @@ import {
   deliveryJobs,
   fulfillmentTaskItems,
   fulfillmentTasks,
+  fulfillmentIncidents,
   orderItems,
   orders,
   returnObligations,
@@ -159,6 +160,60 @@ describe('invariant: one open return per task', () => {
       .set({ status: 'CONFIRMED', closedAt: new Date() })
       .where(eq(returnObligations.id, open!.id))
     await expect(testDb.insert(returnObligations).values({ ...base, businessKey: crypto.randomUUID() })).resolves.toBeTruthy()
+  })
+})
+
+describe('invariant: one operational incident per order', () => {
+  it('rejects a second open fulfillment incident even when its family and resource differ', async () => {
+    const firstTask = await createTask()
+    const secondTask = await createTask()
+    const base = { orderId, storeId, customerId, originRole: 'DRIVER' as const, originUserId: driverId }
+    await testDb.insert(fulfillmentIncidents).values({
+      ...base,
+      affectedTaskId: firstTask.id,
+      family: 'DELIVERY_ATTEMPT',
+      type: 'CUSTOMER_UNAVAILABLE',
+      conflictKey: `DELIVERY_ATTEMPT:${firstTask.id}`,
+    })
+    await expect(testDb.insert(fulfillmentIncidents).values({
+      ...base,
+      affectedTaskId: secondTask.id,
+      family: 'SAFETY',
+      type: 'UNSAFE_DELIVERY',
+      conflictKey: `SAFETY:${secondTask.id}`,
+    })).rejects.toThrow()
+  })
+
+  it('pairs an open state with no outcome and RESOLVED with closure', async () => {
+    const task = await createTask()
+    const base = {
+      orderId,
+      storeId,
+      customerId,
+      affectedTaskId: task.id,
+      originRole: 'DRIVER' as const,
+      originUserId: driverId,
+      family: 'SAFETY' as const,
+      type: 'UNSAFE_DELIVERY' as const,
+      conflictKey: `SAFETY:${task.id}`,
+    }
+    await expect(testDb.insert(fulfillmentIncidents).values({
+      ...base,
+      state: 'OPEN',
+      outcome: 'SAFETY_STOPPED',
+    })).rejects.toThrow()
+    await expect(testDb.insert(fulfillmentIncidents).values({
+      ...base,
+      state: 'OPEN',
+      outcome: 'SAFETY_STOPPED',
+      closedAt: new Date(),
+    })).rejects.toThrow()
+    await expect(testDb.insert(fulfillmentIncidents).values({
+      ...base,
+      state: 'RESOLVED',
+      outcome: 'SAFETY_STOPPED',
+      closedAt: new Date(),
+    })).resolves.toBeTruthy()
   })
 })
 

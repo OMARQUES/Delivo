@@ -80,6 +80,13 @@ describe('deriveOrderProgress — fulfillment aggregation', () => {
     })
   })
 
+  it('keeps a custody-resolved task awaiting an operational decision in progress', () => {
+    expect(deriveOrderProgress({
+      commercialStatus: 'FULFILLING',
+      tasks: [O('o1', 'AWAITING_RESOLUTION')],
+    })).toEqual({ progress: 'IN_PROGRESS', fulfillmentOutcome: 'IN_PROGRESS' })
+  })
+
   it('a partial failure (one delivered, one failed, no replacement) is NOT_FULFILLED', () => {
     expect(deriveOrderProgress({ commercialStatus: 'READY', tasks: [O('o1', 'DELIVERED'), O('o2', 'FAILED')] }).progress).toBe('NOT_FULFILLED')
   })

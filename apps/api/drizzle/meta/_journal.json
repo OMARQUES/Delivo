@@ -442,6 +442,13 @@
       "when": 1784941143441,
       "tag": "0062_unified_order_status",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1785108103626,
+      "tag": "0063_lucky_captain_cross",
+      "breakpoints": true
     }
   ]
 }

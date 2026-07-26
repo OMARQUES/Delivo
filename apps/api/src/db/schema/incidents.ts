@@ -514,6 +514,7 @@ export const fulfillmentIncidents = pgTable(
     originRole: incidentOriginRole('origin_role').notNull(),
     originUserId: uuid('origin_user_id').references(() => users.id, { onDelete: 'set null' }),
     visibility: incidentVisibility('visibility').notNull().default('INTERNAL'),
+    state: incidentState('state').notNull().default('OPEN'),
     // Family+resource conflict key (e.g. `ITEM_CLAIM:<taskItemId>`); one open incident per key.
     conflictKey: text('conflict_key').notNull(),
     holdsStoreProceeds: boolean('holds_store_proceeds').notNull().default(false),
@@ -528,12 +529,14 @@ export const fulfillmentIncidents = pgTable(
   (t) => [
     // At most one OPEN incident per conflict resource; closed history is unbounded.
     uniqueIndex('fulfillment_incidents_conflict_open_unique').on(t.conflictKey).where(sql`${t.closedAt} is null`),
+    uniqueIndex('fulfillment_incidents_order_open_unique').on(t.orderId).where(sql`${t.closedAt} is null`),
     index('fulfillment_incidents_order_idx').on(t.orderId, t.createdAt),
     index('fulfillment_incidents_store_family_idx').on(t.storeId, t.family),
     index('fulfillment_incidents_task_idx').on(t.affectedTaskId).where(sql`${t.affectedTaskId} is not null`),
     index('fulfillment_incidents_deadline_idx').on(t.currentDeadlineAt).where(sql`${t.closedAt} is null`),
     // A terminal outcome exists exactly when the incident is closed.
     check('fulfillment_incidents_outcome_coherent', sql`(${t.outcome} is null) = (${t.closedAt} is null)`),
+    check('fulfillment_incidents_closed_state', sql`(${t.closedAt} is null) = (${t.state} <> 'RESOLVED')`),
     check('fulfillment_incidents_public_reason_bounded', sql`${t.publicReasonCode} is null or char_length(${t.publicReasonCode}) <= 64`),
     check('fulfillment_incidents_private_note_bounded', sql`${t.privateNote} is null or char_length(${t.privateNote}) <= 1000`),
   ],

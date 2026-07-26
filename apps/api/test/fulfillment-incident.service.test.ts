@@ -48,13 +48,17 @@ function baseInput(over: OpenOverrides = {}) {
 const open = (over: OpenOverrides = {}) => testDb.transaction((tx) => openFulfillmentIncident(tx, baseInput(over)))
 
 describe('openFulfillmentIncident', () => {
-  it('lets incidents on different conflict keys coexist on one order', async () => {
-    const a = await open({ conflictKey: 'ITEM_CLAIM:c1' })
-    const b = await open({ family: 'DELIVERY_ATTEMPT', type: 'CUSTOMER_UNAVAILABLE', conflictKey: 'DELIVERY_ATTEMPT:t1', visibility: 'INTERNAL', originRole: 'DRIVER' })
-    expect(a.replayed).toBe(false)
-    expect(b.replayed).toBe(false)
-    const open2 = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.orderId, orderId))
-    expect(open2).toHaveLength(2)
+  it('rejects another operational family while the order already has an open incident', async () => {
+    await open({ conflictKey: 'ITEM_CLAIM:c1' })
+    await expect(open({
+      family: 'DELIVERY_ATTEMPT',
+      type: 'CUSTOMER_UNAVAILABLE',
+      conflictKey: 'DELIVERY_ATTEMPT:t1',
+      visibility: 'INTERNAL',
+      originRole: 'DRIVER',
+    })).rejects.toMatchObject({ code: 'INCIDENT_ALREADY_ACTIVE' })
+    const rows = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.orderId, orderId))
+    expect(rows).toHaveLength(1)
   })
 
   it('fails atomically when a second incident collides on the same conflict key', async () => {
@@ -77,6 +81,7 @@ describe('openFulfillmentIncident', () => {
     const [closed] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, first.incident.id))
     expect(closed!.closedAt).not.toBeNull()
     expect(closed!.outcome).toBe('REFUND_ISSUED')
+    expect(closed!.state).toBe('RESOLVED')
     // Same key is now reusable.
     const reopened = await open({ conflictKey: 'ITEM_CLAIM:c1', requestKey: 'r3' })
     expect(reopened.replayed).toBe(false)

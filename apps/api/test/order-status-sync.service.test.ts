@@ -7,7 +7,7 @@ import {
   deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
   fulfillmentTasks, orders, returnObligations,
 } from '../src/db/schema'
-import { syncOrderStatusFromTasks } from '../src/services/order-progress.service'
+import { getOrderProgress, syncOrderStatusFromTasks } from '../src/services/order-progress.service'
 import { confirmReturn, waiveReturn } from '../src/services/return-obligation.service'
 
 beforeAll(migrateTestDb)
@@ -29,7 +29,10 @@ beforeEach(async () => {
   driverId = (await createVerifiedTestUser({ name: 'Duda', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })).id
 })
 
-async function orderWithTask(orderStatus: 'READY' | 'DELIVERED' | 'CANCELLED', taskStatus: 'READY' | 'ACTIVE' | 'DELIVERED' | 'FAILED' | 'AWAITING_RETURN') {
+async function orderWithTask(
+  orderStatus: 'READY' | 'DELIVERED' | 'CANCELLED',
+  taskStatus: 'READY' | 'ACTIVE' | 'DELIVERED' | 'FAILED' | 'AWAITING_RETURN' | 'AWAITING_RESOLUTION',
+) {
   const terminalTask = ['DELIVERED', 'FAILED', 'CANCELLED'].includes(taskStatus)
   const [order] = await testDb.insert(orders).values({
     storeId, customerId, fulfillment: 'DELIVERY', paymentMethod: 'PIX_ONLINE',
@@ -85,6 +88,16 @@ describe('syncOrderStatusFromTasks', () => {
     const { orderId } = await orderWithTask('READY', 'AWAITING_RETURN')
     await syncOrderStatusFromTasks(testDb, orderId)
     expect(await statusOf(orderId)).toBe('FULFILLING')
+  })
+
+  it('keeps a task awaiting an operational decision in flight and customer-visible as generic progress', async () => {
+    const { orderId } = await orderWithTask('READY', 'AWAITING_RESOLUTION')
+    await syncOrderStatusFromTasks(testDb, orderId)
+    expect(await statusOf(orderId)).toBe('FULFILLING')
+    await expect(getOrderProgress(testDb, orderId)).resolves.toMatchObject({
+      progress: 'IN_PROGRESS',
+      deliveries: [{ step: 'IN_PROGRESS' }],
+    })
   })
 
   it('a remedy leaf supersedes a failed task, so the order is in flight again', async () => {

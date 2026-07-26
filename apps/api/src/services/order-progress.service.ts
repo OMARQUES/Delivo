@@ -36,6 +36,7 @@ function deliveryStep(status: FulfillmentTaskStatus): PublicDeliveryStep {
       return 'PREPARING'
     case 'ACTIVE':
     case 'AWAITING_RETURN':
+    case 'AWAITING_RESOLUTION':
       return 'IN_PROGRESS'
     case 'DELIVERED':
       return 'DELIVERED'

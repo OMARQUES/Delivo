@@ -1,0 +1,4 @@
+ALTER TYPE "public"."fulfillment_task_status" ADD VALUE 'AWAITING_RESOLUTION' BEFORE 'DELIVERED';--> statement-breakpoint
+ALTER TABLE "fulfillment_incidents" ADD COLUMN "state" "incident_state" DEFAULT 'OPEN' NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "fulfillment_incidents_order_open_unique" ON "fulfillment_incidents" USING btree ("order_id") WHERE "fulfillment_incidents"."closed_at" is null;--> statement-breakpoint
+ALTER TABLE "fulfillment_incidents" ADD CONSTRAINT "fulfillment_incidents_closed_state" CHECK (("fulfillment_incidents"."closed_at" is null) = ("fulfillment_incidents"."state" <> 'RESOLVED'));
