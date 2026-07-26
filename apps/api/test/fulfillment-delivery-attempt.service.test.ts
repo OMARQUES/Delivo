@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
 } from './helpers/test-db'
@@ -10,6 +10,7 @@ import {
 import {
   failDeliveryAttempt, reportDeliveryAttempt, reportUnsafeDelivery, resumeDeliveryAttempt,
 } from '../src/services/fulfillment-delivery-attempt.service'
+import { runWorkflowDeadlines } from '../src/services/workflow-deadline-runner.service'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -94,11 +95,62 @@ describe('resume / fail', () => {
 
   it('fail moves the task to AWAITING_RETURN and opens a paid return', async () => {
     const { incidentId } = await report('WRONG_ADDRESS')
-    await failDeliveryAttempt(testDb, { incidentId, now: new Date() })
+    await failDeliveryAttempt(testDb, {
+      incidentId,
+      actor: { kind: 'USER', role: 'DRIVER', userId: driverId },
+      now: new Date(),
+    })
     expect(await taskStatus()).toBe('AWAITING_RETURN')
     const [ret] = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
     expect(ret!.status).toBe('OPEN')
     expect(ret!.totalPayCents).toBeGreaterThan(0) // customer-fault attempt: return trip is paid
+  })
+
+  it('rolls back the delivery effect when the claimed deadline cannot be completed', async () => {
+    const openedAt = new Date('2026-07-26T12:00:00.000Z')
+    const { incidentId } = await reportDeliveryAttempt(testDb, {
+      taskId,
+      driverUserId: driverId,
+      reason: 'CUSTOMER_UNAVAILABLE',
+      location: { ...loc(), sampleTimestamp: openedAt.toISOString() },
+      requestKey: crypto.randomUUID(),
+      now: openedAt,
+      appEnv: 'local',
+      enforced: false,
+    })
+    await testDb.execute(sql.raw(`
+      create or replace function test_reject_deadline_done() returns trigger
+      language plpgsql as $$
+      begin
+        if new.status = 'DONE' then
+          raise exception 'forced deadline completion failure';
+        end if;
+        return new;
+      end;
+      $$;
+      create trigger test_reject_deadline_done_trigger
+      before update on workflow_deadlines
+      for each row execute function test_reject_deadline_done();
+    `))
+    try {
+      const summary = await runWorkflowDeadlines(
+        testDb,
+        new Date(openedAt.getTime() + 3 * 60_000),
+        { leaseOwner: 'atomic-worker', limit: 10, leaseMs: 30_000 },
+      )
+      expect(summary).toMatchObject({ completed: 0, retried: 1 })
+      expect(await taskStatus()).toBe('ACTIVE')
+      const [incident] = await testDb.select().from(fulfillmentIncidents)
+        .where(eq(fulfillmentIncidents.id, incidentId))
+      expect(incident!.closedAt).toBeNull()
+      const [deadline] = await testDb.select().from(workflowDeadlines)
+      expect(deadline).toMatchObject({ status: 'PENDING', leaseOwner: null, lastFailure: 'HANDLER_FAILED' })
+    } finally {
+      await testDb.execute(sql.raw(`
+        drop trigger if exists test_reject_deadline_done_trigger on workflow_deadlines;
+        drop function if exists test_reject_deadline_done();
+      `))
+    }
   })
 })
 

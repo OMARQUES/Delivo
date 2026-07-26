@@ -4,8 +4,8 @@
 > implementation plans provide detail but do not override the state or decisions
 > recorded here. See `AGENTS.md` for the mandatory update protocol.
 
-**Last reviewed:** 2026-07-23
-**Current branch at review:** `main`
+**Last reviewed:** 2026-07-26
+**Current branch at review:** `fix/ops-exceptions-production-kernel`
 **Production status:** blocked; public test staging and Mercado Pago sandbox are
 not production authorization.
 
@@ -2792,6 +2792,16 @@ requires `RESOLVED` together with closure/outcome, and enforces one open operati
 incident per commercial order. Focused red/green evidence: Shared fulfillment/progress
 **40/40** and API schema/incident/projection **28/28**. Migration `0063` is a branch-local
 TDD delta and must be folded into consolidated `0052` before cutover.
+**Correction progress — command/deadline safety (2026-07-26):**
+transactional command receipts now scope a UUID idempotency key to the authenticated actor,
+command and resource, hash canonical input with SHA-256, replay only a completed bounded
+result, and reject changed intent. The actor contract is closed over authenticated `USER`
+and lease-owning `SYSTEM_DEADLINE`; the HTTP fail-attempt path can no longer imply a system
+actor. Deadline effect plus `DONE` transition now commit atomically under the exact lease,
+and PostgreSQL serialization/deadlock retries are limited to three attempts without retrying
+business or integrity failures. Focused evidence: command, retry, deadline, delivery-attempt
+and audit-regression suites **29/29**; API typecheck passes. Migration `0064` is another
+branch-local TDD delta to fold into consolidated `0052`.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

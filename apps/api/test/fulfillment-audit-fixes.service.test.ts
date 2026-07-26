@@ -128,12 +128,20 @@ describe('a driver cannot act on another driver incident', () => {
       requestKey: crypto.randomUUID(), now: new Date(), enforced: false,
     })
 
-    await expect(failDeliveryAttempt(testDb, { incidentId, driverUserId: otherDriver, now: new Date() }))
+    await expect(failDeliveryAttempt(testDb, {
+      incidentId,
+      actor: { kind: 'USER', role: 'DRIVER', userId: otherDriver },
+      now: new Date(),
+    }))
       .rejects.toThrow(/não encontrada/)
     const [stillOpen] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
     expect(stillOpen!.closedAt).toBeNull()
 
-    await failDeliveryAttempt(testDb, { incidentId, driverUserId: driverId, now: new Date() })
+    await failDeliveryAttempt(testDb, {
+      incidentId,
+      actor: { kind: 'USER', role: 'DRIVER', userId: driverId },
+      now: new Date(),
+    })
     const [closed] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
     expect(closed!.closedAt).not.toBeNull()
   })

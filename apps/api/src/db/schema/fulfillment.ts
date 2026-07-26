@@ -53,6 +53,8 @@ export const deliveryAssignmentStatus = pgEnum('delivery_assignment_status', DEL
 export const custodyHandoffPolicy = pgEnum('custody_handoff_policy', CUSTODY_HANDOFF_POLICIES)
 export const returnObligationStatus = pgEnum('return_obligation_status', RETURN_OBLIGATION_STATUSES)
 export const workflowDeadlineStatus = pgEnum('workflow_deadline_status', WORKFLOW_DEADLINE_STATUSES)
+export const fulfillmentCommandActorKind = pgEnum('fulfillment_command_actor_kind', ['USER', 'SYSTEM_DEADLINE'])
+export const fulfillmentCommandStatus = pgEnum('fulfillment_command_status', ['STARTED', 'COMPLETED'])
 
 const ACTOR_ROLE_SNAPSHOT = sql`in ('CUSTOMER', 'STORE', 'DRIVER', 'ADMIN', 'SYSTEM')`
 
@@ -434,6 +436,55 @@ export const workflowDeadlines = pgTable(
     check('workflow_deadlines_handler_bounded', sql`char_length(${t.handlerKind}) <= 64`),
     check('workflow_deadlines_attempts_valid', sql`${t.attemptCount} >= 0`),
     check('workflow_deadlines_last_failure_bounded', sql`${t.lastFailure} is null or char_length(${t.lastFailure}) <= 64`),
+  ],
+)
+
+// ---------------------------------------------------------------------------
+// fulfillment_command_receipts — transport-level idempotency without payload/PII
+// ---------------------------------------------------------------------------
+
+export const fulfillmentCommandReceipts = pgTable(
+  'fulfillment_command_receipts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    actorKind: fulfillmentCommandActorKind('actor_kind').notNull(),
+    // USER id or SYSTEM_DEADLINE id. Polymorphic by design; never supplied by clients.
+    actorId: uuid('actor_id').notNull(),
+    actorRole: text('actor_role'),
+    commandType: text('command_type').notNull(),
+    resourceId: text('resource_id').notNull(),
+    idempotencyKey: uuid('idempotency_key').notNull(),
+    inputHash: text('input_hash').notNull(),
+    status: fulfillmentCommandStatus('status').notNull().default('STARTED'),
+    resultCode: text('result_code'),
+    resultResourceId: text('result_resource_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('fulfillment_command_receipts_scope_unique').on(
+      t.actorKind,
+      t.actorId,
+      t.commandType,
+      t.resourceId,
+      t.idempotencyKey,
+    ),
+    index('fulfillment_command_receipts_created_idx').on(t.createdAt),
+    check(
+      'fulfillment_command_receipts_actor_coherent',
+      sql`(${t.actorKind} = 'USER' and ${t.actorRole} ${ACTOR_ROLE_SNAPSHOT} and ${t.actorRole} <> 'SYSTEM')
+        or (${t.actorKind} = 'SYSTEM_DEADLINE' and ${t.actorRole} is null)`,
+    ),
+    check('fulfillment_command_receipts_command_bounded', sql`char_length(${t.commandType}) between 1 and 64`),
+    check('fulfillment_command_receipts_resource_bounded', sql`char_length(${t.resourceId}) between 1 and 200`),
+    check('fulfillment_command_receipts_hash_valid', sql`${t.inputHash} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'fulfillment_command_receipts_completed_coherent',
+      sql`(${t.status} = 'COMPLETED') =
+        (${t.completedAt} is not null and ${t.resultCode} is not null)`,
+    ),
+    check('fulfillment_command_receipts_result_code_bounded', sql`${t.resultCode} is null or char_length(${t.resultCode}) between 1 and 64`),
+    check('fulfillment_command_receipts_result_resource_bounded', sql`${t.resultResourceId} is null or char_length(${t.resultResourceId}) between 1 and 200`),
   ],
 )
 

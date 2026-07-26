@@ -18,6 +18,7 @@ import { syncOrderStatusFromTasks } from './order-progress.service'
 import { createTaskReturnObligation } from './return-obligation.service'
 import { closeAssignment } from './delivery-assignment.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
+import type { FulfillmentCommandActor } from './fulfillment-command.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 8 (part A): door-step delivery attempts and safety stops.
@@ -54,12 +55,21 @@ async function requireArrival(
   })
 }
 
-async function settleAttemptFail(tx: DbTransaction, incidentId: string, taskId: string, assignmentId: string, now: Date) {
+async function settleAttemptFail(
+  tx: DbTransaction,
+  incidentId: string,
+  taskId: string,
+  assignmentId: string,
+  now: Date,
+  processingDeadlineId?: string,
+) {
   await tx.update(fulfillmentTasks).set({ status: 'AWAITING_RETURN' })
     .where(and(eq(fulfillmentTasks.id, taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
   await createTaskReturnObligation(tx, { taskId, assignmentId, reason: 'DELIVERY_FAILED', now })
   const [attempt] = await tx.select().from(incidentDeliveryAttempts).where(eq(incidentDeliveryAttempts.incidentId, incidentId)).limit(1)
-  if (attempt?.contactDeadlineId) await cancelDeadline(tx, attempt.contactDeadlineId, now)
+  if (attempt?.contactDeadlineId && attempt.contactDeadlineId !== processingDeadlineId) {
+    await cancelDeadline(tx, attempt.contactDeadlineId, now)
+  }
   await tx.update(incidentDeliveryAttempts).set({ resolution: 'FAILED', resolvedAt: now }).where(eq(incidentDeliveryAttempts.incidentId, incidentId))
   await closeFulfillmentIncident(tx, incidentId, { outcome: 'RETURNED' })
   const [t] = await tx.select({ orderId: fulfillmentTasks.orderId }).from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId)).limit(1)
@@ -126,24 +136,43 @@ export async function resumeDeliveryAttempt(db: Db, input: { incidentId: string;
 /**
  * Definitive failure (driver gives up or the contact window elapsed): fail + return the goods.
  *
- * `driverUserId` is required for the Driver-initiated path and identifies the acting Driver; the
- * incident must be their own. Omitting it marks a system call (the deadline runner, where the
- * contact window simply elapsed) — a route must never omit it, or any authenticated Driver
- * holding a UUID could fail another Driver's delivery and force a return.
+ * The actor is a closed union: a Driver must own the incident, while a deadline must prove the
+ * exact persisted deadline that owns the contact window. There is no omitted-actor system path.
  */
 export async function failDeliveryAttempt(
-  db: Db,
-  input: { incidentId: string; now: Date; driverUserId?: string },
+  db: Db | DbTransaction,
+  input: {
+    incidentId: string
+    now: Date
+    actor: Extract<FulfillmentCommandActor, { kind: 'SYSTEM_DEADLINE' }>
+      | (Extract<FulfillmentCommandActor, { kind: 'USER' }> & { role: 'DRIVER' })
+  },
 ): Promise<void> {
   return db.transaction(async (tx) => {
     const [incident] = await tx.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
     if (!incident || incident.family !== 'DELIVERY_ATTEMPT') throw new IncidentError('INCIDENT_NOT_FOUND', 'Tentativa não encontrada', 404)
-    if (input.driverUserId && incident.originUserId !== input.driverUserId) {
+    if (input.actor.kind === 'USER' && incident.originUserId !== input.actor.userId) {
       throw new IncidentError('INCIDENT_NOT_FOUND', 'Tentativa não encontrada', 404)
     }
     if (incident.closedAt) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Tentativa já resolvida', 409)
     if (!incident.affectedTaskId || !incident.affectedAssignmentId) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Tentativa incompleta', 409)
-    await settleAttemptFail(tx, incident.id, incident.affectedTaskId, incident.affectedAssignmentId, input.now)
+    if (input.actor.kind === 'SYSTEM_DEADLINE') {
+      const [attempt] = await tx.select({ deadlineId: incidentDeliveryAttempts.contactDeadlineId })
+        .from(incidentDeliveryAttempts)
+        .where(eq(incidentDeliveryAttempts.incidentId, incident.id))
+        .limit(1)
+      if (attempt?.deadlineId !== input.actor.deadlineId) {
+        throw new IncidentError('INCIDENT_STATE_CHANGED', 'Prazo não pertence à tentativa', 409)
+      }
+    }
+    await settleAttemptFail(
+      tx,
+      incident.id,
+      incident.affectedTaskId,
+      incident.affectedAssignmentId,
+      input.now,
+      input.actor.kind === 'SYSTEM_DEADLINE' ? input.actor.deadlineId : undefined,
+    )
   })
 }
 

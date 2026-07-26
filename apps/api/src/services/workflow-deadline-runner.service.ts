@@ -1,8 +1,13 @@
-import { eq } from 'drizzle-orm'
-import type { Db } from '../db/client'
-import { incidentDeliveryAttempts } from '../db/schema'
-import { claimDueDeadlines, completeDeadline, failDeadline } from './workflow-deadline.service'
+import { and, eq } from 'drizzle-orm'
+import type { Db, DbTransaction } from '../db/client'
+import { incidentDeliveryAttempts, workflowDeadlines } from '../db/schema'
+import {
+  claimDueDeadlines,
+  completeClaimedDeadline,
+  failClaimedDeadline,
+} from './workflow-deadline.service'
 import { failDeliveryAttempt } from './fulfillment-delivery-attempt.service'
+import { runFulfillmentTransaction } from './fulfillment-transaction.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 10 step 5: the cron stage that actually runs the unified deadline kernel.
@@ -23,13 +28,23 @@ export type DeadlineRunSummary = {
 }
 
 /** Handlers are pure per-deadline effects; each is idempotent because the kernel may retry it. */
-async function dispatch(db: Db, deadline: { handlerKind: string; id: string }, now: Date): Promise<'HANDLED' | 'UNKNOWN'> {
+async function dispatch(
+  db: Db | DbTransaction,
+  deadline: { handlerKind: string; id: string; leaseOwner: string },
+  now: Date,
+): Promise<'HANDLED' | 'UNKNOWN'> {
   switch (deadline.handlerKind) {
     case 'DELIVERY_CONTACT': {
       // The contact window expired without the customer reappearing: the attempt fails and the
       // goods go back through a return obligation. Already-resolved incidents no-op.
       const incidentId = await incidentForDeadline(db, deadline.id)
-      if (incidentId) await failDeliveryAttempt(db, { incidentId, now })
+      if (incidentId) {
+        await failDeliveryAttempt(db, {
+          incidentId,
+          now,
+          actor: { kind: 'SYSTEM_DEADLINE', deadlineId: deadline.id, leaseOwner: deadline.leaseOwner },
+        })
+      }
       return 'HANDLED'
     }
     default:
@@ -38,7 +53,7 @@ async function dispatch(db: Db, deadline: { handlerKind: string; id: string }, n
 }
 
 /** The contact deadline is linked from the delivery-attempt row that scheduled it. */
-async function incidentForDeadline(db: Db, deadlineId: string): Promise<string | null> {
+async function incidentForDeadline(db: Db | DbTransaction, deadlineId: string): Promise<string | null> {
   const [row] = await db
     .select({ incidentId: incidentDeliveryAttempts.incidentId })
     .from(incidentDeliveryAttempts)
@@ -61,22 +76,56 @@ export async function runWorkflowDeadlines(
 
   const summary: DeadlineRunSummary = { claimed: claimed.length, completed: 0, retried: 0, deadLettered: 0, unknownKind: 0 }
   for (const deadline of claimed) {
+    if (!deadline.leaseOwner) throw new Error('claimed deadline has no lease owner')
     try {
-      const result = await dispatch(db, deadline, now)
+      const result = await runFulfillmentTransaction(db, async (tx) => {
+        const [owned] = await tx.select({ id: workflowDeadlines.id })
+          .from(workflowDeadlines)
+          .where(and(
+            eq(workflowDeadlines.id, deadline.id),
+            eq(workflowDeadlines.status, 'PENDING'),
+            eq(workflowDeadlines.leaseOwner, deadline.leaseOwner!),
+          ))
+          .for('update')
+          .limit(1)
+        if (!owned) throw new Error('workflow deadline lease lost')
+        const dispatched = await dispatch(tx, {
+          handlerKind: deadline.handlerKind,
+          id: deadline.id,
+          leaseOwner: deadline.leaseOwner!,
+        }, now)
+        if (dispatched === 'HANDLED') {
+          await completeClaimedDeadline(tx, {
+            id: deadline.id,
+            leaseOwner: deadline.leaseOwner!,
+            now,
+          })
+        }
+        return dispatched
+      })
       if (result === 'UNKNOWN') {
         // An unroutable row must not spin forever: record it as a failure so the kernel's
         // attempt budget eventually dead-letters it for an operator.
         summary.unknownKind += 1
-        const outcome = await failDeadline(db, deadline.id, 'UNKNOWN_HANDLER', now)
+        const outcome = await failClaimedDeadline(db, {
+          id: deadline.id,
+          leaseOwner: deadline.leaseOwner,
+          failure: 'UNKNOWN_HANDLER',
+          now,
+        })
         if (outcome === 'DEAD_LETTER') summary.deadLettered += 1
         else summary.retried += 1
         continue
       }
-      await completeDeadline(db, deadline.id, now)
       summary.completed += 1
     } catch (error) {
       // Never leak a provider/DB message into the deadline row; the kernel stores a bounded code.
-      const outcome = await failDeadline(db, deadline.id, 'HANDLER_FAILED', now)
+      const outcome = await failClaimedDeadline(db, {
+        id: deadline.id,
+        leaseOwner: deadline.leaseOwner,
+        failure: 'HANDLER_FAILED',
+        now,
+      })
       if (outcome === 'DEAD_LETTER') summary.deadLettered += 1
       else summary.retried += 1
       console.error('cron: falha ao processar prazo do fulfillment', {

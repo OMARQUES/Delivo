@@ -95,6 +95,23 @@ export async function completeDeadline(tx: Tx, id: string, now: Date): Promise<v
     .where(and(eq(workflowDeadlines.id, id), eq(workflowDeadlines.status, 'PENDING')))
 }
 
+/** Complete only the deadline generation currently leased by this worker. */
+export async function completeClaimedDeadline(
+  tx: Tx,
+  input: { id: string; leaseOwner: string; now: Date },
+): Promise<void> {
+  const updated = await tx
+    .update(workflowDeadlines)
+    .set({ status: 'DONE', completedAt: input.now, leaseOwner: null, leasedUntil: null })
+    .where(and(
+      eq(workflowDeadlines.id, input.id),
+      eq(workflowDeadlines.status, 'PENDING'),
+      eq(workflowDeadlines.leaseOwner, input.leaseOwner),
+    ))
+    .returning({ id: workflowDeadlines.id })
+  if (updated.length !== 1) throw new Error('workflow deadline lease lost')
+}
+
 /** Cancel a still-pending deadline (e.g. a human action made it moot), clearing its lease. */
 export async function cancelDeadline(tx: Tx, id: string, now: Date): Promise<void> {
   await tx
@@ -128,4 +145,36 @@ export async function failDeadline(tx: Tx, id: string, failure: string, now: Dat
     .set({ leaseOwner: null, leasedUntil: null, lastFailure })
     .where(and(eq(workflowDeadlines.id, id), eq(workflowDeadlines.status, 'PENDING')))
   return 'RETRY'
+}
+
+/** Record failure only for the worker that still owns the claimed generation. */
+export async function failClaimedDeadline(
+  tx: Tx,
+  input: { id: string; leaseOwner: string; failure: string; now: Date },
+): Promise<'RETRY' | 'DEAD_LETTER'> {
+  const [owned] = await tx
+    .select({ attemptCount: workflowDeadlines.attemptCount, maxAttempts: workflowDeadlines.maxAttempts })
+    .from(workflowDeadlines)
+    .where(and(
+      eq(workflowDeadlines.id, input.id),
+      eq(workflowDeadlines.status, 'PENDING'),
+      eq(workflowDeadlines.leaseOwner, input.leaseOwner),
+    ))
+    .limit(1)
+  if (!owned) throw new Error('workflow deadline lease lost')
+  const bounded = owned.maxAttempts != null && owned.attemptCount >= owned.maxAttempts
+  const lastFailure = input.failure.slice(0, 64)
+  const updated = await tx
+    .update(workflowDeadlines)
+    .set(bounded
+      ? { status: 'CANCELLED', completedAt: input.now, leaseOwner: null, leasedUntil: null, lastFailure }
+      : { leaseOwner: null, leasedUntil: null, lastFailure })
+    .where(and(
+      eq(workflowDeadlines.id, input.id),
+      eq(workflowDeadlines.status, 'PENDING'),
+      eq(workflowDeadlines.leaseOwner, input.leaseOwner),
+    ))
+    .returning({ id: workflowDeadlines.id })
+  if (updated.length !== 1) throw new Error('workflow deadline lease lost')
+  return bounded ? 'DEAD_LETTER' : 'RETRY'
 }
