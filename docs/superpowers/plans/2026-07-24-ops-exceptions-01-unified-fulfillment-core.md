@@ -231,8 +231,19 @@ adapters (end-state forbids them). Ordered steps:
    and active work; accept/refuse/release/arrive/pickup/deliver/problem/return call
    delivery-job/custody-handoff/delivery-attempt/rescue services; `pickupSource=DRIVER` shows
    transfer actions. Rewrite `driver.routes.test.ts` + `apps/driver` views together.
-3. **Store/Admin routes + Store UI:** tasks/jobs on the order; incidents as contextual actions;
-   replacement via normal dispatch; returns/rescue on the right task/job.
+3. **Store/Admin routes + Store UI (DONE):** tasks/jobs on the order; incidents as contextual
+   actions; replacement via normal dispatch; returns/rescue on the right task/job.
+   Locked product decisions: a package is not a model (the Store selects 1..N READY tasks and they
+   become ONE job); a remedy is created and dispatched in one click; the UI stays utilitarian
+   (identity/design is the dedicated plan 11).
+   Delivered: `store-fulfillment-view` + `store-dispatch` services and the `/store/me/fulfillment`,
+   `/store/me/delivery-jobs*`, `/store/me/fulfillment-tasks/:id/handoff`,
+   `/store/me/return-obligations/:id/*`, `/store/me/incidents/:id/*` routes;
+   `admin-fulfillment-incident` service + `/admin/fulfillment-incidents*`; the customer surface
+   (`/orders/:id/fulfillment-incidents`, task-scoped confirm, item-claim, contest, address-change);
+   and the four UIs (driver Available/Deliveries, store Operação, admin queue+detail, customer
+   tracking). All additive — the legacy routes still answer until step 5 removes them with their
+   services.
 4. **orders.status write path:** drive `FULFILLING`/`DELIVERED`/`NOT_FULFILLED` from the
    projection (add the enum values), latch DELIVERED; chat revoke-on-reassign; push relevance over
    live relations.

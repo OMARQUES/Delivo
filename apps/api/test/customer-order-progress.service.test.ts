@@ -25,7 +25,9 @@ describe('getCustomerOrder — task-derived progress (phase 10 read cutover)', (
     const view = await getCustomerOrder(testDb, customerId, order!.id)
     expect(view!.fulfillmentProgress!.progress).toBe('IN_PROGRESS')
     expect(view!.fulfillmentProgress!.deliveries).toHaveLength(1)
-    // Generic card only — no internal job/incident/driver keys.
-    expect(Object.keys(view!.fulfillmentProgress!.deliveries[0]!).sort()).toEqual(['fulfillment', 'id', 'step'])
+    // Generic card only — no internal job/incident/driver keys. selfConfirmAvailable is the
+    // customer's own capability (self-confirm is unlocked per task), not internal vocabulary.
+    expect(Object.keys(view!.fulfillmentProgress!.deliveries[0]!).sort())
+      .toEqual(['fulfillment', 'id', 'selfConfirmAvailable', 'step'])
   })
 })
