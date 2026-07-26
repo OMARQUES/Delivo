@@ -1,0 +1,268 @@
+diff --git a/apps/api/src/services/cargo-recovery.service.ts b/apps/api/src/services/cargo-recovery.service.ts
+index dc884f8..392a867 100644
+--- a/apps/api/src/services/cargo-recovery.service.ts
++++ b/apps/api/src/services/cargo-recovery.service.ts
+@@ -140,6 +140,10 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
+     // Store return. The pickup point is the interrupted Driver's current location, kept private
+     // until acceptance. The transfer/accept lifecycle continues in the rescue commands.
+     if (!input.location) throw new IncidentError('LOCATION_REQUIRED', 'Localização atual obrigatória para resgate', 409)
++    const contactWindowMinutes = resolveIncidentSettings(
++      await getPlatformSettings(tx),
++      input.appEnv,
++    ).deliveryContactMinutes
+     const members: Array<{ order: typeof orders.$inferSelect; incident: Awaited<ReturnType<typeof openIncident>>['incident'] }> = []
+     // Active/damaged members are deliberately split out of a batch rescue. The initiating
+     // order cannot be skipped; every other eligible intact member receives its own incident
+@@ -153,6 +157,7 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
+         originRole: 'DRIVER', originUserId: input.driverUserId,
+         requestKey: member.id === order.id ? input.requestId : `${input.requestId}:${member.id}`,
+         state: 'AWAITING_RETURN', privateNote: input.note ?? null,
++        contactWindowMinutes,
+         publicReasonCode: 'DRIVER_CANNOT_CONTINUE', openCode: 'CANNOT_CONTINUE_RESCUE',
+       })
+       members.push({ order: member, incident })
+@@ -162,7 +167,6 @@ export async function cannotContinue(db: Db, input: CannotContinueInput) {
+     const incident = primary.incident
+     const now = new Date()
+     const custodyGeneration = crypto.randomUUID()
+-    const contactWindowMinutes = resolveIncidentSettings(await getPlatformSettings(tx), input.appEnv).deliveryContactMinutes
+     const [run] = await tx.insert(incidentFulfillmentRuns).values({
+       incidentId: incident.id, kind: 'RESCUE', storeId: order.storeId, status: 'PENDING',
+       dispatchTarget: 'GENERAL', recoveryMode: 'RESCUE',
+diff --git a/apps/api/src/services/rescue-transfer.service.ts b/apps/api/src/services/rescue-transfer.service.ts
+index 630385e..d490d07 100644
+--- a/apps/api/src/services/rescue-transfer.service.ts
++++ b/apps/api/src/services/rescue-transfer.service.ts
+@@ -10,6 +10,7 @@ import {
+   incidentFulfillmentRunRefusals,
+   incidentFulfillmentRuns,
+   ledgerEntries,
++  orderIncidents,
+   orders,
+   rescueTransferChallenges,
+   stores,
+@@ -143,15 +144,14 @@ export async function acceptRescueRun(db: Db, input: { runId: string; driverUser
+       .where(and(eq(incidentFulfillmentRunRefusals.runId, run.id), eq(incidentFulfillmentRunRefusals.driverUserId, input.driverUserId))).limit(1)
+     if (refusal) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Você já recusou este resgate', 409)
+     await assertRescueOfferEligible(tx, order, run, input.driverUserId)
+-    const now = new Date()
+-    const minutes = resolveIncidentSettings(await getPlatformSettings(tx), input.appEnv).driverNoShowMinutes
+     await recordIncidentEvent(tx, {
+       incidentId: run.incidentId, orderId: order.id, actorRole: 'DRIVER', actorUserId: input.driverUserId,
+       code: 'RESCUE_ASSIGNED', requestKey: input.requestId,
+     })
+     const [updated] = await tx.update(incidentFulfillmentRuns).set({
+       status: 'ASSIGNED', assignedDriverId: input.driverUserId, assignmentGeneration: crypto.randomUUID(),
+-      contactDeadlineAt: new Date(now.getTime() + minutes * 60_000),
++      // The source-unavailable wait starts only after accepted pickup arrival.
++      contactDeadlineAt: null,
+     }).where(and(eq(incidentFulfillmentRuns.id, run.id), eq(incidentFulfillmentRuns.status, run.status))).returning()
+     if (!updated) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Resgate mudou — recarregue', 409)
+     return updated
+@@ -208,7 +208,14 @@ export async function getRescueTransferProof(db: Db, input: { runId: string; sou
+   })
+ }
+ 
+-export async function arriveRescue(db: Db, input: { runId: string; driverUserId: string; location: LocationSample; enforced: boolean; requestId: string }) {
++export async function arriveRescue(db: Db, input: {
++  runId: string
++  driverUserId: string
++  location: LocationSample
++  enforced: boolean
++  appEnv: AppEnv
++  requestId: string
++}) {
+   return db.transaction(async (tx) => {
+     const { order, run } = await runWithOrderLocks(tx, input.runId)
+     if (run.status !== 'ASSIGNED' || run.assignedDriverId !== input.driverUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Resgate não atribuído a você', 403)
+@@ -216,13 +223,34 @@ export async function arriveRescue(db: Db, input: { runId: string; driverUserId:
+       incidentId: run.incidentId, orderId: order.id, actorRole: 'DRIVER', actorUserId: input.driverUserId,
+       code: 'RESCUE_PICKUP_ARRIVAL', requestKey: input.requestId,
+     })
+-    if (replay.replayed) return { accepted: true }
++    if (replay.replayed) {
++      return {
++        accepted: true,
++        contactDeadlineAt: run.contactDeadlineAt?.toISOString() ?? null,
++      }
++    }
+     const target = await sourcePoint(tx, run.id)
+     const targetRef = `RESCUE:${run.id}:${run.assignmentGeneration ?? 'NONE'}`
+-    const evaluation = evaluateLocationProof({ sample: input.location, target, now: new Date(), enforced: input.enforced, maxDistanceM: RESCUE_PROXIMITY_MAX_M })
++    const now = new Date()
++    const evaluation = evaluateLocationProof({
++      sample: input.location,
++      target,
++      now,
++      enforced: input.enforced,
++      maxDistanceM: RESCUE_PROXIMITY_MAX_M,
++    })
+     assertProofAccepted(evaluation, input.enforced)
+     await persistLocationProof(tx, { purpose: 'RESCUE_PICKUP_ARRIVAL', actorUserId: input.driverUserId, orderId: order.id, incidentId: run.incidentId, runId: run.id, requestKey: input.requestId, sample: input.location, target, targetRef, evaluation })
+-    return { accepted: evaluation.accepted }
++    const [incidentTiming] = await tx.select({
++      contactWindowMinutes: orderIncidents.contactWindowMinutes,
++    }).from(orderIncidents).where(eq(orderIncidents.id, run.incidentId)).limit(1)
++    const contactWindowMinutes = incidentTiming?.contactWindowMinutes
++      ?? resolveIncidentSettings(await getPlatformSettings(tx), input.appEnv).deliveryContactMinutes
++    const contactDeadlineAt = new Date(now.getTime() + contactWindowMinutes * 60_000)
++    await tx.update(incidentFulfillmentRuns)
++      .set({ contactDeadlineAt })
++      .where(eq(incidentFulfillmentRuns.id, run.id))
++    return { accepted: evaluation.accepted, contactDeadlineAt: contactDeadlineAt.toISOString() }
+   })
+ }
+ 
+@@ -379,6 +407,15 @@ export async function sourceUnavailable(db: Db, input: { runId: string; driverUs
+       return { runId: run.id, status: 'FAILED' as const, halfFee: run.dispatchTarget === 'GENERAL' }
+     }
+     if (run.status !== 'ASSIGNED' || run.assignedDriverId !== input.driverUserId) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Resgate não está aguardando coleta', 409)
++    const targetRef = `RESCUE:${run.id}:${run.assignmentGeneration ?? 'NONE'}`
++    const [arrived] = await tx.select({ id: deliveryLocationProofs.id }).from(deliveryLocationProofs).where(and(
++      eq(deliveryLocationProofs.runId, run.id),
++      eq(deliveryLocationProofs.purpose, 'RESCUE_PICKUP_ARRIVAL'),
++      eq(deliveryLocationProofs.actorUserId, input.driverUserId),
++      eq(deliveryLocationProofs.targetRef, targetRef),
++      eq(deliveryLocationProofs.accepted, true),
++    )).limit(1)
++    if (!arrived) throw new IncidentError('LOCATION_REQUIRED', 'Registre chegada ao resgate primeiro', 409)
+     if (!run.contactDeadlineAt || run.contactDeadlineAt.getTime() > Date.now()) throw new IncidentError('CONTACT_WINDOW_ACTIVE', 'Janela do ponto de transferência ainda não expirou', 409)
+     const now = new Date()
+     await tx.update(incidentFulfillmentRuns).set({ status: 'FAILED', terminalAt: now }).where(eq(incidentFulfillmentRuns.id, run.id))
+@@ -418,6 +455,23 @@ export async function listDriverRescueRuns(db: Db, driverUserId: string) {
+   const memberOrders = memberships.length
+     ? await db.select({ id: orders.id, driverId: orders.driverId }).from(orders).where(inArray(orders.id, memberships.map((member) => member.orderId)))
+     : []
++  const assignedRunIds = runs
++    .filter((run) => run.assignedDriverId === driverUserId)
++    .map((run) => run.id)
++  const acceptedArrivals = assignedRunIds.length
++    ? await db.select({
++      runId: deliveryLocationProofs.runId,
++      targetRef: deliveryLocationProofs.targetRef,
++    }).from(deliveryLocationProofs).where(and(
++      inArray(deliveryLocationProofs.runId, assignedRunIds),
++      eq(deliveryLocationProofs.actorUserId, driverUserId),
++      eq(deliveryLocationProofs.purpose, 'RESCUE_PICKUP_ARRIVAL'),
++      eq(deliveryLocationProofs.accepted, true),
++    ))
++    : []
++  const acceptedArrivalTargets = new Set(
++    acceptedArrivals.map((proof) => `${proof.runId}:${proof.targetRef}`),
++  )
+   const sourceByOrder = new Map(memberOrders.map((order) => [order.id, order.driverId]))
+   return runs.filter((run) => {
+     if (run.assignedDriverId) return run.assignedDriverId === driverUserId
+@@ -434,6 +488,9 @@ export async function listDriverRescueRuns(db: Db, driverUserId: string) {
+     payCents: run.payCents,
+     memberCount: memberships.filter((member) => member.runId === run.id).length,
+     assignedToMe: run.assignedDriverId === driverUserId,
++    arrivalConfirmed: run.assignedDriverId === driverUserId && acceptedArrivalTargets.has(
++      `${run.id}:RESCUE:${run.id}:${run.assignmentGeneration ?? 'NONE'}`,
++    ),
+     contactDeadlineAt: run.assignedDriverId === driverUserId && run.contactDeadlineAt ? run.contactDeadlineAt.toISOString() : null,
+   }))
+ }
+diff --git a/apps/api/test/cargo-recovery.service.test.ts b/apps/api/test/cargo-recovery.service.test.ts
+index 21fdbeb..5d19cd9 100644
+--- a/apps/api/test/cargo-recovery.service.test.ts
++++ b/apps/api/test/cargo-recovery.service.test.ts
+@@ -32,6 +32,7 @@ import {
+   listDriverRescueRuns,
+   readRescueSourcePoint,
+   refuseRescueRun,
++  sourceUnavailable,
+   transferRescue,
+ } from '../src/services/rescue-transfer.service'
+ import { verifyAndCompleteCustomerHandoff } from '../src/services/handoff-completion.service'
+@@ -142,8 +143,15 @@ describe('cannotContinue', () => {
+     await testDb.insert(drivers).values({ userId: rescuer.id, isAvailable: true })
+     const assigned = await acceptRescueRun(testDb, { runId: run!.id, driverUserId: rescuer.id, appEnv: 'local', requestId: 'accept-rescue-1' })
+     expect(assigned.status).toBe('ASSIGNED')
++    expect(assigned.contactDeadlineAt).toBeNull()
++    expect(await listDriverRescueRuns(testDb, rescuer.id)).toEqual([
++      expect.objectContaining({ runId: run!.id, assignedToMe: true, arrivalConfirmed: false }),
++    ])
+     const proof = await getRescueTransferProof(testDb, { runId: run!.id, sourceDriverUserId: f.driver.id, secret: new Uint8Array(32).fill(7), requestId: 'proof-one' })
+-    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true, requestId: 'arrive-rescue-1' })
++    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true, appEnv: 'local', requestId: 'arrive-rescue-1' })
++    expect(await listDriverRescueRuns(testDb, rescuer.id)).toEqual([
++      expect.objectContaining({ runId: run!.id, assignedToMe: true, arrivalConfirmed: true }),
++    ])
+     const transferred = await transferRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, code: proof.code, location: sourceLocation, secret: new Uint8Array(32).fill(7), enforced: true, requestId: 'transfer-1' })
+     expect(transferred.status).toBe('PICKED_UP')
+     await expect(transferRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, code: proof.code, location: sourceLocation, secret: new Uint8Array(32).fill(7), enforced: true, requestId: 'transfer-2' })).rejects.toMatchObject({ code: 'CUSTODY_GENERATION_STALE' })
+@@ -159,6 +167,64 @@ describe('cannotContinue', () => {
+     expect(ledger.filter((entry) => entry.party === 'STORE' && entry.storeId === f.store.id && entry.amountCents < 0 && entry.type.includes('RESCUE'))).toHaveLength(1)
+   })
+ 
++  it('starts the source-unavailable wait only after an accepted rescue arrival', async () => {
++    const f = await makeOrder('OUT_FOR_DELIVERY')
++    const sourceLocation = { lat: -23.51, lng: -46.61, accuracyM: 10, sampleTimestamp: new Date().toISOString() }
++    const opened = await cannotContinue(testDb, {
++      orderId: f.order.id, driverUserId: f.driver.id, recoveryMode: 'RESCUE',
++      requestId: 'source-window-open', appEnv: 'local', location: sourceLocation,
++    })
++    const rescuer = await createVerifiedTestUser({
++      name: 'Resgatador janela',
++      email: `rw-${crypto.randomUUID()}@t.local`,
++      role: 'DRIVER',
++      status: 'ACTIVE',
++    })
++    await testDb.insert(drivers).values({ userId: rescuer.id, isAvailable: true })
++    await acceptRescueRun(testDb, {
++      runId: opened.runId!,
++      driverUserId: rescuer.id,
++      appEnv: 'local',
++      requestId: 'source-window-accept',
++    })
++
++    // Even a stale/mis-set deadline cannot authorize a half-fee without arrival proof.
++    await testDb.update(incidentFulfillmentRuns)
++      .set({ contactDeadlineAt: new Date(Date.now() - 1_000) })
++      .where(eq(incidentFulfillmentRuns.id, opened.runId!))
++    await expect(sourceUnavailable(testDb, {
++      runId: opened.runId!,
++      driverUserId: rescuer.id,
++      requestId: 'source-window-before-arrival',
++    })).rejects.toMatchObject({ code: 'LOCATION_REQUIRED' })
++
++    await arriveRescue(testDb, {
++      runId: opened.runId!,
++      driverUserId: rescuer.id,
++      location: sourceLocation,
++      enforced: true,
++      appEnv: 'local',
++      requestId: 'source-window-arrive',
++    })
++    const [arrivedRun] = await testDb.select().from(incidentFulfillmentRuns)
++      .where(eq(incidentFulfillmentRuns.id, opened.runId!))
++    expect(arrivedRun!.contactDeadlineAt!.getTime()).toBeGreaterThan(Date.now())
++    await expect(sourceUnavailable(testDb, {
++      runId: opened.runId!,
++      driverUserId: rescuer.id,
++      requestId: 'source-window-active',
++    })).rejects.toMatchObject({ code: 'CONTACT_WINDOW_ACTIVE' })
++
++    await testDb.update(incidentFulfillmentRuns)
++      .set({ contactDeadlineAt: new Date(Date.now() - 1_000) })
++      .where(eq(incidentFulfillmentRuns.id, opened.runId!))
++    await expect(sourceUnavailable(testDb, {
++      runId: opened.runId!,
++      driverUserId: rescuer.id,
++      requestId: 'source-window-expired',
++    })).resolves.toMatchObject({ status: 'FAILED', halfFee: true })
++  })
++
+   it('reveals the private source only to the assigned rescuer through an audited command', async () => {
+     const f = await makeOrder('OUT_FOR_DELIVERY')
+     const sourceLocation = { lat: -23.51, lng: -46.61, accuracyM: 10, sampleTimestamp: new Date().toISOString() }
+@@ -206,7 +272,7 @@ describe('cannotContinue', () => {
+     await testDb.insert(drivers).values({ userId: rescuer.id, isAvailable: true })
+     await acceptRescueRun(testDb, { runId: run!.id, driverUserId: rescuer.id, appEnv: 'local', requestId: 'accept-rescue-2' })
+     const proof = await getRescueTransferProof(testDb, { runId: run!.id, sourceDriverUserId: f.driver.id, secret: new Uint8Array(32).fill(7), requestId: 'proof-batch' })
+-    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true, requestId: 'arrive-rescue-2' })
++    await arriveRescue(testDb, { runId: run!.id, driverUserId: rescuer.id, location: sourceLocation, enforced: true, appEnv: 'local', requestId: 'arrive-rescue-2' })
+     const transferred = await transferRescue(testDb, {
+       runId: run!.id, driverUserId: rescuer.id, code: proof.code, location: sourceLocation,
+       secret: new Uint8Array(32).fill(7), enforced: true, requestId: 'batch-transfer',

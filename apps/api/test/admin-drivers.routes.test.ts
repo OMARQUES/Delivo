@@ -10,7 +10,7 @@ import { app } from '../src/app'
 import { createTestSession } from './helpers/test-db'
 import { loginUser } from '../src/services/auth.service'
 import { drivers, users } from '../src/db/schema'
-import { setAvailability } from '../src/services/dispatch.service'
+import { setAvailability } from '../src/services/driver-profile.service'
 import { eq } from 'drizzle-orm'
 
 const env = {

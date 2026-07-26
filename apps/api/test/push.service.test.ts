@@ -4,7 +4,7 @@ import { migrateTestDb, truncateAll, testDb, closeTestDb, createActiveStoreTestF
 import { orders, pushDevices, pushOutbox, users } from '../src/db/schema'
 import { registerPushDevice, unregisterPushDevice } from '../src/push/device.service'
 import { enqueueDriverOfferPush, enqueueOrderCancellationPush } from '../src/push/outbox.service'
-import { ensureDriverProfile, setAvailability } from '../src/services/dispatch.service'
+import { ensureDriverProfile, setAvailability } from '../src/services/driver-profile.service'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)

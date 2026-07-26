@@ -24,7 +24,6 @@ import {
 import { customerCancelOrder, customerRequestCancel } from '../services/order-status.service'
 import { PaymentError } from '../services/payment.service'
 import { AmendmentError, approveAmendment, rejectAmendment } from '../services/amendment.service'
-import { confirmCustomerReceipt, HandoffCompletionError } from '../services/handoff-completion.service'
 import { CustodyHandoffError, confirmCustomerReceiptSelf } from '../services/custody-handoff.service'
 import { IncidentError } from '../services/incident.service'
 import { customerContestTaskClaim, openTaskItemClaim } from '../services/fulfillment-item-claim.service'
@@ -44,7 +43,6 @@ type ProviderDiagnosticContext = { paymentMethod: 'PIX' | 'CARD'; requestId: str
 
 function rethrow(e: unknown, diagnosticContext?: ProviderDiagnosticContext): never {
   if (e instanceof AmendmentError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof HandoffCompletionError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof OrderError || e instanceof PaymentError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })
@@ -211,23 +209,6 @@ orderRoutes.openapi(
     if (!order) throw new HTTPException(404, { message: 'Pedido não encontrado' })
     scheduleDuePush(c)
     return c.json(order, 200)
-  },
-)
-
-orderRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/orders/{id}/handoff/confirm',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Recebimento confirmado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    await consumeAll(c, [POLICIES.handoffCustomerConfirmPrincipalHour], c.get('auth')!.sub)
-    const outcome = await confirmCustomerReceipt(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.env.APP_ENV).catch(rethrow)
-    if (outcome.result !== 'COMPLETED') throw new HTTPException(409, { message: 'Confirmação indisponível' })
-    const order = await getCustomerOrder(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, resolveHandoffSecret(c))
-    scheduleDuePush(c)
-    return c.json(order!, 200)
   },
 )
 

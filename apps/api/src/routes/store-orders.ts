@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
-import { AmendmentProposalSchema, BatchBroadcastSchema, SpecificDriverRequestSchema, StatusUpdateSchema } from '@delivery/shared/schemas'
+import { AmendmentProposalSchema, StatusUpdateSchema } from '@delivery/shared/schemas'
 import { HandoffCodeSubmitSchema, StorePickupConfirmSchema } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
@@ -10,28 +10,16 @@ import { processPaymentOperationInBackground } from '../payments/operation-backg
 import { authMiddleware, requireRole, requireStoreId } from '../middleware/auth'
 import { getStoreOrder, listStoreOrders, OrderError } from '../services/order.service'
 import {
-  requestDriver, requestDriverOwn, requestDriverSpecific, storeCancelOrderCommand,
-  storeResolveCancelRequest, storeResolveCancelRequestCommand, storeUpdateOrderStatus, withdrawDriverRequest,
+  storeCancelOrderCommand, storeResolveCancelRequest, storeResolveCancelRequestCommand, storeUpdateOrderStatus,
 } from '../services/order-status.service'
 import { AmendmentError, proposeAmendment, withdrawAmendment } from '../services/amendment.service'
-import { BatchError, broadcastBatch, cancelBatch, createBatch, listStoreBatches } from '../services/batch.service'
-import { getStoreOperations } from '../services/store-operations.service'
-import { DispatchError, storeReleaseDriver } from '../services/dispatch.service'
-import {
-  getStoreBatchPickupProof,
-  getStoreOrderPickupProof,
-  PickupHandoffError,
-  storeConfirmBatchPickup,
-  storeConfirmOrderPickup,
-} from '../services/pickup-handoff.service'
-import { HandoffCompletionError, verifyAndCompleteCustomerHandoff } from '../services/handoff-completion.service'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
+import { scheduleDuePush } from '../push/schedule'
 import { confirmOrderReturn, ReturnError } from '../services/return.service'
 import { resolveReturnEvidenceRetentionDays } from '../services/return-evidence-config'
-import { scheduleDuePush } from '../push/schedule'
 import { getStoreFulfillment } from '../services/store-fulfillment-view.service'
 import { storeDispatchTasks, storeWithdrawJob } from '../services/store-dispatch.service'
 import { JobError } from '../services/delivery-job.service'
@@ -52,12 +40,8 @@ storeOrderRoutes.use('/store/*', async (c, next) => {
 
 function rethrow(e: unknown): never {
   if (e instanceof AmendmentError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof BatchError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof OrderError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof DispatchError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof PickupHandoffError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof HandoffCompletionError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof JobError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ReturnObligationError) throw new HTTPException(e.status, { message: e.message })
@@ -83,7 +67,6 @@ async function protectStorePickup(c: Context<AppContext>, subject: string): Prom
 const Out = z.object({ id: z.string() }).passthrough()
 const PickupOut = z.object({}).passthrough()
 const IdParam = z.object({ id: z.uuid() })
-const BatchBody = z.object({ orderIds: z.array(z.uuid()).min(2).max(30) })
 
 function scheduleCancellationBackground(
   c: Context<AppContext>,
@@ -101,6 +84,8 @@ function scheduleCancellationBackground(
   }
 }
 
+// SEC-MEDIA-01: order-scoped return confirmation renews the private evidence retention. This is
+// the evidence subsystem, independent of which engine produced the return.
 storeOrderRoutes.openapi(
   createRoute({
     method: 'post', path: '/store/me/orders/{id}/confirm-return', request: { params: IdParam },
@@ -110,203 +95,6 @@ storeOrderRoutes.openapi(
     c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
     resolveReturnEvidenceRetentionDays(c.env.RETURN_EVIDENCE_RETENTION_DAYS),
   ).catch(rethrow), 200),
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/orders/{id}/release-driver', request: { params: IdParam },
-    responses: { 200: { description: 'Entregador desvinculado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(await storeReleaseDriver(
-    c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
-  ).catch(rethrow), 200),
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/orders/{id}/handoff/verify',
-    request: { params: IdParam, body: { content: { 'application/json': { schema: HandoffCodeSubmitSchema } } } },
-    responses: { 200: { description: 'Retirada confirmada', content: { 'application/json': { schema: PickupOut } } } },
-  }),
-  async (c) => {
-    const secret = resolveHandoffSecret(c)
-    const storeId = requireStoreId(c)
-    await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
-    await consumeAll(c, [POLICIES.handoffCodeSubmitIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-    const outcome = await verifyAndCompleteCustomerHandoff(c.get('db'), {
-      purpose: 'CUSTOMER_PICKUP', storeId, actorUserId: c.get('auth')!.sub, orderId: c.req.valid('param').id,
-      submittedCode: c.req.valid('json').code, secret, now: new Date(),
-      appEnv: c.env.APP_ENV,
-    }).catch(rethrow)
-    if (outcome.result !== 'COMPLETED') throw new HTTPException(409, { message: 'Código inválido ou confirmação indisponível' })
-    return c.json(outcome.order!, 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/orders/{id}/pickup-proof', request: { params: IdParam },
-    responses: { 200: { description: 'Prova de coleta (PIN e, só em QR, o token)', content: { 'application/json': { schema: PickupOut } } } },
-  }),
-  async (c) => {
-    const secret = resolveHandoffSecret(c)
-    const storeId = requireStoreId(c)
-    await protectStorePickup(c, c.get('auth')!.sub)
-    return c.json(await getStoreOrderPickupProof(c.get('db'), storeId, c.req.valid('param').id, secret, new Date()).catch(rethrow), 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/orders/{id}/pickup-confirm',
-    request: { params: IdParam, body: { content: { 'application/json': { schema: StorePickupConfirmSchema } } } },
-    responses: { 200: { description: 'Coleta confirmada pela loja', content: { 'application/json': { schema: PickupOut } } } },
-  }),
-  async (c) => {
-    const storeId = requireStoreId(c)
-    await protectStorePickup(c, c.get('auth')!.sub)
-    return c.json(await storeConfirmOrderPickup(c.get('db'), storeId, c.req.valid('param').id, c.req.valid('json').method, c.get('auth')!.sub).catch(rethrow), 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/batches/{id}/pickup-proof', request: { params: IdParam },
-    responses: { 200: { description: 'Prova de coleta do pacote', content: { 'application/json': { schema: PickupOut } } } },
-  }),
-  async (c) => {
-    const secret = resolveHandoffSecret(c)
-    const storeId = requireStoreId(c)
-    await protectStorePickup(c, c.get('auth')!.sub)
-    return c.json(await getStoreBatchPickupProof(c.get('db'), storeId, c.req.valid('param').id, secret, new Date()).catch(rethrow), 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/batches/{id}/pickup-confirm',
-    request: { params: IdParam, body: { content: { 'application/json': { schema: StorePickupConfirmSchema } } } },
-    responses: { 200: { description: 'Coleta do pacote confirmada pela loja', content: { 'application/json': { schema: PickupOut } } } },
-  }),
-  async (c) => {
-    const storeId = requireStoreId(c)
-    await protectStorePickup(c, c.get('auth')!.sub)
-    return c.json(await storeConfirmBatchPickup(c.get('db'), storeId, c.req.valid('param').id, c.req.valid('json').method, c.get('auth')!.sub).catch(rethrow), 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'get',
-    path: '/store/me/batches',
-    responses: { 200: { description: 'Pacotes ativos', content: { 'application/json': { schema: z.array(Out) } } } },
-  }),
-  async (c) => c.json(await listStoreBatches(c.get('db'), requireStoreId(c)), 200),
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'get',
-    path: '/store/me/operations',
-    responses: {
-      200: {
-        description: 'Snapshot operacional (ativos, devoluções, pacotes, turnos)',
-        content: {
-          'application/json': {
-            schema: z.object({
-              active: z.array(Out), returns: z.array(Out), batches: z.array(Out), shifts: z.array(Out), incidents: z.array(Out),
-            }),
-          },
-        },
-      },
-    },
-  }),
-  async (c) => c.json(await getStoreOperations(c.get('db'), requireStoreId(c), c.get('auth')!.sub), 200),
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/store/me/orders/{id}/request-own',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Entregadores próprios solicitados', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const storeId = requireStoreId(c)
-    const order = await requestDriverOwn(c.get('db'), storeId, c.req.valid('param').id).catch(rethrow)
-    return c.json(order, 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/orders/{id}/request-specific',
-    request: { params: IdParam, body: { content: { 'application/json': { schema: SpecificDriverRequestSchema } } } },
-    responses: { 200: { description: 'Pedido direcionado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const storeId = requireStoreId(c)
-    const { driverUserId } = c.req.valid('json')
-    const order = await requestDriverSpecific(c.get('db'), storeId, c.req.valid('param').id, driverUserId).catch(rethrow)
-    return c.json(order, 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/orders/{id}/request-withdraw',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Chamado retirado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const storeId = requireStoreId(c)
-    const order = await withdrawDriverRequest(c.get('db'), storeId, c.req.valid('param').id, c.get('auth')!.sub).catch(rethrow)
-    return c.json(order, 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/store/me/batches',
-    request: { body: { content: { 'application/json': { schema: BatchBody } } } },
-    responses: { 201: { description: 'Pacote criado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(
-    await createBatch(c.get('db'), requireStoreId(c), c.req.valid('json').orderIds).catch(rethrow),
-    201,
-  ),
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/store/me/batches/{id}/broadcast',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Pacote ofertado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const parsed = BatchBroadcastSchema.safeParse(await c.req.json().catch(() => ({})))
-    if (!parsed.success) throw new HTTPException(400, { message: parsed.error.issues[0]?.message ?? 'Destino inválido' })
-    const storeId = requireStoreId(c)
-    const batch = await broadcastBatch(c.get('db'), storeId, c.req.valid('param').id, {
-      target: parsed.data.target, requestedDriverId: parsed.data.driverUserId,
-    }).catch(rethrow)
-    return c.json(batch, 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'delete',
-    path: '/store/me/batches/{id}',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Pacote cancelado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(
-    await cancelBatch(c.get('db'), requireStoreId(c), c.req.valid('param').id).catch(rethrow),
-    200,
-  ),
 )
 
 storeOrderRoutes.openapi(
@@ -386,20 +174,6 @@ storeOrderRoutes.openapi(
       c.get('auth')!.sub,
       reason,
     ).catch(rethrow)
-    return c.json(order, 200)
-  },
-)
-
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/store/me/orders/{id}/request-driver',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Entregador solicitado', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => {
-    const db = c.get('db')
-    const order = await requestDriver(db, requireStoreId(c), c.req.valid('param').id).catch(rethrow)
     return c.json(order, 200)
   },
 )

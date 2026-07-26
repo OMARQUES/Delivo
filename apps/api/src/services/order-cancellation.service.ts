@@ -8,7 +8,7 @@ import { expirePendingAmendment } from './amendment.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
 import { resolveCancelledDriverDisposition } from './driver-cancellation-disposition.service'
-import { invalidatePickupAssignment, rotateBatchPickupGeneration } from './pickup-handoff.service'
+import { cancelOrderFulfillment } from './fulfillment-task.service'
 import { markOrderConversationsTerminal } from './order-communication.service'
 import { enqueueDriverOfferInvalidation, enqueueOrderPushEvent } from '../push/enqueue.service'
 
@@ -116,20 +116,12 @@ async function cancelWithCanonicalLocks(
     cancelRequestNote: null, updatedAt: input.now,
   }).where(and(eq(orders.id, order.id), eq(orders.status, order.status))).returning()
   if (!cancelled) throw new OrderError('Pedido mudou de estado — recarregue', 409)
-  // ORDER-HANDOFF-02: a cancelled order's pickup proof is invalidated. If it left an
-  // accepted batch with members remaining, rotate the batch generation and kill its QR.
-  await invalidatePickupAssignment(tx, { orderId: order.id }, input.now)
+  // OPS-EXCEPTIONS-01: cancelling the order cancels its fulfillment — no-custody tasks are
+  // cancelled, a task still under custody gets a return obligation, emptied jobs close their
+  // assignment, and any live pickup challenge is spent. A batch job serving other orders survives.
+  await cancelOrderFulfillment(tx, order.id, input.now)
   // FLOW-COMMS-01: cancellation is terminal — retain the final Driver read-only, freeze channels.
   await markOrderConversationsTerminal(tx, order.id, input.now)
-  if (expectedBatchId) {
-    const [remaining] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.batchId, expectedBatchId)).limit(1)
-    if (!remaining) {
-      await tx.update(deliveryBatches).set({ status: 'CANCELLED', updatedAt: input.now }).where(eq(deliveryBatches.id, expectedBatchId))
-      await invalidatePickupAssignment(tx, { batchId: expectedBatchId }, input.now)
-    } else {
-      await rotateBatchPickupGeneration(tx, expectedBatchId, input.now)
-    }
-  }
   const occurrenceId = await addEvent(tx, order.id, 'CANCELLED', input.actor.role, input.actor.id, input.reasonCode)
   const audiences = input.expectedPolicy === 'PAYMENT'
     ? ['CUSTOMER'] as const

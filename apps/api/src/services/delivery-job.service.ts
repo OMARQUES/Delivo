@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
-import { deliveryJobRefusals, deliveryJobTasks, deliveryJobs, fulfillmentTasks, users } from '../db/schema'
+import { deliveryJobRefusals, deliveryJobTasks, deliveryJobs, fulfillmentTasks, orders, users } from '../db/schema'
 import { canTransitionDeliveryJob } from '@delivery/shared'
 import type { DriverRequestTarget, PickupSource } from '@delivery/shared'
 import { isUniqueViolation } from './auth.service'
@@ -167,6 +167,9 @@ export async function acceptDeliveryJob(db: Db, driverUserId: string, jobId: str
         pickupConfirmationModeSnapshot: pickupMode,
         taskPays,
       })
+      // Bridge until order chat is re-keyed from orders.driver_id to the assignment generation:
+      // the commercial order still names its current Driver, and openDriverConversations checks it.
+      await bindOrdersToDriver(tx, taskIds, driverUserId)
       return { jobId, assignmentId }
     } catch (e) {
       if (isUniqueViolation(e)) throw new JobError('Job já foi pego', 409)
@@ -227,5 +230,25 @@ export async function revokeDriverConversationsForJob(
     .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt)))
   for (const orderId of new Set(rows.map((r) => r.orderId))) {
     await revokeDriverConversations(tx, orderId, reason, now)
+  }
+}
+
+
+/**
+ * Point each served order at its current Driver.
+ *
+ * `orders.driver_id` is legacy, but `order-communication.service` still keys the Customer/Store
+ * chat generation off it and the order payloads still surface the Driver's name. Until the
+ * communication module is re-keyed to the assignment generation, the unified accept keeps that
+ * column truthful; the destructive step that drops it must land together with that rework.
+ */
+async function bindOrdersToDriver(tx: Tx, taskIds: string[], driverUserId: string): Promise<void> {
+  if (taskIds.length === 0) return
+  const rows = await tx
+    .select({ orderId: fulfillmentTasks.orderId })
+    .from(fulfillmentTasks)
+    .where(inArray(fulfillmentTasks.id, taskIds))
+  for (const orderId of new Set(rows.map((r) => r.orderId))) {
+    await tx.update(orders).set({ driverId: driverUserId }).where(eq(orders.id, orderId))
   }
 }

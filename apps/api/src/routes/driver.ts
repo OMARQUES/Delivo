@@ -6,11 +6,8 @@ import { HandoffCodeSubmitSchema, PickupQrScanSchema, resolveGeofenceEnforcement
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { authMiddleware, requireRole } from '../middleware/auth'
-import { PickupHandoffError } from '../services/pickup-handoff.service'
-import { HandoffCompletionError } from '../services/handoff-completion.service'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
-import { DispatchError, getDriverProfile, setAvailability, setDriverPixKey } from '../services/dispatch.service'
-import { BatchError } from '../services/batch.service'
+import { DriverProfileError, getDriverProfile, setAvailability, setDriverPixKey } from '../services/driver-profile.service'
 import { getDriverContext } from '../services/driver-operations.service'
 import { JobError, acceptDeliveryJob, refuseDeliveryJob, releaseDeliveryJob } from '../services/delivery-job.service'
 import { listDriverActiveJobs, listDriverJobOpportunities } from '../services/driver-job-view.service'
@@ -63,16 +60,13 @@ driverRoutes.use('/driver/*', async (c, next) => {
 })
 
 function rethrow(e: unknown): never {
-  if (e instanceof DispatchError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof BatchError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof DriverProfileError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof StoreDriverError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ShiftError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof PaymentError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof OfferError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ShiftProposalError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof PickupHandoffError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof HandoffCompletionError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof JobError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })

@@ -18,7 +18,7 @@ import { dispatchDuePushOutbox } from './push/outbox.service'
 import { expireDueAmendments } from './services/amendment.service'
 import { closeExpiredOffers } from './services/offer.service'
 import { runReturnEvidenceCleanup } from './services/return-evidence-cleanup.service'
-import { runIncidentDeadlines } from './services/incident-deadline.service'
+import { runWorkflowDeadlines } from './services/workflow-deadline-runner.service'
 import { runIncidentRetention } from './services/incident-retention.service'
 import { purgeExpiredCommunicationContent } from './services/order-communication-retention.service'
 import { orphanSummaryHasActivity, reconcileUploadOrphans } from './uploads/orphan-reconciliation.service'
@@ -75,12 +75,12 @@ export default {
       const amendments = await expireDueAmendments(db, scheduledNow)
       if (amendments.expired > 0 || amendments.failed > 0) console.log('cron: alterações expiradas', amendments)
       try {
-        // OPS-EXCEPTIONS-01: bounded incident deadline stage. Each due row is handled
-        // independently; a failure here must not block later cron stages.
-        const incidents = await runIncidentDeadlines(db, scheduledNow)
-        if (incidents.due > 0 || incidents.proposalTimeouts > 0) console.log('cron: prazos de incidentes processados', incidents)
+        // OPS-EXCEPTIONS-01: bounded fulfillment deadline stage over the unified kernel. Each due
+        // row is leased and handled independently; a failure never blocks later cron stages.
+        const deadlines = await runWorkflowDeadlines(db, scheduledNow)
+        if (deadlines.claimed > 0) console.log('cron: prazos do fulfillment processados', deadlines)
       } catch {
-        console.error('cron: falha nos prazos de incidentes', { failureClass: 'UNEXPECTED' })
+        console.error('cron: falha nos prazos do fulfillment', { failureClass: 'UNEXPECTED' })
       }
       const offers = await closeExpiredOffers(db)
       if (offers > 0) console.log(`cron: vagas expiradas encerradas: ${offers}`)

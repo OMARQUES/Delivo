@@ -8,6 +8,7 @@ vi.mock('../src/db/client', async () => {
 })
 
 import { app } from '../src/app'
+import { assignOrderToDriver } from './helpers/unified-dispatch'
 import { orders, payments, users } from '../src/db/schema'
 import * as mp from '../src/payments/mercadopago'
 import { PaymentProviderError as OrdersProviderError, type ProviderOrderSnapshot } from '../src/payments/provider'
@@ -488,8 +489,7 @@ describe('GET /orders + /orders/:id', () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'ACCEPTED', customerId)
     await requestDriver(testDb, storeId, o.id)
-    const { acceptDelivery } = await import('../src/services/dispatch.service')
-    await acceptDelivery(testDb, driverUserId, o.id)
+    await assignOrderToDriver(testDb, o.id, driverUserId)
     const detail = await req(`/orders/${o.id}`)
     expect(((await detail.json()) as { driverName: string | null }).driverName).toBe('Duda')
   })
@@ -623,16 +623,3 @@ describe('ORDER-HANDOFF-02 customer code visibility', () => {
   })
 })
 
-describe('ORDER-HANDOFF-02 customer self-confirmation', () => {
-  it('confirms receipt only after fallback unlock', async () => {
-    const { order } = await createOrder(testDb, customerId, checkout())
-    await testDb.update(orders).set({ status: 'OUT_FOR_DELIVERY', driverId: driverUserId, driverAssignmentMode: 'GENERAL_POOL', driverAssignmentPayCents: 500 }).where(eq(orders.id, order.id))
-    // before unlock the confirm route is rejected
-    expect((await req(`/orders/${order.id}/handoff/confirm`, { method: 'POST', body: '{}' })).status).toBe(409)
-    await testDb.update(orders).set({ customerHandoffConfirmAvailableAt: new Date(), customerHandoffConfirmReason: 'WRONG_CODE' }).where(eq(orders.id, order.id))
-    const res = await req(`/orders/${order.id}/handoff/confirm`, { method: 'POST', body: '{}' })
-    expect(res.status).toBe(200)
-    const [row] = await testDb.select().from(orders).where(eq(orders.id, order.id))
-    expect(row!.status).toBe('DELIVERED')
-  })
-})

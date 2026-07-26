@@ -11,7 +11,6 @@ import { adminDriverRoutes } from './routes/admin-drivers'
 import { adminStoreRoutes } from './routes/admin-stores'
 import { adminReturnRoutes } from './routes/admin-returns'
 import { adminSettingsRoutes } from './routes/admin-settings'
-import { adminHandoffRoutes } from './routes/admin-handoff'
 import { adminIncidentRoutes } from './routes/admin-incidents'
 import { authRoutes } from './routes/auth'
 import { driverRoutes } from './routes/driver'
@@ -37,9 +36,7 @@ export const app = createRouter()
 
 app.use('*', requestId())
 app.use('*', logger())
-app.use('*', globalBodyLimit)
 app.use('*', securityHeaders)
-app.use('*', securityBaseline)
 app.use('*', async (c, next) => {
   const allowed = (c.env.ALLOWED_ORIGINS ?? '')
     .split(',')
@@ -47,11 +44,13 @@ app.use('*', async (c, next) => {
     .filter(Boolean)
   return cors({
     origin: (origin) => (allowed.includes(origin) ? origin : null),
-    allowHeaders: ['Content-Type', 'Authorization'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Incident-Note'],
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   })(c, next)
 })
+app.use('*', globalBodyLimit)
+app.use('*', securityBaseline)
 app.use('*', dbMiddleware)
 app.onError(errorHandler)
 app.notFound((c) => c.json({ error: 'Not Found' }, 404))
@@ -76,7 +75,6 @@ app.route('/', adminDriverRoutes)
 app.route('/', adminStoreRoutes)
 app.route('/', adminReturnRoutes)
 app.route('/', adminSettingsRoutes)
-app.route('/', adminHandoffRoutes)
 app.route('/', adminIncidentRoutes)
 app.route('/', storeMeRoutes)
 app.route('/', storeOrderRoutes)
