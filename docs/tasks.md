@@ -2399,7 +2399,7 @@ authorized.
 
 ### FLOW-COMMS-RUN-03 — Run-scoped communication for corrective and rescue legs
 
-**Status:** `PROPOSED`
+**Status:** `IN_PROGRESS`
 **Priority:** P1 before exposing simultaneous original-delivery and corrective/rescue
 Drivers to a real pilot.
 **Objective:** give each authorized Driver working a corrective or rescue fulfillment
@@ -2426,6 +2426,12 @@ terminal-run, unread, retention, and sanitized-Push cases have focused tests.
 **Verification evidence:** gap discovered during the 2026-07-22 review of
 `OPS-EXCEPTIONS-01`; deferred deliberately because changing the mature communication
 schema is independently reviewable work. No implementation is authorized.
+**Authorization update (2026-07-26):** the production correction for
+`OPS-EXCEPTIONS-01` explicitly incorporates this task. Implementation must preserve
+commercial-order history while scoping Driver read/write/Push authority to the exact
+fulfillment task and immutable assignment generation. This update authorizes local
+implementation and tests only; it does not authorize reset, deploy, provider action,
+or production mutation.
 
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 
@@ -2763,8 +2769,22 @@ PSP mobile-SDK documentation. Detailed implementation planning remains unauthori
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
-**Status:** `PARTIAL`
+**Status:** `IN_PROGRESS`
 **Priority:** P0 before a real multi-role pilot.
+**Authorized production correction (2026-07-26):** the user approved a full
+implementation from committed baseline `e15fcdf`, with no backfill and a total
+database reset before use. The authoritative executable specification is
+[`docs/superpowers/plans/2026-07-26-ops-exceptions-01-production-correction.md`](superpowers/plans/2026-07-26-ops-exceptions-01-production-correction.md).
+It supersedes the prior additive migration sequence: unshipped OPS migrations
+`0052`–`0062` will be consolidated after the single-writer cutover, and no legacy
+dual-read/write adapter will survive. `FLOW-COMMS-RUN-03` is incorporated because
+an order-scoped `orders.driver_id` bridge cannot safely authorize simultaneous
+original, corrective, or rescue Drivers. Work is isolated on branch
+`fix/ops-exceptions-production-kernel`; the original dirty checkout is excluded.
+**Correction baseline evidence (2026-07-26):** from `e15fcdf`, `pnpm test` passed
+Shared **290**, API **1527**, Web **159**, and Driver **62** tests before tracked
+changes. No database reset, deploy, provider call, remote write, or user-owned-file
+mutation occurred.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

@@ -1,5 +1,11 @@
 # OPS-EXCEPTIONS-01 — Unified fulfillment core (execution plan)
 
+> **Superseded on 2026-07-26.** This document remains as implementation history.
+> The production correction plan in
+> `2026-07-26-ops-exceptions-01-production-correction.md` is authoritative. It
+> replaces the additive migration sequence, completes the destructive cutover, and
+> incorporates assignment-scoped communication required for production safety.
+
 **Branch:** `ops-exceptions-01` (created in place from `main`; preserves the user's
 uncommitted working-tree changes — no worktree, no stash, no staging of foreign files).
 
