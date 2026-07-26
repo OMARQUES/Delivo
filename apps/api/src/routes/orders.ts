@@ -25,6 +25,11 @@ import { customerCancelOrder, customerRequestCancel } from '../services/order-st
 import { PaymentError } from '../services/payment.service'
 import { AmendmentError, approveAmendment, rejectAmendment } from '../services/amendment.service'
 import { confirmCustomerReceipt, HandoffCompletionError } from '../services/handoff-completion.service'
+import { CustodyHandoffError, confirmCustomerReceiptSelf } from '../services/custody-handoff.service'
+import { IncidentError } from '../services/incident.service'
+import { customerContestTaskClaim, openTaskItemClaim } from '../services/fulfillment-item-claim.service'
+import { AddressChangeError, createAddressChangeGroup } from '../services/fulfillment-address-change.service'
+import { listCustomerFulfillmentIncidents } from '../services/order-progress.service'
 import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
@@ -41,6 +46,9 @@ function rethrow(e: unknown, diagnosticContext?: ProviderDiagnosticContext): nev
   if (e instanceof AmendmentError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof HandoffCompletionError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof OrderError || e instanceof PaymentError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })
+  if (e instanceof AddressChangeError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof CheckoutError) {
     if (e.providerError && diagnosticContext) logPaymentProviderFailure(e.providerError, diagnosticContext)
     const message = e.code === 'PAYMENT_REJECTED'
@@ -236,3 +244,78 @@ orderRoutes.openapi(
     return c.json(result, 200)
   },
 )
+
+// ---------------------------------------------------------------------------
+// OPS-EXCEPTIONS-01 phase 10 — customer-facing surface over the unified core.
+// Task-scoped self-confirm, item claims and address changes; the legacy
+// order-scoped incident routes are removed at the destructive step.
+// ---------------------------------------------------------------------------
+
+const TaskParam = z.object({ id: z.uuid(), taskId: z.uuid() })
+const IncidentParam = z.object({ id: z.uuid(), incidentId: z.uuid() })
+const OrderIdParam = z.object({ id: z.uuid() })
+const ItemClaimBody = z.object({
+  type: z.enum(['ITEM_MISSING', 'ITEM_WRONG', 'ITEM_DAMAGED']),
+  preference: z.enum(['REFUND', 'REDELIVERY']),
+  components: z.array(z.object({ fulfillmentTaskItemId: z.uuid(), quantity: z.number().int().positive() })).min(1).max(50),
+  requestId: z.string().min(8).max(200),
+})
+const AddressChangeBody = z.object({
+  addressId: z.uuid(),
+  taskIds: z.array(z.uuid()).min(1).max(30).optional(),
+  newPayCents: z.number().int().nonnegative().optional(),
+})
+
+orderRoutes.openapi(createRoute({
+  method: 'get', path: '/orders/{id}/fulfillment-incidents', request: { params: OrderIdParam },
+  responses: { 200: { description: 'Incidentes visíveis ao cliente', content: { 'application/json': { schema: z.object({}).passthrough() } } } },
+}), async (c) => c.json(
+  await listCustomerFulfillmentIncidents(c.get('db'), c.req.valid('param').id, c.get('auth')!.sub), 200,
+))
+
+// Task-scoped self-confirm: unlocked per task after a wrong driver code attempt.
+orderRoutes.openapi(createRoute({
+  method: 'post', path: '/orders/{id}/fulfillment-tasks/{taskId}/confirm', request: { params: TaskParam },
+  responses: { 200: { description: 'Recebimento confirmado pelo cliente', content: { 'application/json': { schema: z.object({}).passthrough() } } } },
+}), async (c) => {
+  await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
+  const outcome = await confirmCustomerReceiptSelf(
+    c.get('db'), c.get('auth')!.sub, c.req.valid('param').taskId, new Date(), c.env.APP_ENV,
+  ).catch(rethrow)
+  if (outcome.result === 'INVALID_OR_LOCKED') throw new HTTPException(409, { message: 'Confirmação indisponível' })
+  return c.json({ result: outcome.result }, 200)
+})
+
+orderRoutes.openapi(createRoute({
+  method: 'post', path: '/orders/{id}/fulfillment-tasks/{taskId}/item-claim',
+  request: { params: TaskParam, body: { content: { 'application/json': { schema: ItemClaimBody } } } },
+  responses: { 200: { description: 'Reclamação aberta', content: { 'application/json': { schema: z.object({}).passthrough() } } } },
+}), async (c) => {
+  const b = c.req.valid('json')
+  return c.json(await openTaskItemClaim(c.get('db'), {
+    taskId: c.req.valid('param').taskId, customerUserId: c.get('auth')!.sub, type: b.type,
+    preference: b.preference, components: b.components, requestKey: b.requestId, now: new Date(),
+  }).catch(rethrow), 200)
+})
+
+orderRoutes.openapi(createRoute({
+  method: 'post', path: '/orders/{id}/fulfillment-incidents/{incidentId}/contest', request: { params: IncidentParam },
+  responses: { 200: { description: 'Decisão contestada', content: { 'application/json': { schema: z.object({}).passthrough() } } } },
+}), async (c) => {
+  await customerContestTaskClaim(c.get('db'), {
+    incidentId: c.req.valid('param').incidentId, customerUserId: c.get('auth')!.sub, now: new Date(),
+  }).catch(rethrow)
+  return c.json({ contested: true }, 200)
+})
+
+orderRoutes.openapi(createRoute({
+  method: 'post', path: '/orders/{id}/address-change',
+  request: { params: OrderIdParam, body: { content: { 'application/json': { schema: AddressChangeBody } } } },
+  responses: { 200: { description: 'Mudança de endereço proposta', content: { 'application/json': { schema: z.object({}).passthrough() } } } },
+}), async (c) => {
+  const b = c.req.valid('json')
+  return c.json(await createAddressChangeGroup(c.get('db'), {
+    orderId: c.req.valid('param').id, customerUserId: c.get('auth')!.sub, addressId: b.addressId,
+    taskIds: b.taskIds, newPayCents: b.newPayCents, now: new Date(),
+  }).catch(rethrow), 200)
+})
