@@ -77,6 +77,7 @@ onBeforeUnmount(stopPushForegroundListener)
       <span class="font-semibold">Painel da Loja</span>
       <nav class="flex gap-3 text-sm">
         <RouterLink to="/loja/pedidos" class="underline">Pedidos</RouterLink>
+        <RouterLink to="/loja/operacao" class="underline">Operação</RouterLink>
         <RouterLink to="/loja/perfil" class="underline">Perfil</RouterLink>
         <RouterLink to="/loja/cardapio" class="underline">Cardápio</RouterLink>
         <RouterLink to="/loja/financeiro" class="underline">Financeiro</RouterLink>

@@ -24,6 +24,11 @@ export const router = createRouter({
           component: () => import('../views/store/StoreOrdersView.vue'),
         },
         {
+          path: 'operacao',
+          name: 'store-fulfillment',
+          component: () => import('../views/store/StoreFulfillmentView.vue'),
+        },
+        {
           path: 'pedidos/:orderId/conversas',
           name: 'store-order-conversations',
           component: () => import('../views/store/StoreOrderConversationsView.vue'),
