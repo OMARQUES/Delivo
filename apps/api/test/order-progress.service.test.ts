@@ -67,9 +67,12 @@ describe('getOrderProgress', () => {
     expect(out!.deliveries[0]!.step).toBe('DELIVERED')
   })
 
-  it('never leaks internal state: each delivery card exposes only id, fulfillment, step', async () => {
+  it('never leaks internal state: a delivery card exposes only the public keys', async () => {
     await addTask('ACTIVE')
     const out = await getOrderProgress(testDb, orderId)
-    expect(Object.keys(out!.deliveries[0]!).sort()).toEqual(['fulfillment', 'id', 'step'])
+    // selfConfirmAvailable is the customer's own capability, not internal vocabulary: no job,
+    // assignment, driver, incident, coordinate or origin ever appears on the card.
+    expect(Object.keys(out!.deliveries[0]!).sort()).toEqual(['fulfillment', 'id', 'selfConfirmAvailable', 'step'])
+    expect(out!.deliveries[0]!.selfConfirmAvailable).toBe(false)
   })
 })

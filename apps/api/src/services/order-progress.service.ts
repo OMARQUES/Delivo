@@ -19,6 +19,8 @@ export type PublicDeliveryCard = {
   id: string
   fulfillment: 'DELIVERY' | 'PICKUP'
   step: PublicDeliveryStep
+  /** The customer may confirm receipt themselves (unlocked per task by a wrong driver code). */
+  selfConfirmAvailable: boolean
 }
 
 export type OrderProgressProjection = {
@@ -55,6 +57,7 @@ export async function getOrderProgress(db: Db, orderId: string): Promise<OrderPr
       status: fulfillmentTasks.status,
       replacesTaskId: fulfillmentTasks.replacesTaskId,
       fulfillment: fulfillmentTasks.fulfillment,
+      customerConfirmAvailableAt: fulfillmentTasks.customerConfirmAvailableAt,
     })
     .from(fulfillmentTasks)
     .where(eq(fulfillmentTasks.orderId, orderId))
@@ -67,9 +70,17 @@ export async function getOrderProgress(db: Db, orderId: string): Promise<OrderPr
   // Only leaf tasks (current obligations) become delivery cards; superseded retries are
   // internal history the customer never sees.
   const superseded = new Set(tasks.map((t) => t.replacesTaskId).filter((id): id is string => id !== null))
+  const now = Date.now()
   const deliveries: PublicDeliveryCard[] = tasks
     .filter((t) => !superseded.has(t.id))
-    .map((t) => ({ id: t.id, fulfillment: t.fulfillment, step: deliveryStep(t.status) }))
+    .map((t) => ({
+      id: t.id,
+      fulfillment: t.fulfillment,
+      step: deliveryStep(t.status),
+      selfConfirmAvailable: t.status === 'ACTIVE'
+        && t.customerConfirmAvailableAt !== null
+        && t.customerConfirmAvailableAt.getTime() <= now,
+    }))
 
   return { progress, fulfillmentOutcome, deliveries }
 }

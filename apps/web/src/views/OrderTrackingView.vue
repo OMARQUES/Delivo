@@ -49,6 +49,9 @@ type Order = {
   payment: { qrCode: string | null; qrCodeBase64: string | null; expiresAt: string | null } | null
   paymentResolution: 'PROCESSING' | 'NOT_CHARGED' | 'REFUNDED' | 'REVIEW_REQUIRED' | null
   handoff: { code: string; mode: 'FIXED' | 'PER_ORDER'; customerMayConfirm: boolean } | null
+  fulfillmentProgress?: {
+    deliveries: { id: string; fulfillment: 'DELIVERY' | 'PICKUP'; step: string; selfConfirmAvailable: boolean }[]
+  } | null
   cancellationPolicy?: {
     action: 'DIRECT' | 'REQUEST_STORE' | 'NONE'
     reason: string
@@ -227,6 +230,9 @@ onBeforeUnmount(() => {
 const stepIndex = computed(() => (order.value ? STEPS.indexOf(order.value.status) : -1))
 const isFinal = computed(() => order.value && ['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED'].includes(order.value.status))
 const activeIncident = computed(() => incidents.value.find((incident) => !incident.resolvedAt) ?? null)
+// Self-confirm is unlocked per delivery task, not for the whole order.
+const selfConfirmTask = computed(() =>
+  order.value?.fulfillmentProgress?.deliveries.find((delivery) => delivery.selfConfirmAvailable) ?? null)
 // The claim window is authoritative on the delivered task, not on the commercial order.
 const claimableTask = computed(() => claimableTasks.value[0] ?? null)
 const selectedClaimLine = computed(() =>
@@ -313,11 +319,12 @@ async function resolveAmendment(action: 'approve' | 'reject') {
 }
 
 async function confirmHandoff() {
-  if (!order.value?.handoff?.customerMayConfirm || confirmingHandoff.value) return
+  const task = selfConfirmTask.value
+  if (!order.value || !task || confirmingHandoff.value) return
   if (!confirm('Confirmar que o pedido foi recebido?')) return
   confirmingHandoff.value = true
   try {
-    await api(`/orders/${order.value.id}/handoff/confirm`, { method: 'POST', body: '{}' })
+    await api(`/orders/${order.value.id}/fulfillment-tasks/${task.id}/confirm`, { method: 'POST', body: '{}' })
   } catch (cause) {
     // A confirmação pode ter vencido uma corrida com o código do entregador.
     // Recarregar o estado autoritativo evita exibir uma falha falsa se já terminou.
@@ -398,7 +405,7 @@ async function confirmHandoff() {
         <p class="font-mono text-3xl font-bold tracking-[.3em]" aria-label="Código de confirmação de seis dígitos">{{ order.handoff.code }}</p>
         <p class="text-sm">Você pode enviar este código à pessoa que vai receber ou retirar o pedido.</p>
         <button
-          v-if="order.handoff.customerMayConfirm"
+          v-if="selfConfirmTask"
           data-testid="customer-handoff-confirm"
           type="button"
           :disabled="confirmingHandoff"

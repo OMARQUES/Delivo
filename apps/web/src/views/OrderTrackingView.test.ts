@@ -17,6 +17,7 @@ type TestOrder = {
   handoff: { code: string; mode: string; customerMayConfirm: boolean } | null
   cancellationPolicy: { action: string; reason: string; lateEligibleAt: string | null; requiresInTransitConfirmation: boolean }
   postDeliveryClaimDeadlineAt?: string | null
+  fulfillmentProgress?: { deliveries: { id: string; fulfillment: string; step: string; selfConfirmAvailable: boolean }[] } | null
 }
 
 const baseOrder: TestOrder = {
@@ -42,8 +43,8 @@ function wireOrder(initial: TestOrder) {
     if (path === '/orders/order-1/fulfillment-incidents') return { incidents: [], claimableTasks: [] }
     if (path === '/me/addresses') return []
     if (path === '/orders/order-1' && !init) return current
-    if (path === '/orders/order-1/handoff/confirm') {
-      current = { ...current, status: 'DELIVERED', handoff: null }
+    if (path === '/orders/order-1/fulfillment-tasks/task-1/confirm') {
+      current = { ...current, status: 'DELIVERED', handoff: null, fulfillmentProgress: undefined }
       return { ok: true }
     }
     if (path === '/orders/order-1/cancel') {
@@ -61,14 +62,21 @@ function orderReadCount() {
 
 describe('OrderTrackingView handoff', () => {
   it('shows the server-provided code immediately and confirms fallback authoritatively', async () => {
-    const active = { ...baseOrder, status: 'OUT_FOR_DELIVERY', handoff: { code: '123456', mode: 'FIXED', customerMayConfirm: true } }
+    // Self-confirm is unlocked on the delivery task, so the order carries the task projection.
+    const active = {
+      ...baseOrder, status: 'OUT_FOR_DELIVERY',
+      handoff: { code: '123456', mode: 'FIXED', customerMayConfirm: true },
+      fulfillmentProgress: {
+        deliveries: [{ id: 'task-1', fulfillment: 'DELIVERY', step: 'IN_PROGRESS', selfConfirmAvailable: true }],
+      },
+    }
     wireOrder(active)
     const wrapper = mount(OrderTrackingView, { global: { stubs: { RouterLink: true, CustomerPushControl: true } } })
     await flushPromises()
     expect(wrapper.text()).toContain('123456')
     await wrapper.get('[data-testid="customer-handoff-confirm"]').trigger('click')
     await flushPromises()
-    expect(mocks.api).toHaveBeenCalledWith('/orders/order-1/handoff/confirm', { method: 'POST', body: '{}' })
+    expect(mocks.api).toHaveBeenCalledWith('/orders/order-1/fulfillment-tasks/task-1/confirm', { method: 'POST', body: '{}' })
     expect(wrapper.text()).not.toContain('123456')
     wrapper.unmount()
   })
