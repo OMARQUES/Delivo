@@ -171,3 +171,57 @@ export async function listCustomerFulfillmentIncidents(
     })),
   }
 }
+
+/**
+ * OPS-EXCEPTIONS-01 phase 10 step 4: the commercial `orders.status` write path.
+ *
+ * The fulfillment projection is authoritative for the delivery half of the order lifecycle. The
+ * store still drives the kitchen half (PENDING → ACCEPTED → PREPARING → READY) and cancellation;
+ * from READY onward the status is derived from the tasks:
+ *
+ *   IN_PROGRESS   → FULFILLING     (any leaf obligation still in flight)
+ *   DELIVERED     → DELIVERED      (every leaf obligation met — latched, never rewound)
+ *   NOT_FULFILLED → NOT_FULFILLED  (no leaf obligation will be met)
+ *
+ * DELIVERED and CANCELLED are terminal: once there, nothing rewrites them. A remedy task that
+ * revives a failed obligation moves NOT_FULFILLED back to FULFILLING, which is why the projection
+ * — not an event — is the source of truth.
+ */
+const DERIVED_STATUS: Partial<Record<PublicOrderProgress, 'FULFILLING' | 'DELIVERED' | 'NOT_FULFILLED'>> = {
+  IN_PROGRESS: 'FULFILLING',
+  DELIVERED: 'DELIVERED',
+  NOT_FULFILLED: 'NOT_FULFILLED',
+}
+
+export async function syncOrderStatusFromTasks(
+  tx: Pick<Db, 'select' | 'update'>,
+  orderId: string,
+): Promise<{ status: string; changed: boolean } | null> {
+  const [order] = await tx.select({ status: orders.status }).from(orders).where(eq(orders.id, orderId)).limit(1)
+  if (!order) return null
+  // Terminal commercial states are never rewritten by fulfillment.
+  if (order.status === 'DELIVERED' || order.status === 'CANCELLED') return { status: order.status, changed: false }
+
+  const rows = await tx
+    .select({
+      id: fulfillmentTasks.id,
+      origin: fulfillmentTasks.origin,
+      status: fulfillmentTasks.status,
+      replacesTaskId: fulfillmentTasks.replacesTaskId,
+    })
+    .from(fulfillmentTasks)
+    .where(eq(fulfillmentTasks.orderId, orderId))
+  if (rows.length === 0) return { status: order.status, changed: false }
+
+  const { progress } = deriveOrderProgress({ commercialStatus: order.status, tasks: rows })
+  const next = DERIVED_STATUS[progress]
+  if (!next || next === order.status) return { status: order.status, changed: false }
+
+  // Guarded write: only advance from the status we read, so a concurrent cancellation wins.
+  const updated = await tx
+    .update(orders)
+    .set({ status: next })
+    .where(and(eq(orders.id, orderId), eq(orders.status, order.status)))
+    .returning({ id: orders.id })
+  return { status: next, changed: updated.length > 0 }
+}

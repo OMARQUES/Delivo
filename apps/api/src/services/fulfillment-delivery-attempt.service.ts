@@ -14,6 +14,7 @@ import { IncidentError } from './incident.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
 import { assertProofAccepted, evaluateLocationProof, persistLocationProof } from './incident-location.service'
 import { scheduleDeadline, cancelDeadline } from './workflow-deadline.service'
+import { syncOrderStatusFromTasks } from './order-progress.service'
 import { createTaskReturnObligation } from './return-obligation.service'
 import { closeAssignment } from './delivery-assignment.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
@@ -61,6 +62,8 @@ async function settleAttemptFail(tx: DbTransaction, incidentId: string, taskId: 
   if (attempt?.contactDeadlineId) await cancelDeadline(tx, attempt.contactDeadlineId, now)
   await tx.update(incidentDeliveryAttempts).set({ resolution: 'FAILED', resolvedAt: now }).where(eq(incidentDeliveryAttempts.incidentId, incidentId))
   await closeFulfillmentIncident(tx, incidentId, { outcome: 'RETURNED' })
+  const [t] = await tx.select({ orderId: fulfillmentTasks.orderId }).from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId)).limit(1)
+  if (t) await syncOrderStatusFromTasks(tx, t.orderId)
 }
 
 export type ReportDeliveryAttemptInput = {

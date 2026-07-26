@@ -12,6 +12,7 @@ import {
 import { canTransitionDeliveryJob, canTransitionFulfillmentTask } from '@delivery/shared'
 import { closeAssignment, deliveryAssignmentsActiveForJob } from './delivery-assignment.service'
 import { createTaskReturnObligation } from './return-obligation.service'
+import { syncOrderStatusFromTasks } from './order-progress.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 2: create and release fulfillment tasks.
@@ -249,5 +250,7 @@ export async function createRemedyFulfillmentTask(tx: Tx, input: CreateRemedyFul
     replacedTaskId: input.replacesTaskId ?? null,
     kind: input.kind,
   })
+  // A remedy revives the obligation: a NOT_FULFILLED order goes back to FULFILLING.
+  await syncOrderStatusFromTasks(tx, input.orderId)
   return task.id
 }

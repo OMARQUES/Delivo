@@ -10,6 +10,7 @@ import {
   incidentCargoDamage,
 } from '../db/schema'
 import { IncidentError } from './incident.service'
+import { syncOrderStatusFromTasks } from './order-progress.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
 import { createRemedyFulfillmentTask } from './fulfillment-task.service'
 import { createTaskReturnObligation } from './return-obligation.service'
@@ -56,6 +57,7 @@ export async function reportTaskCargoDamage(
     // Out of the deliverable set immediately. Custody is settled by the return obligation below.
     await tx.update(fulfillmentTasks).set({ status: 'FAILED', closedAt: input.now })
       .where(and(eq(fulfillmentTasks.id, input.taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
+    await syncOrderStatusFromTasks(tx, task.orderId)
     return { incidentId: incident.id }
   })
 }

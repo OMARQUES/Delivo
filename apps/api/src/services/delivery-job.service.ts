@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
-import type { Db } from '../db/client'
+import type { Db, DbTransaction } from '../db/client'
 import { deliveryJobRefusals, deliveryJobTasks, deliveryJobs, fulfillmentTasks, users } from '../db/schema'
 import { canTransitionDeliveryJob } from '@delivery/shared'
 import type { DriverRequestTarget, PickupSource } from '@delivery/shared'
@@ -13,6 +13,7 @@ import {
   resolveDriverEligibility,
   resolveEffectivePickupModeForStore,
 } from './delivery-assignment.service'
+import { revokeDriverConversations } from './order-communication.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 3: delivery jobs.
@@ -193,6 +194,8 @@ export async function releaseDeliveryJob(db: Db, driverUserId: string, jobId: st
       .update(deliveryJobs)
       .set({ status: 'PENDING' })
       .where(and(eq(deliveryJobs.id, jobId), eq(deliveryJobs.status, job.status)))
+    // The generation is over: the released Driver loses chat access to every order in the job.
+    await revokeDriverConversationsForJob(tx, jobId, 'DRIVER_RELEASED', new Date())
   })
 }
 
@@ -203,4 +206,26 @@ export async function releaseDeliveryJob(db: Db, driverUserId: string, jobId: st
  */
 export async function refuseDeliveryJob(db: Db, driverUserId: string, jobId: string, requestKey: string): Promise<void> {
   await db.insert(deliveryJobRefusals).values({ jobId, driverUserId, requestKey }).onConflictDoNothing()
+}
+
+
+/**
+ * Revoke the Driver's chat access for every order still served by a job whose assignment ended.
+ * Channels are per order, a job may serve several, and a REVOKED channel can never be reopened —
+ * a later generation opens fresh channels instead.
+ */
+export async function revokeDriverConversationsForJob(
+  tx: DbTransaction,
+  jobId: string,
+  reason: string,
+  now: Date,
+): Promise<void> {
+  const rows = await tx
+    .select({ orderId: fulfillmentTasks.orderId })
+    .from(deliveryJobTasks)
+    .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
+    .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt)))
+  for (const orderId of new Set(rows.map((r) => r.orderId))) {
+    await revokeDriverConversations(tx, orderId, reason, now)
+  }
 }

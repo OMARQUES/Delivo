@@ -15,6 +15,7 @@ import {
 import { canTransitionDeliveryJob, canTransitionFulfillmentTask, resolveStoreClaimWindowMinutes } from '@delivery/shared'
 import type { AppEnv, DeliveryJobStatus, PickupConfirmationMode } from '@delivery/shared'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
+import { syncOrderStatusFromTasks } from './order-progress.service'
 import {
   deriveCustomerHandoffCode,
   derivePickupPin,
@@ -119,6 +120,8 @@ async function settleCustomerCustody(
     .where(and(eq(fulfillmentTasks.id, task.id), eq(fulfillmentTasks.status, task.status)))
     .returning()
   if (!delivered) throw new CustodyHandoffError('Task mudou — recarregue', 409)
+  // The commercial status follows the projection: the order is DELIVERED once every leaf is.
+  await syncOrderStatusFromTasks(tx, task.orderId)
   await tx.insert(custodyHandoffs).values({
     taskId: task.id,
     jobId: generation?.jobId ?? null,
@@ -392,6 +395,8 @@ async function transferJobCustody(
       .returning({ id: fulfillmentTasks.id, orderId: fulfillmentTasks.orderId })
     if (!activated) continue
     collected += 1
+    // First collection puts the commercial order in FULFILLING.
+    await syncOrderStatusFromTasks(tx, activated.orderId)
     await tx.insert(custodyHandoffs).values({
       taskId,
       jobId: ctx.jobId,

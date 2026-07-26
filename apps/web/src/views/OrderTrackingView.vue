@@ -105,7 +105,7 @@ function refresh(): Promise<void> {
   return coordinator?.refresh() ?? Promise.resolve()
 }
 
-const STEPS: OrderStatus[] = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'DELIVERED']
+const STEPS: OrderStatus[] = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'FULFILLING', 'DELIVERED']
 
 async function load(ctx: RefreshRunContext): Promise<void> {
   try {
@@ -228,7 +228,7 @@ onBeforeUnmount(() => {
 })
 
 const stepIndex = computed(() => (order.value ? STEPS.indexOf(order.value.status) : -1))
-const isFinal = computed(() => order.value && ['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED'].includes(order.value.status))
+const isFinal = computed(() => order.value && ['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED', 'NOT_FULFILLED'].includes(order.value.status))
 const activeIncident = computed(() => incidents.value.find((incident) => !incident.resolvedAt) ?? null)
 // Self-confirm is unlocked per delivery task, not for the whole order.
 const selfConfirmTask = computed(() =>
@@ -360,7 +360,7 @@ async function confirmHandoff() {
         <p v-else-if="order.paymentResolution === 'REVIEW_REQUIRED'">Pedido cancelado — confirmação financeira em análise.</p>
         <p v-else>Cancelado{{ order.cancelReason ? ` — ${order.cancelReason}` : '' }}</p>
       </section>
-      <section v-else-if="order.status === 'DELIVERY_FAILED'" class="rounded border border-red-300 bg-red-50 p-3">
+      <section v-else-if="order.status === 'DELIVERY_FAILED' || order.status === 'NOT_FULFILLED'" class="rounded border border-red-300 bg-red-50 p-3">
         Entrega não realizada. Entre em contato com a loja.
       </section>
       <section v-else-if="order.status === 'AWAITING_PAYMENT' && order.payment?.qrCode" class="space-y-2 rounded border border-blue-300 bg-blue-50 p-3">

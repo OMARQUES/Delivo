@@ -10,7 +10,6 @@ import path from 'node:path'
 import postgres from 'postgres'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import { migrate } from 'drizzle-orm/postgres-js/migrator'
-import { sql } from 'drizzle-orm'
 
 const ADMIN_URL = 'postgres://postgres:postgres@localhost:5432/postgres'
 const TEST_DB = 'delivery_test'

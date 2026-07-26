@@ -848,7 +848,7 @@ const doneHistory = computed(() => done.value.filter((o) => !pendingReturns.valu
               Conversas<span v-if="o.conversationUnreadCount"> ({{ o.conversationUnreadCount }})</span>
             </RouterLink>
             <button
-              v-if="!['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED'].includes(o.status)"
+              v-if="!['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED', 'NOT_FULFILLED'].includes(o.status)"
               class="rounded border border-red-400 px-2 py-1 text-red-600"
               @click="setStatus(o, 'CANCELLED')"
             >

@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import { deliveryAssignmentTasks, deliveryAssignments, fulfillmentTasks, orders, returnObligations } from '../db/schema'
+import { syncOrderStatusFromTasks } from './order-progress.service'
 import { getPlatformSettings } from './platform-settings.service'
 import type { ReturnReason, ReturnCompensationMode } from '@delivery/shared/constants'
 import { canTransitionReturnObligation } from '@delivery/shared'
@@ -160,6 +161,24 @@ export async function driverDeclareReturn(db: Db, driverUserId: string, obligati
   })
 }
 
+
+/**
+ * Closing a return settles custody without meeting the obligation, so the task becomes terminal.
+ * A remedy that already superseded it is untouched (it carries the live obligation), and the
+ * commercial status is re-derived from the projection.
+ */
+async function settleReturnedTask(tx: DbTransaction, taskId: string, now: Date): Promise<void> {
+  const [task] = await tx.select({ id: fulfillmentTasks.id, orderId: fulfillmentTasks.orderId, status: fulfillmentTasks.status })
+    .from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId)).limit(1)
+  if (!task) return
+  if (task.status === 'AWAITING_RETURN') {
+    await tx.update(fulfillmentTasks)
+      .set({ status: 'FAILED', closedAt: now })
+      .where(and(eq(fulfillmentTasks.id, taskId), eq(fulfillmentTasks.status, 'AWAITING_RETURN')))
+  }
+  await syncOrderStatusFromTasks(tx, task.orderId)
+}
+
 /** Store confirms receipt: closes custody. Only after this may the task retry. */
 export async function confirmReturn(db: Db, storeId: string, obligationId: string, actorUserId: string, now: Date): Promise<void> {
   return db.transaction(async (tx) => {
@@ -169,6 +188,7 @@ export async function confirmReturn(db: Db, storeId: string, obligationId: strin
     await tx.update(returnObligations)
       .set({ status: 'CONFIRMED', confirmedByUserId: actorUserId, confirmedAt: now, closedAt: now })
       .where(and(eq(returnObligations.id, obligationId), eq(returnObligations.status, ob.status)))
+    await settleReturnedTask(tx, ob.taskId, now)
   })
 }
 
@@ -181,5 +201,6 @@ export async function waiveReturn(db: Db, storeId: string, obligationId: string,
     await tx.update(returnObligations)
       .set({ status: 'WAIVED', waivedByUserId: actorUserId, waivedAt: now, closedAt: now })
       .where(and(eq(returnObligations.id, obligationId), eq(returnObligations.status, ob.status)))
+    await settleReturnedTask(tx, ob.taskId, now)
   })
 }
