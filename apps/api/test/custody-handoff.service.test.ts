@@ -4,7 +4,8 @@ import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
 } from './helpers/test-db'
 import {
-  custodyHandoffs, deliveryAssignments, deliveryJobTasks, deliveryJobs, fulfillmentTasks, orders, users,
+  custodyHandoffs, deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
+  fulfillmentTasks, ledgerEntries, orders, users,
 } from '../src/db/schema'
 import { completeCustomerReceipt, confirmCustomerReceiptSelf } from '../src/services/custody-handoff.service'
 import { deriveCustomerHandoffCode } from '../src/security/handoff-crypto'
@@ -49,9 +50,20 @@ async function activeDriverTask(orderId: string) {
   const [task] = await testDb.insert(fulfillmentTasks).values({
     orderId, storeId, customerId, fulfillment: 'DELIVERY', origin: 'ORIGINAL', status: 'ACTIVE',
   }).returning()
-  const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'ASSIGNED' }).returning()
+  const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'IN_ROUTE' }).returning()
   await testDb.insert(deliveryJobTasks).values({ jobId: job!.id, taskId: task!.id })
-  await testDb.insert(deliveryAssignments).values({ jobId: job!.id, driverUserId: driverId, status: 'ACTIVE' })
+  const [assignment] = await testDb.insert(deliveryAssignments).values({
+    jobId: job!.id,
+    driverUserId: driverId,
+    status: 'ACTIVE',
+    assignmentMode: 'GENERAL_POOL',
+    pickupConfirmationModeSnapshot: 'CLICK',
+  }).returning()
+  await testDb.insert(deliveryAssignmentTasks).values({
+    assignmentId: assignment!.id,
+    taskId: task!.id,
+    payCents: 500,
+  })
   return task!.id
 }
 
@@ -121,6 +133,55 @@ describe('completeCustomerReceipt — DRIVER_TO_CUSTOMER', () => {
     const code = await customerCode(order.id)
     const out = await completeCustomerReceipt(testDb, { policy: 'DRIVER_TO_CUSTOMER', taskId: taskB, driverUserId: driverId, submittedCode: code, secret: SECRET, now })
     expect(out.result).toBe('COMPLETED')
+  })
+
+  it('serializes concurrent final deliveries in one multi-task generation', async () => {
+    const order = await makeOrder()
+    const tasks = await testDb.insert(fulfillmentTasks).values([0, 1].map(() => ({
+      orderId: order.id,
+      storeId,
+      customerId,
+      fulfillment: 'DELIVERY' as const,
+      origin: 'ORIGINAL' as const,
+      status: 'ACTIVE' as const,
+    }))).returning()
+    const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'IN_ROUTE' }).returning()
+    await testDb.insert(deliveryJobTasks).values(tasks.map((task, routeSequence) => ({
+      jobId: job!.id,
+      taskId: task.id,
+      routeSequence,
+    })))
+    const [assignment] = await testDb.insert(deliveryAssignments).values({
+      jobId: job!.id,
+      driverUserId: driverId,
+      status: 'ACTIVE',
+      assignmentMode: 'GENERAL_POOL',
+      pickupConfirmationModeSnapshot: 'CLICK',
+    }).returning()
+    await testDb.insert(deliveryAssignmentTasks).values(tasks.map((task) => ({
+      assignmentId: assignment!.id,
+      taskId: task.id,
+      payCents: 250,
+    })))
+    const code = await customerCode(order.id)
+
+    const outcomes = await Promise.all(tasks.map((task) => completeCustomerReceipt(testDb, {
+      policy: 'DRIVER_TO_CUSTOMER',
+      taskId: task.id,
+      driverUserId: driverId,
+      submittedCode: code,
+      secret: SECRET,
+      now: new Date(),
+    })))
+
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(['COMPLETED', 'COMPLETED'])
+    const [closedJob] = await testDb.select().from(deliveryJobs).where(eq(deliveryJobs.id, job!.id))
+    const [closedAssignment] = await testDb.select().from(deliveryAssignments)
+      .where(eq(deliveryAssignments.id, assignment!.id))
+    expect(closedJob!.status).toBe('COMPLETED')
+    expect(closedAssignment!.status).toBe('COMPLETED')
+    const credits = await testDb.select().from(ledgerEntries)
+    expect(credits.filter((entry) => entry.type === 'DRIVER_DELIVERY_CREDIT')).toHaveLength(2)
   })
 })
 

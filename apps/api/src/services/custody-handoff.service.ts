@@ -1,24 +1,15 @@
 import { and, eq, gt, isNull } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import {
-  custodyHandoffs,
-  deliveryAssignmentTasks,
   deliveryAssignments,
   deliveryJobTasks,
   deliveryJobs,
-  fulfillmentEvents,
   fulfillmentTasks,
   handoffCodeAttempts,
   pickupHandoffChallenges,
-  stores,
   users,
 } from '../db/schema'
-import { canTransitionDeliveryJob, canTransitionFulfillmentTask, resolveStoreClaimWindowMinutes } from '@delivery/shared'
 import type { AppEnv, DeliveryJobStatus, PickupConfirmationMode } from '@delivery/shared'
-import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
-import { syncOrderStatusFromTasks } from './order-progress.service'
-import { closeAssignment } from './delivery-assignment.service'
-import { recordAssignmentTaskDeliveryLedger } from './finance.service'
 import {
   deriveCustomerHandoffCode,
   derivePickupPin,
@@ -26,6 +17,13 @@ import {
   timingSafeEqual,
   verifyPickupQrToken,
 } from '../security/handoff-crypto'
+import {
+  collectJobGeneration,
+  completeTaskDelivery,
+  lockTaskGeneration,
+  makeCustomerSelfConfirmationAvailable,
+} from './fulfillment-generation.service'
+import { runFulfillmentTransaction } from './fulfillment-transaction.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 4: the single custody engine.
@@ -70,11 +68,9 @@ export type CustomerReceiptInput = {
   | { policy: 'STORE_TO_CUSTOMER'; storeId: string; actorUserId: string }
 )
 
-/** Lock the task row (serializing all attempts for it) and return it. */
+/** Lock the full aggregate in the canonical order and return its task. */
 async function lockTask(tx: DbTransaction, taskId: string): Promise<typeof fulfillmentTasks.$inferSelect> {
-  const [task] = await tx.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId)).for('update')
-  if (!task) throw new CustodyHandoffError('Entrega não encontrada', 404)
-  return task
+  return (await lockTaskGeneration(tx, taskId)).task
 }
 
 /**
@@ -101,139 +97,6 @@ async function currentGenerationForTask(
 }
 
 /**
- * Close out a Driver generation once one of its tasks is delivered.
- *
- * The delivery of a task must be a single transactional settlement, otherwise the job stays
- * ASSIGNED, the assignment stays ACTIVE, the membership stays open and the Driver is never paid.
- * Per delivered task we end the membership and credit the frozen pay exactly once; when the job
- * has no live membership left, the job and its assignment reach COMPLETED together.
- */
-async function settleDeliveredGeneration(
-  tx: DbTransaction,
-  task: typeof fulfillmentTasks.$inferSelect,
-  generation: { jobId: string; assignmentId: string },
-  now: Date,
-): Promise<void> {
-  await tx
-    .update(deliveryJobTasks)
-    .set({ endedAt: now })
-    .where(and(
-      eq(deliveryJobTasks.jobId, generation.jobId),
-      eq(deliveryJobTasks.taskId, task.id),
-      isNull(deliveryJobTasks.endedAt),
-    ))
-
-  // Driver pay is frozen per assignment-task; the writer is idempotent on that pair.
-  const [assignment] = await tx
-    .select({ driverUserId: deliveryAssignments.driverUserId, mode: deliveryAssignments.assignmentMode })
-    .from(deliveryAssignments)
-    .where(eq(deliveryAssignments.id, generation.assignmentId))
-    .limit(1)
-  const [pay] = await tx
-    .select({ payCents: deliveryAssignmentTasks.payCents })
-    .from(deliveryAssignmentTasks)
-    .where(and(
-      eq(deliveryAssignmentTasks.assignmentId, generation.assignmentId),
-      eq(deliveryAssignmentTasks.taskId, task.id),
-    ))
-    .limit(1)
-  if (assignment && pay) {
-    await recordAssignmentTaskDeliveryLedger(tx, {
-      orderId: task.orderId,
-      storeId: task.storeId,
-      driverUserId: assignment.driverUserId,
-      assignmentId: generation.assignmentId,
-      taskId: task.id,
-      mode: assignment.mode ?? 'GENERAL_POOL',
-      payCents: pay.payCents,
-    })
-  }
-
-  // Anything still live in this job keeps it running (a batch serving other orders).
-  const [remaining] = await tx
-    .select({ id: deliveryJobTasks.id })
-    .from(deliveryJobTasks)
-    .where(and(eq(deliveryJobTasks.jobId, generation.jobId), isNull(deliveryJobTasks.endedAt)))
-    .limit(1)
-  if (remaining) return
-
-  const [job] = await tx
-    .select({ status: deliveryJobs.status })
-    .from(deliveryJobs)
-    .where(eq(deliveryJobs.id, generation.jobId))
-    .limit(1)
-  if (job && canTransitionDeliveryJob(job.status, 'COMPLETED')) {
-    await tx
-      .update(deliveryJobs)
-      .set({ status: 'COMPLETED', closedAt: now })
-      .where(and(eq(deliveryJobs.id, generation.jobId), eq(deliveryJobs.status, job.status)))
-  }
-  const [live] = await tx
-    .select({ id: deliveryAssignments.id })
-    .from(deliveryAssignments)
-    .where(and(eq(deliveryAssignments.id, generation.assignmentId), eq(deliveryAssignments.status, 'ACTIVE')))
-    .limit(1)
-  if (live) await closeAssignment(tx, generation.assignmentId, 'COMPLETED', 'DELIVERED')
-}
-
-async function settleCustomerCustody(
-  tx: DbTransaction,
-  task: typeof fulfillmentTasks.$inferSelect,
-  policy: 'DRIVER_TO_CUSTOMER' | 'STORE_TO_CUSTOMER',
-  generation: { jobId: string; assignmentId: string } | null,
-  fromUserId: string,
-  now: Date,
-  appEnv: AppEnv,
-): Promise<typeof fulfillmentTasks.$inferSelect> {
-  if (!canTransitionFulfillmentTask(task.status, 'DELIVERED')) {
-    throw new CustodyHandoffError('Task não está pronta para entrega', 409)
-  }
-  // A Driver can only hand over goods they are actually holding. READY -> DELIVERED is legal in
-  // the state machine solely for the counter handoff (STORE_TO_CUSTOMER), where there is no
-  // Driver leg; allowing it for DRIVER_TO_CUSTOMER would let a Driver close a delivery without
-  // ever collecting at the Store, skipping the whole pickup proof.
-  if (policy === 'DRIVER_TO_CUSTOMER' && task.status !== 'ACTIVE') {
-    throw new CustodyHandoffError('Coleta na loja ainda não foi confirmada', 409)
-  }
-  // Snapshot this task's post-delivery item-claim window at the moment custody settles.
-  const [store] = await tx.select({ w: stores.postDeliveryClaimWindowMinutes }).from(stores).where(eq(stores.id, task.storeId)).limit(1)
-  const platformWindow = resolveIncidentSettings(await getPlatformSettings(tx), appEnv).itemClaimWindowMinutes
-  const claimWindowMinutes = resolveStoreClaimWindowMinutes(store?.w ?? null, platformWindow)
-  const claimWindowUntil = new Date(now.getTime() + claimWindowMinutes * 60_000)
-  const [delivered] = await tx
-    .update(fulfillmentTasks)
-    .set({ status: 'DELIVERED', closedAt: now, claimWindowUntil })
-    .where(and(eq(fulfillmentTasks.id, task.id), eq(fulfillmentTasks.status, task.status)))
-    .returning()
-  if (!delivered) throw new CustodyHandoffError('Task mudou — recarregue', 409)
-  // One transactional settlement: end the membership, credit the Driver for this task, and close
-  // the job/assignment when nothing is left to deliver. Without this the delivery left the job
-  // ASSIGNED, the assignment ACTIVE and no ledger entry at all.
-  if (generation) await settleDeliveredGeneration(tx, delivered, generation, now)
-  // The commercial status follows the projection: the order is DELIVERED once every leaf is.
-  await syncOrderStatusFromTasks(tx, task.orderId)
-  await tx.insert(custodyHandoffs).values({
-    taskId: task.id,
-    jobId: generation?.jobId ?? null,
-    assignmentId: generation?.assignmentId ?? null,
-    policy,
-    fromUserId,
-    toUserId: task.customerId,
-    occurredAt: now,
-  })
-  await tx.insert(fulfillmentEvents).values({
-    orderId: task.orderId,
-    taskId: task.id,
-    jobId: generation?.jobId ?? null,
-    assignmentId: generation?.assignmentId ?? null,
-    actorRole: policy === 'DRIVER_TO_CUSTOMER' ? 'DRIVER' : 'STORE',
-    actorUserId: fromUserId,
-    code: 'CUSTODY_DELIVERED',
-  })
-  return delivered
-}
-
-/**
  * Verify the customer receipt code and settle the task's custody to the customer. Wrong
  * attempts commit (returns a discriminated result, never throws after incrementing): the
  * per-task counter locks the task's code for 60s after five wrong tries, and the first wrong
@@ -243,7 +106,7 @@ export async function completeCustomerReceipt(
   db: Db,
   input: CustomerReceiptInput,
 ): Promise<{ result: CustodyReceiptResult; task?: typeof fulfillmentTasks.$inferSelect }> {
-  return db.transaction(async (tx) => {
+  return runFulfillmentTransaction(db, async (tx) => {
     const task = await lockTask(tx, input.taskId)
 
     // Terminal first: settling a delivery closes the generation, so a replayed call would no
@@ -252,12 +115,10 @@ export async function completeCustomerReceipt(
       return { result: 'ALREADY_TERMINAL' as const }
     }
 
-    let generation: { jobId: string; assignmentId: string } | null = null
     let fromUserId: string
     if (input.policy === 'DRIVER_TO_CUSTOMER') {
       const current = await currentGenerationForTask(tx, input.taskId)
       if (!current || current.driverUserId !== input.driverUserId) throw new CustodyHandoffError('Entrega não encontrada', 404)
-      generation = { jobId: current.jobId, assignmentId: current.assignmentId }
       fromUserId = input.driverUserId
     } else {
       if (task.storeId !== input.storeId || task.fulfillment !== 'PICKUP') throw new CustodyHandoffError('Entrega não encontrada', 404)
@@ -307,14 +168,24 @@ export async function completeCustomerReceipt(
         .where(eq(handoffCodeAttempts.id, attempt!.id))
       // First wrong attempt unlocks per-task customer self-confirmation once.
       if (task.customerConfirmAvailableAt == null) {
-        await tx.update(fulfillmentTasks)
-          .set({ customerConfirmAvailableAt: input.now, customerConfirmReason: 'WRONG_CODE' })
-          .where(eq(fulfillmentTasks.id, input.taskId))
+        await makeCustomerSelfConfirmationAvailable(tx, {
+          taskId: input.taskId,
+          now: input.now,
+          reason: 'WRONG_CODE',
+        })
       }
       return { result: 'INVALID_OR_LOCKED' as const }
     }
 
-    const delivered = await settleCustomerCustody(tx, task, input.policy, generation, fromUserId, input.now, input.appEnv ?? 'local')
+    const delivered = await completeTaskDelivery(tx, {
+      taskId: task.id,
+      policy: input.policy,
+      actor: input.policy === 'DRIVER_TO_CUSTOMER'
+        ? { kind: 'USER', role: 'DRIVER', userId: input.driverUserId }
+        : { kind: 'USER', role: 'STORE', userId: input.actorUserId, storeId: input.storeId },
+      now: input.now,
+      appEnv: input.appEnv ?? 'local',
+    })
     return { result: 'COMPLETED' as const, task: delivered }
   })
 }
@@ -327,7 +198,7 @@ export async function confirmCustomerReceiptSelf(
   now: Date,
   appEnv: AppEnv = 'local',
 ): Promise<{ result: CustodyReceiptResult; task?: typeof fulfillmentTasks.$inferSelect }> {
-  return db.transaction(async (tx) => {
+  return runFulfillmentTransaction(db, async (tx) => {
     const task = await lockTask(tx, taskId)
     if (task.customerId !== customerId) throw new CustodyHandoffError('Entrega não encontrada', 404)
     if (task.status === 'DELIVERED' || task.status === 'FAILED' || task.status === 'CANCELLED') {
@@ -336,15 +207,15 @@ export async function confirmCustomerReceiptSelf(
     if (task.customerConfirmAvailableAt == null) throw new CustodyHandoffError('Confirmação não disponível', 409)
     const generation = await currentGenerationForTask(tx, taskId)
     const policy = task.fulfillment === 'PICKUP' && !generation ? 'STORE_TO_CUSTOMER' : 'DRIVER_TO_CUSTOMER'
-    const delivered = await settleCustomerCustody(
-      tx,
-      task,
+    const delivered = await completeTaskDelivery(tx, {
+      taskId: task.id,
       policy,
-      generation ? { jobId: generation.jobId, assignmentId: generation.assignmentId } : null,
-      customerId,
+      actor: policy === 'STORE_TO_CUSTOMER'
+        ? { kind: 'USER', role: 'CUSTOMER', userId: customerId }
+        : { kind: 'USER', role: 'CUSTOMER', userId: customerId },
       now,
       appEnv,
-    )
+    })
     return { result: 'COMPLETED' as const, task: delivered }
   })
 }
@@ -465,57 +336,18 @@ async function transferJobCustody(
   ctx: JobPickupContext,
   actor: { role: 'STORE' | 'DRIVER'; userId: string },
   now: Date,
+  qrChallengeId?: string,
 ): Promise<{ collected: number }> {
-  if (!canTransitionDeliveryJob(ctx.jobStatus, 'IN_ROUTE')) throw new CustodyHandoffError('Job não está pronto para coleta', 409)
-  const moved = await tx
-    .update(deliveryJobs)
-    .set({ status: 'IN_ROUTE' })
-    .where(and(eq(deliveryJobs.id, ctx.jobId), eq(deliveryJobs.status, ctx.jobStatus)))
-    .returning({ id: deliveryJobs.id })
-  if (moved.length === 0) throw new CustodyHandoffError('Job mudou — recarregue', 409)
-
-  const memberships = await tx
-    .select({ taskId: deliveryJobTasks.taskId })
-    .from(deliveryJobTasks)
-    .where(and(eq(deliveryJobTasks.jobId, ctx.jobId), isNull(deliveryJobTasks.endedAt)))
-  let collected = 0
-  for (const { taskId } of memberships) {
-    const [activated] = await tx
-      .update(fulfillmentTasks)
-      .set({ status: 'ACTIVE' })
-      .where(and(eq(fulfillmentTasks.id, taskId), eq(fulfillmentTasks.status, 'READY')))
-      .returning({ id: fulfillmentTasks.id, orderId: fulfillmentTasks.orderId })
-    if (!activated) continue
-    collected += 1
-    // First collection puts the commercial order in FULFILLING.
-    await syncOrderStatusFromTasks(tx, activated.orderId)
-    await tx.insert(custodyHandoffs).values({
-      taskId,
-      jobId: ctx.jobId,
-      assignmentId: ctx.assignmentId,
-      policy: 'STORE_TO_DRIVER',
-      fromUserId: actor.role === 'STORE' ? actor.userId : null,
-      toUserId: ctx.driverUserId,
-      confirmationMode: ctx.mode,
-      occurredAt: now,
-    })
-    await tx.insert(fulfillmentEvents).values({
-      orderId: activated.orderId,
-      taskId,
-      jobId: ctx.jobId,
-      assignmentId: ctx.assignmentId,
-      actorRole: actor.role,
-      actorUserId: actor.userId,
-      code: 'CUSTODY_PICKED_UP',
-    })
-  }
-  // Any outstanding QR for this generation is now spent.
-  await tx.update(pickupHandoffChallenges).set({ consumedAt: now }).where(and(
-    eq(pickupHandoffChallenges.jobId, ctx.jobId),
-    eq(pickupHandoffChallenges.assignmentGeneration, ctx.assignmentId),
-    isNull(pickupHandoffChallenges.consumedAt),
-  ))
-  return { collected }
+  return collectJobGeneration(tx, {
+    jobId: ctx.jobId,
+    assignmentId: ctx.assignmentId,
+    actor: actor.role === 'STORE'
+      ? { kind: 'USER', role: 'STORE', userId: actor.userId, storeId: ctx.storeId }
+      : { kind: 'USER', role: 'DRIVER', userId: actor.userId },
+    confirmationMode: ctx.mode,
+    qrChallengeId,
+    now,
+  })
 }
 
 /** Store confirms pickup (CLICK, or QR_FALLBACK when scanning is unavailable). */
@@ -527,8 +359,8 @@ export async function confirmJobPickup(
   actorUserId: string,
   now: Date,
 ): Promise<{ collected: number }> {
-  return db.transaction(async (tx) => {
-    const ctx = await loadJobPickupContext(tx, jobId, true)
+  return runFulfillmentTransaction(db, async (tx) => {
+    const ctx = await loadJobPickupContext(tx, jobId, false)
     if (ctx.storeId !== storeId) throw new CustodyHandoffError('Coleta não encontrada', 404)
     if (method === 'CLICK' && ctx.mode !== 'CLICK') throw new CustodyHandoffError('Confirmação por clique indisponível para este modo', 409)
     if (method === 'QR_FALLBACK' && ctx.mode !== 'QR') throw new CustodyHandoffError('Fallback indisponível para este modo', 409)
@@ -538,8 +370,8 @@ export async function confirmJobPickup(
 
 /** Driver collects directly when the effective mode is NONE. */
 export async function driverCollectJob(db: Db, driverUserId: string, jobId: string, now: Date): Promise<{ collected: number }> {
-  return db.transaction(async (tx) => {
-    const ctx = await loadJobPickupContext(tx, jobId, true)
+  return runFulfillmentTransaction(db, async (tx) => {
+    const ctx = await loadJobPickupContext(tx, jobId, false)
     if (ctx.driverUserId !== driverUserId) throw new CustodyHandoffError('Coleta não encontrada', 404)
     if (ctx.mode !== 'NONE') throw new CustodyHandoffError('Este job exige comprovação de coleta', 409)
     return transferJobCustody(tx, ctx, { role: 'DRIVER', userId: driverUserId }, now)
@@ -556,18 +388,22 @@ export async function driverConsumeJobPickupQr(
 ): Promise<{ collected: number }> {
   const verified = await verifyPickupQrToken(secret, token, now)
   if (!verified) throw new CustodyHandoffError('QR inválido ou expirado', 409)
-  return db.transaction(async (tx) => {
+  return runFulfillmentTransaction(db, async (tx) => {
     const [challenge] = await tx
       .select({ id: pickupHandoffChallenges.id, jobId: pickupHandoffChallenges.jobId, generation: pickupHandoffChallenges.assignmentGeneration, consumedAt: pickupHandoffChallenges.consumedAt })
       .from(pickupHandoffChallenges)
       .where(eq(pickupHandoffChallenges.id, verified.challengeId))
-      .for('update')
       .limit(1)
     if (!challenge || !challenge.jobId || challenge.consumedAt) throw new CustodyHandoffError('QR inválido ou expirado', 409)
-    const ctx = await loadJobPickupContext(tx, challenge.jobId, true)
+    const ctx = await loadJobPickupContext(tx, challenge.jobId, false)
     if (ctx.driverUserId !== driverUserId) throw new CustodyHandoffError('Coleta não encontrada', 404)
     if (ctx.mode !== 'QR' || challenge.generation !== ctx.assignmentId) throw new CustodyHandoffError('QR inválido ou expirado', 409)
-    await tx.update(pickupHandoffChallenges).set({ consumedAt: now }).where(eq(pickupHandoffChallenges.id, challenge.id))
-    return transferJobCustody(tx, ctx, { role: 'DRIVER', userId: driverUserId }, now)
+    return transferJobCustody(
+      tx,
+      ctx,
+      { role: 'DRIVER', userId: driverUserId },
+      now,
+      challenge.id,
+    )
   })
 }

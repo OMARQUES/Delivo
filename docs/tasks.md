@@ -2802,6 +2802,16 @@ and PostgreSQL serialization/deadlock retries are limited to three attempts with
 business or integrity failures. Focused evidence: command, retry, deadline, delivery-attempt
 and audit-regression suites **29/29**; API typecheck passes. Migration `0064` is another
 branch-local TDD delta to fold into consolidated `0052`.
+**Correction progress — generation kernel (2026-07-26):**
+dispatch creation/offer, assignment accept/release, Store pickup, and Customer delivery now
+delegate their core state writes to `fulfillment-generation.service.ts`. Aggregate locks follow
+the canonical order `orders → jobs → tasks → assignments`, membership drift causes a bounded
+serialization retry, every guarded write checks its affected row count, Driver-sourced jobs
+cannot pass through Store `collect`, and delivery requires the frozen assignment mode/pay instead
+of silently skipping settlement. The duplicate local delivery-settlement helper was removed.
+An architectural test prevents direct core-table writes from returning to the migrated facades.
+Focused evidence: generation architecture, job, pickup, handoff, concurrency, finance settlement,
+and prior audit regressions **45/45**; API typecheck and `git diff --check` pass.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,
