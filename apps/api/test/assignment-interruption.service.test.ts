@@ -48,9 +48,11 @@ const taskStatus = async (id: string) => (await testDb.select({ s: fulfillmentTa
 const assignmentStatus = async (id: string) => (await testDb.select({ s: deliveryAssignments.status }).from(deliveryAssignments).where(eq(deliveryAssignments.id, id)))[0]!.s
 
 describe('reportDriverNoShow', () => {
-  it('releases the accepted job for re-dispatch with zero pay', async () => {
+  it('releases the accepted job for re-dispatch with zero pay once the grace window elapses', async () => {
     const { jobId, assignmentId } = await setup('ASSIGNED', 'READY')
-    const { incidentId } = await reportDriverNoShow(testDb, { jobId, storeId, actorUserId: ownerId, requestKey: crypto.randomUUID(), now: new Date() })
+    // A no-show is only declarable after the configured grace window from the accept.
+    const afterGrace = new Date(Date.now() + 24 * 60 * 60_000)
+    const { incidentId } = await reportDriverNoShow(testDb, { jobId, storeId, actorUserId: ownerId, requestKey: crypto.randomUUID(), now: afterGrace })
     expect(await assignmentStatus(assignmentId)).toBe('RELEASED')
     expect(await jobStatus(jobId)).toBe('PENDING')
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))

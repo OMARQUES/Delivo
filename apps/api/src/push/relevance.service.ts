@@ -157,12 +157,12 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
   if (kind === 'CUSTOMER_CANCEL_REQUESTED') {
     const order = await orderRow(tx, row.referenceId)
     return !!order && order.storeOwnerId === row.recipientUserId && !!order.cancelRequestedAt
-      && ['PREPARING', 'READY', 'OUT_FOR_DELIVERY'].includes(order.status)
+      && ['PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'FULFILLING'].includes(order.status)
   }
   if (kind === 'HANDOFF_SELF_CONFIRM_AVAILABLE') {
     const order = await orderRow(tx, row.referenceId)
     return !!order && order.customerId === row.recipientUserId && !!order.customerHandoffConfirmAvailableAt
-      && ['READY', 'OUT_FOR_DELIVERY'].includes(order.status)
+      && ['READY', 'OUT_FOR_DELIVERY', 'FULFILLING'].includes(order.status)
   }
   if (kind === 'ORDER_AMENDMENT_PROPOSED') {
     const [amendment] = await tx.select({ status: orderAmendments.status, customerId: orders.customerId })

@@ -161,6 +161,24 @@ describe('cargo damage does not pre-judge the order', () => {
   })
 })
 
+describe('store cannot strip an assignment on demand', () => {
+  it('refuses a no-show inside the grace window and for an own driver', async () => {
+    const { reportDriverNoShow } = await import('../src/services/assignment-interruption.service')
+    const s = await scenario('READY', 'ASSIGNED')
+    // Just accepted: the grace window has not elapsed.
+    await expect(reportDriverNoShow(testDb, {
+      jobId: s.jobId, storeId, actorUserId: customerId, requestKey: crypto.randomUUID(), now: new Date(),
+    })).rejects.toThrow(/não comparecimento ainda não expirou/i)
+
+    // An own driver is the Store's own staffing problem, never a no-show incident.
+    await testDb.update(deliveryAssignments).set({ assignmentMode: 'SHIFT' }).where(eq(deliveryAssignments.id, s.assignmentId))
+    await expect(reportDriverNoShow(testDb, {
+      jobId: s.jobId, storeId, actorUserId: customerId, requestKey: crypto.randomUUID(),
+      now: new Date(Date.now() + 24 * 60 * 60_000),
+    })).rejects.toThrow(/entregador próprio/i)
+  })
+})
+
 describe('an open offer does not leak the destination', () => {
   it('withholds the address until the driver holds the job', async () => {
     const s = await scenario('READY', 'ASSIGNED')

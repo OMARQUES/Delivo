@@ -182,7 +182,12 @@ export async function closeAssignment(
 /** The active assignment generation for a job (at most one, by the partial-unique invariant). */
 export async function deliveryAssignmentsActiveForJob(tx: Tx, jobId: string) {
   return tx
-    .select({ id: deliveryAssignments.id, driverUserId: deliveryAssignments.driverUserId })
+    .select({
+      id: deliveryAssignments.id,
+      driverUserId: deliveryAssignments.driverUserId,
+      assignmentMode: deliveryAssignments.assignmentMode,
+      createdAt: deliveryAssignments.createdAt,
+    })
     .from(deliveryAssignments)
     .where(and(eq(deliveryAssignments.jobId, jobId), eq(deliveryAssignments.status, 'ACTIVE')))
     .limit(1)

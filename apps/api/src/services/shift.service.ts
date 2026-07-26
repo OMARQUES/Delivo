@@ -43,7 +43,7 @@ export async function startShift(db: Db, driverUserId: string, storeDriverId: st
       const [generalAssignment] = await tx.select({ id: orders.id }).from(orders).where(and(
         eq(orders.driverId, driverUserId),
         isNull(orders.shiftId),
-        inArray(orders.status, ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER', 'OUT_FOR_DELIVERY']),
+        inArray(orders.status, ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER', 'OUT_FOR_DELIVERY', 'FULFILLING']),
       )).limit(1)
       if (generalAssignment) throw new ShiftError('Finalize as entregas do pool geral antes de iniciar o turno', 409)
 

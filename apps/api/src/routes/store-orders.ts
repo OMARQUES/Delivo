@@ -330,5 +330,5 @@ storeOrderRoutes.openapi(createRoute({
   responses: { 200: { description: 'Não comparecimento registrado', content: { 'application/json': { schema: PickupOut } } } },
 }), async (c) => c.json(await reportDriverNoShow(c.get('db'), {
   jobId: c.req.valid('param').id, storeId: requireStoreId(c), actorUserId: c.get('auth')!.sub,
-  requestKey: c.req.valid('json').requestId, now: new Date(),
+  requestKey: c.req.valid('json').requestId, now: new Date(), appEnv: c.env.APP_ENV,
 }).catch(rethrow), 200))

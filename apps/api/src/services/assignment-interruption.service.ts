@@ -8,7 +8,9 @@ import {
   incidentAssignmentInterruptions,
   pickupHandoffChallenges,
 } from '../db/schema'
+import type { AppEnv } from '@delivery/shared'
 import { IncidentError } from './incident.service'
+import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
 import { revokeDriverConversationsForJob } from './delivery-job.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
 import { closeAssignment, deliveryAssignmentsActiveForJob } from './delivery-assignment.service'
@@ -35,7 +37,7 @@ async function activeTaskIds(tx: DbTransaction, jobId: string): Promise<string[]
 /** Store reports a no-show: release the accepted job for re-dispatch, zero pay. */
 export async function reportDriverNoShow(
   db: Db,
-  input: { jobId: string; storeId: string; actorUserId: string; requestKey: string; now: Date },
+  input: { jobId: string; storeId: string; actorUserId: string; requestKey: string; now: Date; appEnv?: AppEnv },
 ): Promise<{ incidentId: string }> {
   return db.transaction(async (tx) => {
     const [job] = await tx.select().from(deliveryJobs).where(eq(deliveryJobs.id, input.jobId)).for('update')
@@ -43,6 +45,17 @@ export async function reportDriverNoShow(
     if (!(COLLECTIBLE_JOB as readonly string[]).includes(job.status)) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Job não está aguardando coleta', 409)
     const [assignment] = await deliveryAssignmentsActiveForJob(tx, input.jobId)
     if (!assignment) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Job sem atribuição ativa', 409)
+
+    // A Store must not be able to strip a Driver's assignment the instant they accept. Only a
+    // pool Driver qualifies (an own Driver is the Store's own staffing problem), and only after
+    // the configured grace window measured from the accept.
+    if (assignment.assignmentMode !== 'GENERAL_POOL') {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Não comparecimento não se aplica a entregador próprio', 409)
+    }
+    const noShowMinutes = resolveIncidentSettings(await getPlatformSettings(tx), input.appEnv ?? 'local').driverNoShowMinutes
+    if (input.now.getTime() < assignment.createdAt.getTime() + noShowMinutes * 60_000) {
+      throw new IncidentError('CONTACT_WINDOW_ACTIVE', 'Janela de não comparecimento ainda não expirou', 409)
+    }
 
     const [firstTask] = await activeTaskIds(tx, input.jobId)
     const { incident } = await openFulfillmentIncident(tx, {
