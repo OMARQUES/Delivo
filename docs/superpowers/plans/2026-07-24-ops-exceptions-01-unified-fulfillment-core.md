@@ -247,12 +247,30 @@ adapters (end-state forbids them). Ordered steps:
 4. **orders.status write path:** drive `FULFILLING`/`DELIVERED`/`NOT_FULFILLED` from the
    projection (add the enum values), latch DELIVERED; chat revoke-on-reassign; push relevance over
    live relations.
-5. **Destructive drop migration + legacy removal (LAST):** drop delivery_batches,
-   incident_fulfillment_runs/orders/items/run_refusals, rescue_transfer_challenges, orders
-   driver/pickup/return/recovery/handoff columns + activeRecoveryRunId, old enum values; delete
-   dispatch/batch/driver-operations/pickup-handoff/handoff-completion/customer-handoff/item-claim/
-   incident-fulfillment/cargo-recovery/rescue-transfer/delayed-address-change legacy services +
-   old incident.service/projection/deadline. Then the phase-11 scans + full gates.
+5. **Destructive drop migration + legacy removal (LAST):**
+   - **Code half DONE (`3507565`).** Legacy routes removed (incidents.ts reduced to the audited
+     evidence read, admin-handoff deleted, the dispatch/batch/pickup half of store-orders, the
+     legacy order_incidents half of admin-incidents, the order-scoped self-confirm in orders.ts).
+     13 services deleted: dispatch, batch, pickup-handoff, handoff-completion, item-claim,
+     incident-fulfillment, cargo-recovery, rescue-transfer, delayed-address-change, admin-incident,
+     incident-projection, incident-deadline, incident-operations. Symbol scan: zero references.
+     Kept deliberately (NOT legacy dispatch): the return-evidence subsystem (`returned`,
+     `return-photo`, order `confirm-return`) and `/me/handoff-code` + `customer-handoff.service`,
+     whose customer receipt code the unified deliver flow reuses.
+   - **Schema half BLOCKED — do not force it.** The tables cannot be dropped yet because kept,
+     non-legacy services still read them. Zero-reference is the plan's own precondition:
+     - `delivery_batches` ← `push/relevance.service`, `amendment.service`,
+       `order-cancellation.service` (batch row lock), `test/handoff-schema.test`
+     - `incident_fulfillment_runs/orders` ← `order-communication.service`,
+       `customer-handoff.service`, `push/relevance.service`
+     - `order_incidents` (+ events) ← `finance-settlement.service`, `return.service`,
+       `delivery-attempt-incident.service`
+     - `orders.driver_id` ← `order-communication.service` keys the chat generation off it and the
+       order payloads surface the Driver name; `acceptDeliveryJob` now keeps it truthful as an
+       explicit bridge. Dropping it requires re-keying communication to the assignment generation.
+     The remaining work is therefore: re-key order communication to the assignment, move push
+     relevance + finance settlement + return.service onto `fulfillment_incidents`, drop the batch
+     lock from amendment/cancellation, and only then write the drop migration.
 
 Each step is one or more commits; the app is green (api tests + typecheck + lint; frontend build
 after its UI step) at every commit. Only step 5 is destructive.
