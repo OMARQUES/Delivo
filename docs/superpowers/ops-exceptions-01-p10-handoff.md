@@ -1,8 +1,9 @@
 # OPS-EXCEPTIONS-01 — Phase 10 handoff (for Codex)
 
 Status snapshot for the *Unified fulfillment core* refactor. Written to hand the remaining work
-to another agent. Everything described as **DONE** is committed on branch `ops-exceptions-01` and
-verified green; everything under **REMAINING** is scoped but not started.
+to another agent. Everything described as **DONE** is committed on branch `ops-exceptions-01` and verified green.
+Phase 10 steps 1-5 (code) and Phase 11 gates are complete; the destructive schema drop is
+deliberately deferred with its blockers listed in section 3.
 
 ---
 
@@ -73,46 +74,68 @@ Migrations 0052–0061 all verified from-zero. Latest migration: **0061**.
 - `@delivery/web`: typecheck + lint clean, **159/159 tests**, build succeeds.
 - `@delivery/driver`: typecheck + lint clean, **62/62 tests**, build succeeds.
 
-## 3. What REMAINS — steps 4 and 5, then phase 11
+## 3. Steps 4 and 5 — what landed, and the one thing that did not
 
-Everything below is unstarted. Both surfaces run in parallel today: the new engine serves all four
-UIs, while the legacy engine still answers its (now unreferenced) routes.
+### Step 4 — commercial status from the projection (DONE `807beb9`)
+`orders.status` is now derived from the fulfillment tasks for the delivery half of the lifecycle:
+`FULFILLING` while any leaf obligation is in flight, `DELIVERED` when every leaf is met,
+`NOT_FULFILLED` when none will be. The store still owns PENDING..READY and cancellation.
+`syncOrderStatusFromTasks` uses a guarded write, latches DELIVERED/CANCELLED, and runs at every
+settle point (pickup, receipt, failed attempt, cargo damage, remedy creation, return closure).
+Migration 0062 adds the two enum values additively.
 
-### Step 4 — `orders.status` write path from the projection
-Drive `FULFILLING` / `DELIVERED` / `NOT_FULFILLED` from `deriveOrderProgress` (add the enum values
-in a migration), latch `DELIVERED`, revoke chat on reassign, and scope push relevance to live
-relations. Today `order.status` still carries the legacy values (`OUT_FOR_DELIVERY`,
-`DELIVERY_FAILED`) written by legacy services — this step is what makes the projection
-authoritative for the commercial order. Expect fallout in order-status labels, transitions and the
-customer/store status UIs.
+Two defects this exposed, both fixed:
+- **Closing a return never settled its task.** A confirmed/waived return left the task
+  `AWAITING_RETURN` forever, so an order whose goods came back never reached a terminal status.
+  It now closes the task `FAILED` (unless a remedy already superseded it).
+- **Chat revoke was legacy-only.** Releasing a job and both interruption paths now revoke the
+  Driver's channels for every order the job serves.
 
-### Step 5 — destructive drop (LAST) + legacy removal
-Only when nothing references them. Two coupled halves:
-- **Routes** (now dead, no frontend calls them): the legacy blocks of `store-orders.ts`
-  (request-driver/own/specific/withdraw, release-driver, handoff/verify, order+batch pickup
-  proof/confirm, batches CRUD, confirm-return, `/store/me/operations`), all of `incidents.ts`
-  **except** `GET /incident-evidence/:evidenceId` (SEC-MEDIA serving, self-contained), the legacy
-  `order_incidents` half of `admin-incidents.ts`, `admin-handoff.ts`, `handoff.ts`, and
-  `/orders/:id/handoff/confirm` in `orders.ts`.
-- **Services + schema**: ~4419 lines across `dispatch`, `batch`, `pickup-handoff`,
-  `handoff-completion`, `customer-handoff`, `item-claim`, `incident-fulfillment`, `cargo-recovery`,
-  `rescue-transfer`, `delayed-address-change` (+ old `incident.service`/projection/deadline), then a
-  migration dropping `delivery_batches`, `incident_fulfillment_*`, `rescue_transfer_challenges`, the
-  legacy `orders` driver/pickup/return/recovery/handoff columns + `active_recovery_run_id`, and the
-  old enum values.
+### Step 5 — legacy removal: code half DONE (`3507565`), schema half BLOCKED
+Removed: the legacy routes (incidents.ts reduced to the audited evidence read; admin-handoff
+deleted; the dispatch/batch/pickup half of store-orders; the legacy `order_incidents` half of
+admin-incidents; the order-scoped self-confirm in orders.ts) and **13 services** (dispatch, batch,
+pickup-handoff, handoff-completion, item-claim, incident-fulfillment, cargo-recovery,
+rescue-transfer, delayed-address-change, admin-incident, incident-projection, incident-deadline,
+incident-operations). Symbol scan: zero references remain.
 
-**Test blast radius for step 5** (measured): `incidents.routes.test.ts` (138),
-`store-orders.routes.test.ts` (429), `delayed-address-change.service.test.ts` (133),
-`returns.routes.test.ts` (415, partial), plus `authorization-matrix`/`authorization-boundary`
-manifests and ~10 legacy service test files (`dispatch`, `batch`, `pickup-handoff`,
-`handoff-completion`, `customer-handoff`, `item-claim`, `incident-fulfillment`, `cargo-recovery`,
-`delayed-address-change`). The authorization matrix asserts a forbidden actor gets exactly 403, so
-**every removed route must also be removed from its MANIFEST array** or it 404s and fails.
+**Kept deliberately — these are NOT the dispatch engine**, despite appearing in the original
+step-5 delete list:
+- the return-evidence subsystem (`orders/:id/returned`, `return-photo`, store `confirm-return`) —
+  SEC-MEDIA infrastructure with its own audit;
+- `/me/handoff-code` + `customer-handoff.service` — the unified deliver flow reuses that same
+  customer receipt code.
 
-### Phase 11 — hardening + full gates + close
-`pnpm --filter @delivery/{shared,api,web,driver} test`, `pnpm typecheck`, `pnpm lint`, `pnpm build`,
-staging builds, `wrangler deploy --env staging --dry-run`, `git diff --check`, migration-from-zero
-twice, scan for old symbols.
+Two more gaps found and fixed while removing:
+- **The unified deadline kernel had no consumer.** `claimDueDeadlines` was never called, so contact
+  windows the new engine scheduled silently never fired while cron ran the legacy stage. New
+  `workflow-deadline-runner.service` claims a leased batch, dispatches by `handlerKind`, and
+  records retry/dead-letter; cron now runs it.
+- **Cancellation never called `cancelOrderFulfillment`.** It invalidated legacy batch pickups
+  instead, leaving tasks untouched on a cancelled order. Now routed through the unified path.
+
+**The destructive schema drop was NOT run, deliberately.** Zero-reference is the plan's own
+precondition and it is not met — these tables are still read by kept, non-legacy services:
+
+| Table / column | Still read by |
+|---|---|
+| `delivery_batches` | `push/relevance.service`, `amendment.service`, `order-cancellation.service` (batch row lock) |
+| `incident_fulfillment_runs/orders` | `order-communication.service`, `customer-handoff.service`, `push/relevance.service` |
+| `order_incidents` (+ events) | `finance-settlement.service`, `return.service`, `delivery-attempt-incident.service` |
+| `orders.driver_id` | `order-communication.service` keys the chat generation off it; order payloads surface the Driver name. `acceptDeliveryJob` now keeps it truthful as an explicit bridge. |
+
+**Remaining work to unblock the drop** (this is the next agent's task): re-key order communication
+from `orders.driver_id` to the assignment generation; move push relevance, finance settlement and
+`return.service` onto `fulfillment_incidents`; drop the batch row lock from amendment and
+cancellation; only then write the drop migration.
+
+## 3b. Phase 11 gates — all PASS
+
+Evidence: `docs/superpowers/evidence/ops-exceptions-01-phase11-gates.md`.
+typecheck (4 packages), lint, build, tests (shared 290 / api 1524 / web 159 / driver 62),
+migration-from-zero twice, `wrangler deploy --env staging --dry-run`, `git diff --check`, and the
+symbol scans. These certify the current dual-schema state — new engine live, old tables retained —
+not the final end state.
 
 ## 4. Key decisions + gotchas (read before continuing)
 
