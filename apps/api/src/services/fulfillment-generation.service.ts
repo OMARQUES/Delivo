@@ -66,6 +66,7 @@ import {
   persistLocationProof,
 } from './incident-location.service'
 import { closeFulfillmentIncident } from './fulfillment-incident.service'
+import { settleIncidentsForChangedTask } from './incident-settlement.service'
 
 type GenerationTx = Db | DbTransaction
 
@@ -2261,6 +2262,7 @@ export async function completeTaskDelivery(
     actorUserId: input.actor.userId,
     code: 'CUSTODY_DELIVERED',
   })
+  await settleIncidentsForChangedTask(tx as DbTransaction, task.id, input.now)
   return delivered
 }
 
@@ -2868,6 +2870,11 @@ export async function confirmTaskReturn(
     input.now,
   )
   await syncOrderStatusFromTasks(tx as DbTransaction, generation.task.orderId)
+  await settleIncidentsForChangedTask(
+    tx as DbTransaction,
+    generation.task.id,
+    input.now,
+  )
   const [failedRescue] = await tx.select({
     incidentId: rescueTransfers.incidentId,
   }).from(rescueTransfers).where(and(
@@ -2940,6 +2947,11 @@ export async function waiveDamagedCargoReturn(
     input.now,
   )
   await syncOrderStatusFromTasks(tx as DbTransaction, generation.task.orderId)
+  await settleIncidentsForChangedTask(
+    tx as DbTransaction,
+    generation.task.id,
+    input.now,
+  )
   await tx.insert(fulfillmentEvents).values({
     orderId: generation.task.orderId,
     taskId: generation.task.id,

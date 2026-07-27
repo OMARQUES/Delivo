@@ -8,7 +8,11 @@ import {
 } from '../db/schema'
 import { IncidentError } from './incident.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
-import { scheduleDeadline, cancelDeadline } from './workflow-deadline.service'
+import {
+  assertSystemDeadlineLease,
+  scheduleDeadline,
+  cancelDeadline,
+} from './workflow-deadline.service'
 import {
   hasAcceptedTaskDestinationArrival,
   lockTaskGeneration,
@@ -168,6 +172,7 @@ export async function failDeliveryAttempt(
       if (attempt?.deadlineId !== input.actor.deadlineId) {
         throw new IncidentError('INCIDENT_STATE_CHANGED', 'Prazo não pertence à tentativa', 409)
       }
+      await assertSystemDeadlineLease(tx, input.actor, input.now)
     }
     await settleAttemptFail(
       tx,

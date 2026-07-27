@@ -1,9 +1,9 @@
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import {
   fulfillmentAddressChangeTasks,
+  fulfillmentIncidents,
   incidentDeliveryAttempts,
-  workflowDeadlines,
 } from '../db/schema'
 import {
   claimDueDeadlines,
@@ -13,6 +13,7 @@ import {
 import { failDeliveryAttempt } from './fulfillment-delivery-attempt.service'
 import { timeoutAddressChangeProposal } from './fulfillment-address-change.service'
 import { runFulfillmentTransaction } from './fulfillment-transaction.service'
+import { timeoutIncidentStoreResponse } from './fulfillment-incident.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 10 step 5: the cron stage that actually runs the unified deadline kernel.
@@ -67,9 +68,35 @@ async function dispatch(
       }
       return 'HANDLED'
     }
+    case 'INCIDENT_STORE_RESPONSE': {
+      const incidentId = await storeIncidentForDeadline(db, deadline.id)
+      if (incidentId) {
+        await timeoutIncidentStoreResponse(db, {
+          incidentId,
+          actor: {
+            kind: 'SYSTEM_DEADLINE',
+            deadlineId: deadline.id,
+            leaseOwner: deadline.leaseOwner,
+          },
+          now,
+        })
+      }
+      return 'HANDLED'
+    }
     default:
       return 'UNKNOWN'
   }
+}
+
+async function storeIncidentForDeadline(
+  db: Db | DbTransaction,
+  deadlineId: string,
+): Promise<string | null> {
+  const [row] = await db.select({ id: fulfillmentIncidents.id })
+    .from(fulfillmentIncidents)
+    .where(eq(fulfillmentIncidents.currentDeadlineId, deadlineId))
+    .limit(1)
+  return row?.id ?? null
 }
 
 async function addressChangeForDeadline(
@@ -111,16 +138,6 @@ export async function runWorkflowDeadlines(
     if (!deadline.leaseOwner) throw new Error('claimed deadline has no lease owner')
     try {
       const result = await runFulfillmentTransaction(db, async (tx) => {
-        const [owned] = await tx.select({ id: workflowDeadlines.id })
-          .from(workflowDeadlines)
-          .where(and(
-            eq(workflowDeadlines.id, deadline.id),
-            eq(workflowDeadlines.status, 'PENDING'),
-            eq(workflowDeadlines.leaseOwner, deadline.leaseOwner!),
-          ))
-          .for('update')
-          .limit(1)
-        if (!owned) throw new Error('workflow deadline lease lost')
         const dispatched = await dispatch(tx, {
           handlerKind: deadline.handlerKind,
           id: deadline.id,

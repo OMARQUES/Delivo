@@ -7,10 +7,16 @@ import type {
   IncidentType,
   IncidentVisibility,
 } from '@delivery/shared'
-import type { DbTransaction } from '../db/client'
-import { fulfillmentIncidentEvents, fulfillmentIncidents } from '../db/schema'
+import type { Db, DbTransaction } from '../db/client'
+import { fulfillmentIncidentEvents, fulfillmentIncidents, incidentEvidence, orders } from '../db/schema'
 import { enqueueOrderPushEvent } from '../push/enqueue.service'
 import { IncidentError, uniqueViolationConstraint } from './incident.service'
+import type { FulfillmentCommandActor } from './fulfillment-command.service'
+import {
+  assertSystemDeadlineLease,
+  cancelDeadline,
+  scheduleDeadline,
+} from './workflow-deadline.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 6: the typed-incident kernel.
@@ -164,6 +170,7 @@ export type FulfillmentIncidentPatch = Partial<{
   visibility: IncidentVisibility
   holdsStoreProceeds: boolean
   currentDeadlineAt: Date | null
+  currentDeadlineId: string | null
   publicReasonCode: string | null
   privateNote: string | null
 }>
@@ -192,17 +199,113 @@ export async function closeFulfillmentIncident(
       publicReasonCode: input.publicReasonCode ?? sql`${fulfillmentIncidents.publicReasonCode}`,
       closedAt,
       currentDeadlineAt: null,
+      currentDeadlineId: null,
       holdsStoreProceeds: false,
     })
     .where(and(eq(fulfillmentIncidents.id, incidentId), isNull(fulfillmentIncidents.closedAt)))
     .returning()
   if (!row) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo')
+  await tx.update(incidentEvidence).set({
+    expiresAt: new Date(closedAt.getTime() + 90 * 86_400_000),
+  }).where(and(
+    eq(incidentEvidence.incidentId, incidentId),
+    isNull(incidentEvidence.deletedAt),
+  ))
   await enqueueOrderPushEvent(tx, {
     kind: 'INCIDENT_UPDATED', occurrenceId: `${incidentId}:${closedAt.toISOString()}`, orderId: row.orderId,
     audiences: incidentPushAudiences(row.visibility),
     reasonCode: `OUTCOME_${row.outcome}`,
   })
   return row
+}
+
+export async function scheduleIncidentStoreResponse(
+  tx: DbTransaction,
+  input: { incidentId: string; dueAt: Date },
+): Promise<string> {
+  const [incident] = await tx.select().from(fulfillmentIncidents)
+    .where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
+  if (!incident || incident.closedAt) {
+    throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo', 409)
+  }
+  if (incident.currentDeadlineId) return incident.currentDeadlineId
+  const deadlineId = await scheduleDeadline(tx, {
+    handlerKind: 'INCIDENT_STORE_RESPONSE',
+    dueAt: input.dueAt,
+    businessKey: `incident-store-response:${incident.id}`,
+    orderId: incident.orderId,
+    taskId: incident.affectedTaskId,
+    assignmentId: incident.affectedAssignmentId,
+    maxAttempts: 8,
+  })
+  await transitionFulfillmentIncident(tx, incident.id, {
+    state: 'AWAITING_STORE',
+    currentDeadlineId: deadlineId,
+    currentDeadlineAt: input.dueAt,
+    holdsStoreProceeds: true,
+  })
+  return deadlineId
+}
+
+export async function cancelIncidentCurrentDeadline(
+  tx: DbTransaction,
+  incidentId: string,
+  now: Date,
+): Promise<void> {
+  const [incident] = await tx.select({
+    deadlineId: fulfillmentIncidents.currentDeadlineId,
+    closedAt: fulfillmentIncidents.closedAt,
+  }).from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId)).for('update')
+  if (!incident || incident.closedAt) return
+  if (incident.deadlineId) await cancelDeadline(tx, incident.deadlineId, now)
+  await tx.update(fulfillmentIncidents).set({
+    currentDeadlineId: null,
+    currentDeadlineAt: null,
+  }).where(eq(fulfillmentIncidents.id, incidentId))
+}
+
+export async function timeoutIncidentStoreResponse(
+  db: Db | DbTransaction,
+  input: {
+    incidentId: string
+    actor: Extract<FulfillmentCommandActor, { kind: 'SYSTEM_DEADLINE' }>
+    now: Date
+  },
+): Promise<void> {
+  return db.transaction(async (tx) => {
+    const [candidate] = await tx.select({
+      orderId: fulfillmentIncidents.orderId,
+    }).from(fulfillmentIncidents)
+      .where(eq(fulfillmentIncidents.id, input.incidentId))
+      .limit(1)
+    if (!candidate) return
+    await tx.select({ id: orders.id }).from(orders)
+      .where(eq(orders.id, candidate.orderId)).for('update')
+    const [incident] = await tx.select().from(fulfillmentIncidents)
+      .where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
+    if (!incident || incident.closedAt) return
+    if (incident.currentDeadlineId !== input.actor.deadlineId) {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Prazo não pertence ao incidente', 409)
+    }
+    await assertSystemDeadlineLease(tx, input.actor, input.now)
+    await tx.update(fulfillmentIncidents).set({
+      state: 'AWAITING_ADMIN',
+      currentDeadlineId: null,
+      currentDeadlineAt: null,
+      holdsStoreProceeds: true,
+    }).where(and(
+      eq(fulfillmentIncidents.id, incident.id),
+      eq(fulfillmentIncidents.currentDeadlineId, input.actor.deadlineId),
+    ))
+    await recordFulfillmentIncidentEvent(tx, {
+      incidentId: incident.id,
+      orderId: incident.orderId,
+      actorRole: 'SYSTEM',
+      actorUserId: null,
+      code: 'STORE_RESPONSE_TIMED_OUT',
+      requestKey: `store-timeout:${input.actor.deadlineId}`,
+    })
+  })
 }
 
 export type IncidentActorContext =

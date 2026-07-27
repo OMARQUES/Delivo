@@ -9,7 +9,7 @@ const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000, 6 * 60 * 
 function delay(attempt: number) { return RETRY_DELAYS_MS[Math.min(Math.max(attempt, 1), RETRY_DELAYS_MS.length) - 1]! }
 function limitOf(value: number) { return Math.min(MAX_BATCH, Math.max(0, Number.isFinite(value) ? Math.floor(value) : MAX_BATCH)) }
 
-type EvidenceClaim = { id: string; incidentId: string; objectKey: string; owner: string; attempt: number }
+type EvidenceClaim = { id: string; incidentId: string | null; objectKey: string; owner: string; attempt: number }
 
 async function claimEvidence(db: Db, now: Date, limit: number, owner: string): Promise<EvidenceClaim[]> {
   return db.transaction(async (tx) => {

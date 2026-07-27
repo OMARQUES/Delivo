@@ -5,11 +5,14 @@ import {
 } from './helpers/test-db'
 import {
   deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
-  fulfillmentIncidents, fulfillmentTaskItems, fulfillmentTasks, incidentRemedies, ledgerEntries,
-  orderItems, orders, returnObligations,
+  fulfillmentIncidents, fulfillmentTaskItems, fulfillmentTasks, incidentRefundRemedies,
+  incidentRemedies, ledgerEntries, orderItems, orders, paymentOperations, payments,
+  returnObligations,
 } from '../src/db/schema'
 import { reportTaskCargoDamage, storeResolveTaskCargoDamage } from '../src/services/cargo-damage.service'
 import { getOrderProgress } from '../src/services/order-progress.service'
+import { waiveReturn } from '../src/services/return-obligation.service'
+import { settleIncidentsForChangedTask } from '../src/services/incident-settlement.service'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -39,6 +42,20 @@ beforeEach(async () => {
     addressText: 'Rua Cliente', addressLat: -23.4, addressLng: -46.5, idempotencyKey: crypto.randomUUID(),
   }).returning()
   orderId = order!.id
+  await testDb.insert(payments).values({
+    orderId,
+    status: 'APPROVED',
+    method: 'PIX',
+    expectedAmountCents: 2500,
+    expectedApplicationId: 'app-test',
+    expectedAccountId: 'account-test',
+    expectedLiveMode: false,
+    createIdempotencyKey: crypto.randomUUID(),
+    providerOrderId: `provider-${crypto.randomUUID()}`,
+    providerTransactionId: `transaction-${crypto.randomUUID()}`,
+    providerStatus: 'processed',
+    reconciliationState: 'HEALTHY',
+  })
   const [item] = await testDb.insert(orderItems).values({ orderId, nameSnapshot: 'X-Burger', quantity: 2, unitPriceCents: 1000, totalCents: 2000 }).returning()
   const [task] = await testDb.insert(fulfillmentTasks).values({
     orderId, storeId, customerId, fulfillment: 'DELIVERY', origin: 'ORIGINAL', status: 'ACTIVE',
@@ -99,23 +116,27 @@ describe('storeResolveTaskCargoDamage', () => {
     expect(progress!.deliveries[0]!.id).toBe(replacementTaskId)
   })
 
-  it('REFUND issues a Store-funded refund and opens a return', async () => {
+  it('REFUND schedules a provider refund, creates no ledger entry yet, and keeps custody open', async () => {
     const { incidentId } = await report()
     const { refundCents } = await storeResolveTaskCargoDamage(testDb, {
       incidentId, storeId, actorUserId: ownerId, resolution: 'REFUND', now: new Date(),
     })
     expect(refundCents).toBe(2000)
     const refunds = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, orderId))
-    expect(refunds.some((r) => r.type === 'STORE_ITEM_REFUND_DEBIT' && r.amountCents === -2000 && r.fundingSource === 'STORE')).toBe(true)
+    expect(refunds).toHaveLength(0)
+    const [remedy] = await testDb.select().from(incidentRefundRemedies)
+      .where(eq(incidentRefundRemedies.incidentId, incidentId))
+    expect(remedy).toMatchObject({ amountCents: 2000, status: 'PENDING' })
+    expect(await testDb.select().from(paymentOperations)).toHaveLength(1)
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
-    expect(inc).toMatchObject({ outcome: null, closedAt: null })
+    expect(inc).toMatchObject({ state: 'FINANCIAL_PROCESSING', outcome: null, closedAt: null })
   })
 
-  it('WAIVE closes with no refund and no return', async () => {
+  it('physical waiver resolves custody with zero pay but does not choose the customer remedy', async () => {
     const { incidentId } = await report()
-    await storeResolveTaskCargoDamage(testDb, {
-      incidentId, storeId, actorUserId: ownerId, resolution: 'WAIVED', now: new Date(),
-    })
+    const [obligation] = await testDb.select().from(returnObligations)
+      .where(eq(returnObligations.taskId, taskId))
+    await waiveReturn(testDb, storeId, obligation!.id, ownerId, new Date())
     const refunds = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, orderId))
     expect(refunds).toHaveLength(0)
     const returns = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
@@ -123,5 +144,57 @@ describe('storeResolveTaskCargoDamage', () => {
     expect(returns[0]).toMatchObject({ status: 'WAIVED', totalPayCents: 0 })
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
     expect(inc).toMatchObject({ outcome: null, closedAt: null })
+  })
+
+  it('closes replacement only after both custody and remedy delivery are authoritative', async () => {
+    const { incidentId } = await report()
+    const { replacementTaskId } = await storeResolveTaskCargoDamage(testDb, {
+      incidentId,
+      storeId,
+      actorUserId: ownerId,
+      resolution: 'REPLACEMENT',
+      now: new Date(),
+    })
+    const [obligation] = await testDb.select().from(returnObligations)
+      .where(eq(returnObligations.taskId, taskId))
+    await waiveReturn(testDb, storeId, obligation!.id, ownerId, new Date())
+    let [incident] = await testDb.select().from(fulfillmentIncidents)
+      .where(eq(fulfillmentIncidents.id, incidentId))
+    expect(incident!.closedAt).toBeNull()
+
+    await testDb.update(fulfillmentTasks).set({
+      status: 'DELIVERED',
+      closedAt: new Date(),
+    }).where(eq(fulfillmentTasks.id, replacementTaskId!))
+    await testDb.transaction((tx) => settleIncidentsForChangedTask(
+      tx,
+      replacementTaskId!,
+      new Date(),
+    ))
+    ;[incident] = await testDb.select().from(fulfillmentIncidents)
+      .where(eq(fulfillmentIncidents.id, incidentId))
+    expect(incident).toMatchObject({ state: 'RESOLVED', outcome: 'REDELIVERED' })
+  })
+
+  it('sends a Store contest directly to ADMIN and keeps custody unresolved', async () => {
+    const { incidentId } = await report()
+    await storeResolveTaskCargoDamage(testDb, {
+      incidentId,
+      storeId,
+      actorUserId: ownerId,
+      resolution: 'CONTEST',
+      now: new Date(),
+    })
+    const [incident] = await testDb.select().from(fulfillmentIncidents)
+      .where(eq(fulfillmentIncidents.id, incidentId))
+    expect(incident).toMatchObject({
+      state: 'AWAITING_ADMIN',
+      outcome: null,
+      closedAt: null,
+      holdsStoreProceeds: true,
+    })
+    const [obligation] = await testDb.select().from(returnObligations)
+      .where(eq(returnObligations.taskId, taskId))
+    expect(obligation).toMatchObject({ status: 'OPEN' })
   })
 })

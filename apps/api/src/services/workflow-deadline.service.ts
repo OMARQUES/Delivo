@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { workflowDeadlines } from '../db/schema'
+import type { FulfillmentCommandActor } from './fulfillment-command.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 6: the shared workflow-deadline kernel.
@@ -48,6 +49,23 @@ export async function scheduleDeadline(tx: Tx, input: ScheduleDeadlineInput): Pr
     .limit(1)
   if (!row) throw new Error('workflow deadline unavailable')
   return row.id
+}
+
+/** Proves that a SYSTEM_DEADLINE actor still owns an unexpired lease in this transaction. */
+export async function assertSystemDeadlineLease(
+  tx: Tx,
+  actor: Extract<FulfillmentCommandActor, { kind: 'SYSTEM_DEADLINE' }>,
+  now: Date,
+): Promise<void> {
+  const [deadline] = await tx.select({
+    id: workflowDeadlines.id,
+  }).from(workflowDeadlines).where(and(
+    eq(workflowDeadlines.id, actor.deadlineId),
+    eq(workflowDeadlines.status, 'PENDING'),
+    eq(workflowDeadlines.leaseOwner, actor.leaseOwner),
+    gte(workflowDeadlines.leasedUntil, now),
+  )).limit(1)
+  if (!deadline) throw new Error('workflow deadline lease lost')
 }
 
 export type ClaimedDeadline = typeof workflowDeadlines.$inferSelect

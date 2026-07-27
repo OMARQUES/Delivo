@@ -39,6 +39,8 @@ export type Env = PlatformBindings & {
   PUBLIC_MEDIA_QUOTA_BYTES?: string
   /** SEC-UPLOAD-01: quota privada de evidência por Store em bytes (ausente = 5 GiB; inválido = fail closed). */
   PRIVATE_EVIDENCE_QUOTA_BYTES?: string
+  /** OPS-EXCEPTIONS-01: TTL de drafts de claim/avaria em minutos (padrão 30; faixa 5–120). */
+  INCIDENT_DRAFT_TTL_MINUTES?: string
   /**
    * OPS-EXCEPTIONS-01: geofence enforcement switch for incident location proofs.
    * Resolver semantics: absent => true; production => true regardless of value;

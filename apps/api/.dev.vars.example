@@ -38,3 +38,5 @@ PUBLIC_API_URL=
 # Valor presente porem invalido (vazio, sinal, decimal, fora de faixa) falha fechado.
 PUBLIC_MEDIA_QUOTA_BYTES=536870912
 PRIVATE_EVIDENCE_QUOTA_BYTES=5368709120
+# OPS-EXCEPTIONS-01: prazo do rascunho antes do envio (minutos, faixa 5–120).
+INCIDENT_DRAFT_TTL_MINUTES=30

@@ -44,7 +44,7 @@ app.use('*', async (c, next) => {
     .filter(Boolean)
   return cors({
     origin: (origin) => (allowed.includes(origin) ? origin : null),
-    allowHeaders: ['Content-Type', 'Authorization', 'X-Incident-Note'],
+    allowHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   })(c, next)

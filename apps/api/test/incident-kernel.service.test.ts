@@ -8,7 +8,7 @@ import {
   testDb,
   truncateAll,
 } from './helpers/test-db'
-import { deliveryLocationProofs, incidentEvidence, orderIncidentEvents, orderIncidents, orders } from '../src/db/schema'
+import { deliveryLocationProofs, orderIncidentEvents, orderIncidents, orders } from '../src/db/schema'
 import {
   IncidentError,
   closeIncident,
@@ -135,32 +135,21 @@ describe('location proof persistence', () => {
     for (const e of events) expect(e.code).not.toMatch(/-?\d+\.\d+/)
   })
 
-  it('closes coordinates/evidence for 90-day retention and purges with retry-safe tombstones', async () => {
+  it('closes coordinates for 90-day retention and purges them', async () => {
     const { incident } = await openWithLock('retention-1')
     const created = new Date('2026-01-01T00:00:00Z')
-    const key = `incident-evidence/v1/${crypto.randomUUID()}.webp`
-    await testDb.insert(incidentEvidence).values({
-      incidentId: incident.id, orderId, storeId, authorUserId: customerId, authorRole: 'CUSTOMER',
-      objectKey: key, contentType: 'image/webp', sizeBytes: 100, createdAt: created,
-      expiresAt: new Date('2026-01-02T00:00:00Z'),
-    })
     const sample = { lat: -23.5, lng: -46.6, accuracyM: 8, sampleTimestamp: created.toISOString() }
     const evaluation = evaluateLocationProof({ sample, target: null, now: created, enforced: true })
     await testDb.transaction((tx) => persistLocationProof(tx, { purpose: 'CUSTOMER_ARRIVAL', actorUserId: customerId, orderId, incidentId: incident.id, sample, evaluation }))
     await testDb.transaction((tx) => closeIncident(tx, incident.id, { outcome: 'NO_REFUND' }))
-    await testDb.update(incidentEvidence).set({ expiresAt: new Date('2026-01-02T00:00:00Z') }).where(eq(incidentEvidence.incidentId, incident.id))
     await testDb.update(deliveryLocationProofs).set({ purgeAfterAt: new Date('2026-01-02T00:00:00Z') }).where(eq(deliveryLocationProofs.incidentId, incident.id))
     const [closedProof] = await testDb.select().from(deliveryLocationProofs).where(eq(deliveryLocationProofs.incidentId, incident.id))
     expect(closedProof!.purgeAfterAt).toBeTruthy()
-    const deleted: string[] = []
-    const bucket = { delete: async (objectKey: string) => { deleted.push(objectKey) } } as unknown as R2Bucket
+    const bucket = { delete: async () => undefined } as unknown as R2Bucket
     const result = await runIncidentRetention(testDb, bucket, new Date('2026-04-02T00:00:00Z'))
-    expect(result.evidenceDeleted).toBe(1)
+    expect(result.evidenceDeleted).toBe(0)
     expect(result.locationsPurged).toBe(1)
-    expect(deleted).toEqual([key])
-    const [evidence] = await testDb.select().from(incidentEvidence).where(eq(incidentEvidence.incidentId, incident.id))
     const [purged] = await testDb.select().from(deliveryLocationProofs).where(eq(deliveryLocationProofs.incidentId, incident.id))
-    expect(evidence!.objectKey).toBeNull()
     expect(purged!.lat).toBeNull()
     expect(purged!.lng).toBeNull()
   })

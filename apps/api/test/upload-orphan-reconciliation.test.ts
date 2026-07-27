@@ -46,21 +46,31 @@ async function scopeRow(scope: string) {
 }
 
 describe('reconcileUploadOrphans — scope & listing', () => {
-  it('lists each of the three scopes once with its exact prefix and clamped limit', async () => {
+  it('lists each of the four scopes once with its exact prefix and clamped limit', async () => {
     const pub = fakeBucket({})
     const ev = fakeBucket({})
     await reconcileUploadOrphans({ db: testDb, publicBucket: pub.bucket, evidenceBucket: ev.bucket, now: NOW, pageSize: 500 })
     const prefixes = [...pub.list.mock.calls, ...ev.list.mock.calls].map((c) => (c[0] as { prefix: string }).prefix).sort()
-    expect(prefixes).toEqual(['logos/v1/', 'products/v1/', 'return-evidence/v1/'])
+    expect(prefixes).toEqual([
+      'incident-evidence/v1/',
+      'logos/v1/',
+      'products/v1/',
+      'return-evidence/v1/',
+    ])
     for (const call of [...pub.list.mock.calls, ...ev.list.mock.calls]) {
       expect((call[0] as { limit: number }).limit).toBe(100) // 500 → clamp 100
     }
   })
 
-  it('self-heals the three scope rows even after a truncate', async () => {
+  it('self-heals the four scope rows even after a truncate', async () => {
     await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
     const rows = await testDb.select().from(uploadOrphanScanState)
-    expect(rows.map((r) => r.scope).sort()).toEqual(['PRIVATE_RETURN_EVIDENCE_V1', 'PUBLIC_LOGOS_V1', 'PUBLIC_PRODUCTS_V1'])
+    expect(rows.map((r) => r.scope).sort()).toEqual([
+      'PRIVATE_INCIDENT_EVIDENCE_V1',
+      'PRIVATE_RETURN_EVIDENCE_V1',
+      'PUBLIC_LOGOS_V1',
+      'PUBLIC_PRODUCTS_V1',
+    ])
   })
 })
 
@@ -119,7 +129,7 @@ describe('reconcileUploadOrphans — age & reference', () => {
     const del = vi.fn(async () => { throw new Error('r2 delete boom') })
     const pub = { list, delete: del } as unknown as R2Bucket
     const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: pub, evidenceBucket: emptyBucket(), now: NOW })
-    expect(summary).toMatchObject({ failed: 1, deleted: 0, scopesClaimed: 3 })
+    expect(summary).toMatchObject({ failed: 1, deleted: 0, scopesClaimed: 4 })
     const row = await scopeRow('PUBLIC_LOGOS_V1')
     expect(row!.cursor).toBe('KEEP-ME') // cursor retido para retentar
     expect(row!.lastFailure).toBe('R2_DELETE_FAILED')
@@ -138,7 +148,7 @@ describe('reconcileUploadOrphans — age & reference', () => {
     const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
     spy.mockRestore()
     expect(summary.failed).toBeGreaterThanOrEqual(1)
-    expect(summary.scopesClaimed).toBe(2) // os outros dois escopos seguiram
+    expect(summary.scopesClaimed).toBe(3) // os outros três escopos seguiram
   })
 
   it('recovers a lease that is missing its deadline component', async () => {
@@ -175,7 +185,7 @@ describe('reconcileUploadOrphans — cursor & lease', () => {
     const live = fakeBucket({})
     const skipped = await reconcileUploadOrphans({ db: testDb, publicBucket: live.bucket, evidenceBucket: emptyBucket(), now: NOW })
     expect(live.list.mock.calls.some((c) => (c[0] as { prefix: string }).prefix === 'logos/v1/')).toBe(false)
-    expect(skipped.scopesClaimed).toBe(2) // só os outros dois escopos
+    expect(skipped.scopesClaimed).toBe(3) // só os outros três escopos
 
     // Lease expirado → recuperado.
     await testDb.update(uploadOrphanScanState)
@@ -209,7 +219,7 @@ describe('reconcileUploadOrphans — failure handling', () => {
     expect(row!.lastFailure).toBe('R2_LIST_FAILED')
     expect(row!.leaseOwner).toBeNull()
     // Produtos (outro escopo) seguiu normalmente.
-    expect(summary.scopesClaimed).toBe(3)
+    expect(summary.scopesClaimed).toBe(4)
   })
 
   it('clamps a tiny page size to at least 1 and never paginates twice', async () => {
@@ -269,7 +279,7 @@ describe('reconcileUploadOrphans — failure handling', () => {
     const summary = await reconcileUploadOrphans({ db: testDb, publicBucket: emptyBucket(), evidenceBucket: emptyBucket(), now: NOW })
     spy.mockRestore()
     expect(summary.failed).toBeGreaterThanOrEqual(1) // release falhou, contado
-    expect(summary.scopesClaimed).toBe(3) // os demais escopos seguiram
+    expect(summary.scopesClaimed).toBe(4) // todos foram claimed; os demais seguiram
   })
 
   it('does not clobber a lease whose owner changed before release (owner-guarded)', async () => {

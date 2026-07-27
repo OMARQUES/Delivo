@@ -312,7 +312,7 @@ storeOrderRoutes.openapi(createRoute({
 // dispatches it like any other ready task (one click in the UI, two writes here).
 storeOrderRoutes.openapi(createRoute({
   method: 'post', path: '/store/me/incidents/{id}/damage-resolution',
-  request: { params: IdParam, body: { content: { 'application/json': { schema: z.object({ resolution: z.enum(['REPLACEMENT', 'REFUND', 'WAIVED']) }) } } } },
+  request: { params: IdParam, body: { content: { 'application/json': { schema: z.object({ resolution: z.enum(['REPLACEMENT', 'REFUND', 'CONTEST']) }) } } } },
   responses: { 200: { description: 'Avaria resolvida', content: { 'application/json': { schema: PickupOut } } } },
 }), async (c) => c.json(await storeResolveTaskCargoDamage(c.get('db'), {
   incidentId: c.req.valid('param').id,

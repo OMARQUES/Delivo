@@ -15,7 +15,11 @@ import { uploadOrphanScanState } from '../db/schema'
 import { isUploadKeyReferenced } from './upload-storage.service'
 import { UPLOAD_KEY_PREFIXES, type UploadKind } from './config'
 
-export type UploadOrphanScope = 'PUBLIC_LOGOS_V1' | 'PUBLIC_PRODUCTS_V1' | 'PRIVATE_RETURN_EVIDENCE_V1'
+export type UploadOrphanScope =
+  | 'PUBLIC_LOGOS_V1'
+  | 'PUBLIC_PRODUCTS_V1'
+  | 'PRIVATE_RETURN_EVIDENCE_V1'
+  | 'PRIVATE_INCIDENT_EVIDENCE_V1'
 
 export type UploadOrphanSummary = {
   scopesClaimed: number
@@ -32,6 +36,7 @@ const SCOPES: readonly ScopeConfig[] = [
   { scope: 'PUBLIC_LOGOS_V1', kind: 'STORE_LOGO', bucket: 'public' },
   { scope: 'PUBLIC_PRODUCTS_V1', kind: 'PRODUCT_PHOTO', bucket: 'public' },
   { scope: 'PRIVATE_RETURN_EVIDENCE_V1', kind: 'RETURN_EVIDENCE', bucket: 'evidence' },
+  { scope: 'PRIVATE_INCIDENT_EVIDENCE_V1', kind: 'INCIDENT_EVIDENCE', bucket: 'evidence' },
 ]
 
 const LEASE_MS = 5 * 60 * 1000
@@ -43,7 +48,7 @@ class OrphanFailure extends Error {
   constructor(readonly failureClass: string) { super(failureClass) }
 }
 
-/** Garante idempotentemente as três linhas de escopo (self-heal após reset/truncate). */
+/** Garante idempotentemente as linhas de escopo (self-heal após reset/truncate). */
 async function ensureScopeRows(db: Db): Promise<void> {
   await db.insert(uploadOrphanScanState)
     .values(SCOPES.map(({ scope }) => ({ scope })))

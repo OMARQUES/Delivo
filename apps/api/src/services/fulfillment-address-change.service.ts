@@ -20,7 +20,11 @@ import {
   type TaskDestinationSnapshot,
 } from './fulfillment-generation.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
-import { cancelDeadline, scheduleDeadline } from './workflow-deadline.service'
+import {
+  assertSystemDeadlineLease,
+  cancelDeadline,
+  scheduleDeadline,
+} from './workflow-deadline.service'
 import type { FulfillmentCommandActor } from './fulfillment-command.service'
 
 /**
@@ -186,6 +190,9 @@ async function settleAddressChangeDecision(
   }
   if (input.actor.kind === 'SYSTEM_DEADLINE' && proposal.deadlineId !== input.actor.deadlineId) {
     throw new AddressChangeError('Prazo não pertence à proposta', 409)
+  }
+  if (input.actor.kind === 'SYSTEM_DEADLINE') {
+    await assertSystemDeadlineLease(tx, input.actor, input.now)
   }
   if (input.decision === 'ACCEPT' && input.actor.kind !== 'USER') {
     throw new AddressChangeError('Prazo nunca aceita uma proposta por silêncio', 409)

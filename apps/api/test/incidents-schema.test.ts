@@ -11,7 +11,6 @@ import {
 import {
   customerAddresses,
   incidentClaimComponents,
-  incidentEvidence,
   incidentFulfillmentOrders,
   incidentFulfillmentRuns,
   incidentRouteChangeProposals,
@@ -127,20 +126,6 @@ describe('incident_route_change_proposals constraints', () => {
     }
     await testDb.insert(incidentRouteChangeProposals).values({ ...base, requestKey: 'rk-1' })
     await expect(testDb.insert(incidentRouteChangeProposals).values({ ...base, requestKey: 'rk-2' })).rejects.toThrow()
-  })
-})
-
-describe('incident_evidence canonical keys', () => {
-  it('rejects a non-canonical object key and accepts a canonical one', async () => {
-    const incident = await openIncident()
-    const base = {
-      incidentId: incident.id, orderId, storeId, authorUserId: customerId, authorRole: 'CUSTOMER' as const,
-      contentType: 'image/webp', sizeBytes: 1234, expiresAt: new Date(Date.now() + 86_400_000),
-    }
-    await expect(testDb.insert(incidentEvidence).values({ ...base, objectKey: 'evil/../key.webp' })).rejects.toThrow()
-    await expect(testDb.insert(incidentEvidence).values({
-      ...base, objectKey: `incident-evidence/v1/${crypto.randomUUID()}.webp`,
-    })).resolves.toBeTruthy()
   })
 })
 

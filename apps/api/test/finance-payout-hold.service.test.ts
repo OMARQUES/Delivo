@@ -8,8 +8,15 @@ import {
   testDb,
   truncateAll,
 } from './helpers/test-db'
-import { driverPayoutItems, ledgerEntries, orderIncidents, orders, storePayoutItems } from '../src/db/schema'
-import { closeFinancePeriod } from '../src/services/finance-settlement.service'
+import {
+  driverPayoutItems,
+  fulfillmentIncidents,
+  ledgerEntries,
+  orders,
+  storePayoutItems,
+  storePayouts,
+} from '../src/db/schema'
+import { closeFinancePeriod, markStorePayoutPaid } from '../src/services/finance-settlement.service'
 
 beforeAll(migrateTestDb)
 beforeEach(truncateAll)
@@ -62,8 +69,9 @@ describe('closeFinancePeriod store proceeds hold', () => {
 
   it('holds the Store credit while an active incident holds proceeds even after the window', async () => {
     const { order, store } = await setup(-1000)
-    await testDb.insert(orderIncidents).values({
+    await testDb.insert(fulfillmentIncidents).values({
       orderId: order.id, storeId: store.id, customerId: order.customerId, type: 'ITEM_MISSING',
+      family: 'ITEM_CLAIM', visibility: 'CUSTOMER', conflictKey: `claim:${order.id}`,
       originRole: 'CUSTOMER', state: 'AWAITING_STORE', holdsStoreProceeds: true,
     })
     await closeFinancePeriod(testDb, period())
@@ -72,11 +80,36 @@ describe('closeFinancePeriod store proceeds hold', () => {
 
   it('releases the Store credit once the incident closes (no longer holds)', async () => {
     const { order, store } = await setup(-1000)
-    await testDb.insert(orderIncidents).values({
+    await testDb.insert(fulfillmentIncidents).values({
       orderId: order.id, storeId: store.id, customerId: order.customerId, type: 'ITEM_MISSING',
-      originRole: 'CUSTOMER', state: 'RESOLVED', outcome: 'NO_REFUND', holdsStoreProceeds: false, closedAt: new Date(),
+      family: 'ITEM_CLAIM', visibility: 'CUSTOMER', conflictKey: `claim:${order.id}`,
+      originRole: 'CUSTOMER', state: 'RESOLVED', outcome: 'NO_REFUND',
+      holdsStoreProceeds: false, closedAt: new Date(),
     })
     await closeFinancePeriod(testDb, period())
     expect(await storeItemFor(`${order.id}:sale`)).not.toBeNull()
+  })
+
+  it('refuses to pay a previously assembled payout when a claim opens before payment', async () => {
+    const { order, store } = await setup(-1000)
+    await closeFinancePeriod(testDb, period())
+    const [payout] = await testDb.select().from(storePayouts)
+      .where(eq(storePayouts.storeId, store.id))
+    await testDb.insert(fulfillmentIncidents).values({
+      orderId: order.id,
+      storeId: store.id,
+      customerId: order.customerId,
+      family: 'ITEM_CLAIM',
+      type: 'ITEM_WRONG',
+      visibility: 'CUSTOMER',
+      conflictKey: `claim:${order.id}`,
+      originRole: 'CUSTOMER',
+      holdsStoreProceeds: true,
+      state: 'AWAITING_STORE',
+    })
+    await expect(markStorePayoutPaid(testDb, payout!.id))
+      .rejects.toMatchObject({ status: 409 })
+    expect((await testDb.select().from(storePayouts)
+      .where(eq(storePayouts.id, payout!.id)))[0]!.status).toBe('OPEN')
   })
 })

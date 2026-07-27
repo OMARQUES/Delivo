@@ -1,5 +1,5 @@
 import {
-  boolean, check, doublePrecision, foreignKey, index, integer, pgEnum, pgTable, real, text,
+  type AnyPgColumn, boolean, check, doublePrecision, foreignKey, index, integer, pgEnum, pgTable, real, text,
   timestamp, uniqueIndex, uuid,
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
@@ -29,6 +29,7 @@ import { stores } from './stores'
 import { users } from './users'
 import { pickupConfirmationMode } from './handoff-enums'
 import { deliveryAssignments, deliveryJobs, fulfillmentTaskItems, fulfillmentTasks, workflowDeadlines } from './fulfillment'
+import { paymentOperations, payments } from './payments'
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -55,6 +56,12 @@ export const incidentEvidenceAuditResult = pgEnum('incident_evidence_audit_resul
   'SERVED', 'DENIED', 'NOT_FOUND', 'READ_FAILED', 'DELETED', 'DELETE_FAILED',
 ])
 export const rescueTransferStatus = pgEnum('rescue_transfer_status', RESCUE_TRANSFER_STATUSES)
+export const incidentDraftKind = pgEnum('incident_draft_kind', ['CUSTOMER_CLAIM', 'DRIVER_CARGO_DAMAGE'])
+export const incidentDraftStatus = pgEnum('incident_draft_status', ['OPEN', 'SUBMITTED', 'EXPIRED'])
+export const incidentRefundRemedyStatus = pgEnum(
+  'incident_refund_remedy_status',
+  ['PENDING', 'SUCCEEDED', 'REVIEW_REQUIRED'],
+)
 
 // ---------------------------------------------------------------------------
 // order_incidents — one active lifecycle per commercial order
@@ -398,18 +405,89 @@ export const deliveryLocationProofs = pgTable(
 )
 
 // ---------------------------------------------------------------------------
-// incident_evidence — private canonical images (return-evidence safety model)
+// incident_drafts — non-operational evidence staging
+// ---------------------------------------------------------------------------
+
+export const incidentDrafts = pgTable(
+  'incident_drafts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'restrict' }),
+    storeId: uuid('store_id').notNull().references(() => stores.id, { onDelete: 'restrict' }),
+    customerId: uuid('customer_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    affectedTaskId: uuid('affected_task_id').notNull()
+      .references(() => fulfillmentTasks.id, { onDelete: 'restrict' }),
+    authorUserId: uuid('author_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    authorRole: incidentOriginRole('author_role').notNull(),
+    kind: incidentDraftKind('kind').notNull(),
+    claimType: incidentType('claim_type'),
+    customerPreference: customerRemedyPreference('customer_preference'),
+    damageCategory: incidentDamageCategory('damage_category'),
+    privateNote: text('private_note'),
+    requestKey: text('request_key').notNull(),
+    status: incidentDraftStatus('status').notNull().default('OPEN'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    submittedIncidentId: uuid('submitted_incident_id')
+      .references((): AnyPgColumn => fulfillmentIncidents.id, { onDelete: 'restrict' }),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex('incident_drafts_author_request_unique').on(t.authorUserId, t.requestKey),
+    index('incident_drafts_author_status_idx').on(t.authorUserId, t.status, t.expiresAt),
+    index('incident_drafts_expiry_idx').on(t.expiresAt).where(sql`${t.status} = 'OPEN'`),
+    check(
+      'incident_drafts_kind_payload_coherent',
+      sql`(${t.kind} = 'CUSTOMER_CLAIM'
+          and ${t.authorRole} = 'CUSTOMER'
+          and ${t.claimType} in ('ITEM_MISSING', 'ITEM_WRONG', 'ITEM_DAMAGED')
+          and ${t.customerPreference} is not null)
+        or (${t.kind} = 'DRIVER_CARGO_DAMAGE'
+          and ${t.authorRole} = 'DRIVER'
+          and ${t.claimType} is null
+          and ${t.customerPreference} is null)`,
+    ),
+    check(
+      'incident_drafts_submission_coherent',
+      sql`(${t.status} = 'SUBMITTED') = (${t.submittedIncidentId} is not null and ${t.submittedAt} is not null)`,
+    ),
+    check('incident_drafts_private_note_bounded', sql`${t.privateNote} is null or char_length(${t.privateNote}) <= 1000`),
+  ],
+)
+
+export const incidentDraftClaimComponents = pgTable(
+  'incident_draft_claim_components',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    draftId: uuid('draft_id').notNull().references(() => incidentDrafts.id, { onDelete: 'cascade' }),
+    fulfillmentTaskItemId: uuid('fulfillment_task_item_id').notNull()
+      .references(() => fulfillmentTaskItems.id, { onDelete: 'restrict' }),
+    quantity: integer('quantity').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('incident_draft_claim_components_unique').on(t.draftId, t.fulfillmentTaskItemId),
+    check('incident_draft_claim_components_quantity_positive', sql`${t.quantity} > 0`),
+  ],
+)
+
+// ---------------------------------------------------------------------------
+// incident_evidence — private canonical images, always uploaded through a draft
 // ---------------------------------------------------------------------------
 
 export const incidentEvidence = pgTable(
   'incident_evidence',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    incidentId: uuid('incident_id').notNull().references(() => orderIncidents.id, { onDelete: 'restrict' }),
+    draftId: uuid('draft_id').notNull().references(() => incidentDrafts.id, { onDelete: 'restrict' }),
+    incidentId: uuid('incident_id')
+      .references((): AnyPgColumn => fulfillmentIncidents.id, { onDelete: 'restrict' }),
     orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'restrict' }),
     storeId: uuid('store_id').notNull().references(() => stores.id, { onDelete: 'restrict' }),
     authorUserId: uuid('author_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
     authorRole: incidentOriginRole('author_role').notNull(),
+    slot: integer('slot').notNull(),
     damageCategory: incidentDamageCategory('damage_category'),
     /** Internal private key; never exposed. Null in tombstone. */
     objectKey: text('object_key'),
@@ -417,7 +495,7 @@ export const incidentEvidence = pgTable(
     sizeBytes: integer('size_bytes').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     /** Cleanup deadline; reads fail closed after it. Set to 90 days after incident closure. */
-    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     deleteAttemptCount: integer('delete_attempt_count').notNull().default(0),
     nextDeleteAttemptAt: timestamp('next_delete_attempt_at', { withTimezone: true }),
@@ -427,8 +505,10 @@ export const incidentEvidence = pgTable(
   },
   (t) => [
     index('incident_evidence_incident_idx').on(t.incidentId, t.createdAt),
+    uniqueIndex('incident_evidence_draft_slot_unique').on(t.draftId, t.slot),
     uniqueIndex('incident_evidence_object_key_unique').on(t.objectKey).where(sql`${t.objectKey} is not null`),
-    index('incident_evidence_expires_at_idx').on(t.expiresAt).where(sql`${t.deletedAt} is null`),
+    index('incident_evidence_expires_at_idx').on(t.expiresAt)
+      .where(sql`${t.deletedAt} is null and ${t.expiresAt} is not null`),
     index('incident_evidence_delete_due_idx').on(t.nextDeleteAttemptAt).where(sql`${t.deletedAt} is null`),
     check(
       'incident_evidence_active_or_tombstone',
@@ -440,6 +520,7 @@ export const incidentEvidence = pgTable(
       sql`${t.objectKey} is null or ${t.objectKey} ~ '^incident-evidence/v1/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.webp$'`,
     ),
     check('incident_evidence_size_bytes_valid', sql`${t.sizeBytes} between 1 and 5242880`),
+    check('incident_evidence_slot_valid', sql`${t.slot} between 1 and 3`),
     check('incident_evidence_delete_attempt_count_valid', sql`${t.deleteAttemptCount} >= 0`),
     check(
       'incident_evidence_last_delete_failure_bounded',
@@ -454,7 +535,8 @@ export const incidentEvidenceAudit = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     evidenceId: uuid('evidence_id').references(() => incidentEvidence.id, { onDelete: 'set null' }),
     requestedEvidenceId: uuid('requested_evidence_id'),
-    incidentId: uuid('incident_id').references(() => orderIncidents.id, { onDelete: 'set null' }),
+    incidentId: uuid('incident_id')
+      .references((): AnyPgColumn => fulfillmentIncidents.id, { onDelete: 'set null' }),
     actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
     actorRole: incidentOriginRole('actor_role').notNull(),
     action: incidentEvidenceAuditAction('action').notNull(),
@@ -500,6 +582,8 @@ export const fulfillmentIncidents = pgTable(
     // Family+resource conflict key (e.g. `ITEM_CLAIM:<taskItemId>`); one open incident per key.
     conflictKey: text('conflict_key').notNull(),
     holdsStoreProceeds: boolean('holds_store_proceeds').notNull().default(false),
+    currentDeadlineId: uuid('current_deadline_id')
+      .references(() => workflowDeadlines.id, { onDelete: 'set null' }),
     currentDeadlineAt: timestamp('current_deadline_at', { withTimezone: true }),
     publicReasonCode: text('public_reason_code'),
     privateNote: text('private_note'),
@@ -516,11 +600,49 @@ export const fulfillmentIncidents = pgTable(
     index('fulfillment_incidents_store_family_idx').on(t.storeId, t.family),
     index('fulfillment_incidents_task_idx').on(t.affectedTaskId).where(sql`${t.affectedTaskId} is not null`),
     index('fulfillment_incidents_deadline_idx').on(t.currentDeadlineAt).where(sql`${t.closedAt} is null`),
+    uniqueIndex('fulfillment_incidents_current_deadline_unique').on(t.currentDeadlineId)
+      .where(sql`${t.currentDeadlineId} is not null`),
     // A terminal outcome exists exactly when the incident is closed.
     check('fulfillment_incidents_outcome_coherent', sql`(${t.outcome} is null) = (${t.closedAt} is null)`),
     check('fulfillment_incidents_closed_state', sql`(${t.closedAt} is null) = (${t.state} <> 'RESOLVED')`),
     check('fulfillment_incidents_public_reason_bounded', sql`${t.publicReasonCode} is null or char_length(${t.publicReasonCode}) <= 64`),
     check('fulfillment_incidents_private_note_bounded', sql`${t.privateNote} is null or char_length(${t.privateNote}) <= 1000`),
+  ],
+)
+
+/**
+ * Durable connection between an operational incident and its real provider refund. The amount
+ * and operation are frozen exactly once; only the payment-operation worker may advance status.
+ */
+export const incidentRefundRemedies = pgTable(
+  'incident_refund_remedies',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull()
+      .references(() => fulfillmentIncidents.id, { onDelete: 'restrict' }),
+    paymentId: uuid('payment_id').notNull().references(() => payments.id, { onDelete: 'restrict' }),
+    paymentOperationId: uuid('payment_operation_id').notNull()
+      .references(() => paymentOperations.id, { onDelete: 'restrict' }),
+    amountCents: integer('amount_cents').notNull(),
+    status: incidentRefundRemedyStatus('status').notNull().default('PENDING'),
+    failureClass: text('failure_class'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex('incident_refund_remedies_incident_unique').on(t.incidentId),
+    uniqueIndex('incident_refund_remedies_operation_unique').on(t.paymentOperationId),
+    index('incident_refund_remedies_payment_idx').on(t.paymentId, t.status),
+    check('incident_refund_remedies_amount_positive', sql`${t.amountCents} > 0`),
+    check(
+      'incident_refund_remedies_completion_coherent',
+      sql`(${t.status} = 'SUCCEEDED') = (${t.completedAt} is not null)`,
+    ),
+    check(
+      'incident_refund_remedies_failure_bounded',
+      sql`${t.failureClass} is null or char_length(${t.failureClass}) <= 64`,
+    ),
   ],
 )
 
@@ -549,7 +671,7 @@ export const fulfillmentIncidentEvents = pgTable(
 // ---------------------------------------------------------------------------
 
 export const incidentRemedyKind = pgEnum('incident_remedy_kind', ['CORRECTION', 'REPLACEMENT'])
-export const incidentCargoResolution = pgEnum('incident_cargo_resolution', ['REPLACEMENT', 'REFUND', 'WAIVED'])
+export const incidentCargoResolution = pgEnum('incident_cargo_resolution', ['REPLACEMENT', 'REFUND', 'CONTEST'])
 
 /** A remedy is a normal REMEDY fulfillment task linked back to the incident that spawned it. */
 export const incidentRemedies = pgTable(

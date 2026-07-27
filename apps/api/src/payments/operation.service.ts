@@ -9,12 +9,28 @@ import { cancelLockedOrder } from '../services/order-cancellation.service'
 import { ensureCancelledOrderPaymentDisposition } from '../services/payment.service'
 import { addEvent } from '../services/order-events'
 import { enqueueOrderPushEvent } from '../push/enqueue.service'
+import { applyIncidentRefundOperationOutcome } from '../services/incident-refund.service'
 
 async function markReviewInTransaction(tx: DbTransaction, operationId: string, failureClass: string, now: Date, observedProviderStatus?: string | null) {
+  const [candidate] = await tx.select({ orderId: payments.orderId })
+    .from(paymentOperations)
+    .innerJoin(payments, eq(payments.id, paymentOperations.paymentId))
+    .where(eq(paymentOperations.id, operationId))
+    .limit(1)
+  if (!candidate) return
+  await tx.select({ id: orders.id }).from(orders)
+    .where(eq(orders.id, candidate.orderId))
+    .for('update')
   const [operation] = await tx.select().from(paymentOperations).where(eq(paymentOperations.id, operationId)).for('update')
   if (!operation || operation.status === 'REVIEW_REQUIRED') return
   await tx.update(paymentOperations).set({ status: 'REVIEW_REQUIRED', failureClass, observedProviderStatus: observedProviderStatus ?? null, leaseOwner: null, leasedUntil: null, updatedAt: now }).where(eq(paymentOperations.id, operationId))
   if (operation.type !== 'REFUND_FULL' && operation.type !== 'REFUND_PARTIAL') return
+  await applyIncidentRefundOperationOutcome(tx, {
+    paymentOperationId: operation.id,
+    outcome: 'REVIEW_REQUIRED',
+    failureClass,
+    now,
+  })
   const [payment] = await tx.select().from(payments).where(eq(payments.id, operation.paymentId)).limit(1)
   if (!payment) return
   const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).limit(1)
@@ -118,6 +134,11 @@ async function settleSnapshot(
       }
       await tx.update(paymentOperations).set({ status: 'SUCCEEDED', resultCode: outcome.kind === 'ESCALATE_TO_REFUND' ? 'ESCALATED_TO_REFUND' : outcome.resultCode, completedAt: now, observedProviderStatus: snapshot.orderStatus, leaseOwner: null, leasedUntil: null, failureClass: null, updatedAt: now }).where(eq(paymentOperations.id, operation.id))
       if ((operation.type === 'REFUND_FULL' || operation.type === 'REFUND_PARTIAL') && outcome.kind === 'SUCCEEDED') {
+        await applyIncidentRefundOperationOutcome(tx, {
+          paymentOperationId: operation.id,
+          outcome: 'SUCCEEDED',
+          now,
+        })
         const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).limit(1)
         if (order) {
           const occurrenceId = await addEvent(tx, order.id, order.status, 'SYSTEM', null, 'estorno concluído')

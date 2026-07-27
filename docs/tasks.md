@@ -2895,6 +2895,28 @@ architecture/incident evidence passes **32/32**; Shared **292/292**, API typeche
 repository lint and `git diff --check` pass. Branch-local migration `0068` remains a
 reset-only delta to fold into consolidated `0052`. The full API gate is not yet claimed:
 the expected pre-cutover actor-route and test-fixture updates remain owned by step 10.
+**Correction progress — authoritative claims, evidence and refunds (2026-07-26):**
+Customer claims and Driver cargo damage now start as bounded non-operational drafts; only
+submit opens the single incident envelope and applies custody/remedy effects atomically.
+The centralized upload boundary authorizes before reading bytes, accepts only decoded and
+normalized JPEG/PNG/WebP within 5 MiB and resource limits, serializes one combined private
+quota per Store across return and incident evidence, uses server-owned immutable keys,
+compensates uncertain R2/DB outcomes, exposes audited private reads only after submit, and
+expires evidence 90 days after authoritative incident closure. Store silence and contests
+route to ADMIN rather than accepting an outcome. Exact online refunds now use durable
+`payment_operations`; unreconciled, CASH and card-machine tenders never claim an automatic
+refund, provider review never writes the Store ledger, and successful replay closes/debits
+exactly once. Corrections remain open until their ordinary remedy task is delivered; cargo
+damage additionally requires confirmed or explicitly waived physical custody. Store payout
+payment rechecks canonical holds under ordered order locks. Refund workers, claim commands,
+multi-order rescue damage and Customer contest now share the order-first lock discipline.
+The direct claim/damage mutation routes were replaced by draft create/evidence/submit APIs,
+and the former private-note CORS header was removed. Focused API evidence covering drafts,
+upload attacks/compensation, retention/orphans, claims, cargo, refunds, payout holds and
+deadlines passes **119/119**; API typecheck, repository lint and `git diff --check` pass.
+Branch-local migration `0069` remains a reset-only TDD delta to fold into consolidated
+`0052`. Family-specific ADMIN commands, uniform HTTP command receipts and all actor UI
+updates remain step 10 work, so the task stays `IN_PROGRESS`.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

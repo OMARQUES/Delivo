@@ -1,10 +1,10 @@
-import { and, asc, desc, eq, gte, isNull, lt } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lt } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import {
   driverPayoutItems,
   driverPayouts,
+  fulfillmentIncidents,
   ledgerEntries,
-  orderIncidents,
   orderItems,
   orders,
   storeInvoiceItems,
@@ -44,11 +44,11 @@ export async function closeFinancePeriod(db: Db, { periodStart, periodEnd }: Per
       const [order] = await tx.select({ deadline: orders.postDeliveryClaimDeadlineAt }).from(orders)
         .where(eq(orders.id, orderId)).for('update')
       if (order?.deadline && order.deadline.getTime() > now.getTime()) return true
-      const [active] = await tx.select({ id: orderIncidents.id }).from(orderIncidents)
+      const [active] = await tx.select({ id: fulfillmentIncidents.id }).from(fulfillmentIncidents)
         .where(and(
-          eq(orderIncidents.orderId, orderId),
-          isNull(orderIncidents.closedAt),
-          eq(orderIncidents.holdsStoreProceeds, true),
+          eq(fulfillmentIncidents.orderId, orderId),
+          isNull(fulfillmentIncidents.closedAt),
+          eq(fulfillmentIncidents.holdsStoreProceeds, true),
         ))
         .limit(1)
       return Boolean(active)
@@ -229,12 +229,65 @@ export async function markStoreInvoicePaid(db: Db, id: string) {
 }
 
 export async function markStorePayoutPaid(db: Db, id: string) {
-  const [row] = await db.update(storePayouts)
-    .set({ status: 'PAID', paidAt: new Date() })
-    .where(eq(storePayouts.id, id))
-    .returning()
-  if (!row) throw new FinanceError('Repasse da loja não encontrado', 404)
-  return row
+  return db.transaction(async (tx) => {
+    const discoverOrderIds = async () => {
+      const rows = await tx.select({ orderId: ledgerEntries.orderId })
+        .from(storePayoutItems)
+        .innerJoin(ledgerEntries, eq(storePayoutItems.ledgerEntryId, ledgerEntries.id))
+        .where(and(
+          eq(storePayoutItems.payoutId, id),
+          eq(ledgerEntries.party, 'STORE'),
+        ))
+      return [...new Set(rows.flatMap((row) => row.orderId ? [row.orderId] : []))].sort()
+    }
+    const candidateOrderIds = await discoverOrderIds()
+    let lockedOrders: Array<{ id: string; claimDeadline: Date | null }> = []
+    if (candidateOrderIds.length > 0) {
+      lockedOrders = await tx.select({
+        id: orders.id,
+        claimDeadline: orders.postDeliveryClaimDeadlineAt,
+      }).from(orders)
+        .where(inArray(orders.id, candidateOrderIds))
+        .orderBy(asc(orders.id))
+        .for('update')
+    }
+    // Payout is financial state and must be locked only after every related order.
+    const [payout] = await tx.select().from(storePayouts)
+      .where(eq(storePayouts.id, id)).for('update')
+    if (!payout) throw new FinanceError('Repasse da loja não encontrado', 404)
+    if (payout.status === 'PAID') return payout
+
+    const authoritativeOrderIds = await discoverOrderIds()
+    if (
+      authoritativeOrderIds.length !== candidateOrderIds.length
+      || authoritativeOrderIds.some((orderId, index) => orderId !== candidateOrderIds[index])
+    ) {
+      throw new FinanceError('Itens do repasse mudaram durante o fechamento', 409)
+    }
+    const orderIds = authoritativeOrderIds
+    if (orderIds.length > 0) {
+      const now = new Date()
+      if (lockedOrders.some((order) => order.claimDeadline && order.claimDeadline.getTime() > now.getTime())) {
+        throw new FinanceError('Repasse contém pedido em janela de reclamação', 409)
+      }
+      const [holding] = await tx.select({ id: fulfillmentIncidents.id })
+        .from(fulfillmentIncidents)
+        .where(and(
+          inArray(fulfillmentIncidents.orderId, orderIds),
+          isNull(fulfillmentIncidents.closedAt),
+          eq(fulfillmentIncidents.holdsStoreProceeds, true),
+        ))
+        .limit(1)
+      if (holding) throw new FinanceError('Repasse contém pedido com incidente ativo', 409)
+    }
+    const paidAt = new Date()
+    const [row] = await tx.update(storePayouts)
+      .set({ status: 'PAID', paidAt })
+      .where(and(eq(storePayouts.id, id), eq(storePayouts.status, 'OPEN')))
+      .returning()
+    if (!row) throw new FinanceError('Repasse mudou durante o fechamento', 409)
+    return row
+  })
 }
 
 export async function markDriverPayoutPaid(db: Db, id: string) {

@@ -1,6 +1,13 @@
 import { and, asc, count, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { orderIncidents, orders, returnEvidence, stores, users } from '../db/schema'
+import {
+  incidentEvidence,
+  orderIncidents,
+  orders,
+  returnEvidence,
+  stores,
+  users,
+} from '../db/schema'
 import { quotaExceededError } from '../uploads/image-normalizer'
 import { addEvent } from './order-events'
 import { recordReturnLedger } from './finance.service'
@@ -128,12 +135,26 @@ export async function attachReturnEvidence(db: Db, input: {
     }
 
     // Quota privada = evidência ativa (retida) dos pedidos desta Store; tombstones não contam.
-    const [usage] = await tx
+    const [returnUsage] = await tx
       .select({ total: sql<string>`coalesce(sum(${returnEvidence.sizeBytes}), 0)` })
       .from(returnEvidence)
       .innerJoin(orders, eq(returnEvidence.orderId, orders.id))
       .where(and(eq(orders.storeId, input.storeId), isNull(returnEvidence.deletedAt)))
-    if (Number(usage?.total ?? 0) + input.sizeBytes > input.privateQuotaBytes) throw quotaExceededError()
+    const [incidentUsage] = await tx
+      .select({ total: sql<string>`coalesce(sum(${incidentEvidence.sizeBytes}), 0)` })
+      .from(incidentEvidence)
+      .where(and(
+        eq(incidentEvidence.storeId, input.storeId),
+        isNull(incidentEvidence.deletedAt),
+      ))
+    if (
+      Number(returnUsage?.total ?? 0)
+      + Number(incidentUsage?.total ?? 0)
+      + input.sizeBytes
+      > input.privateQuotaBytes
+    ) {
+      throw quotaExceededError()
+    }
 
     const [row] = await tx.insert(returnEvidence).values({
       id: input.evidenceId,

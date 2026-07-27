@@ -32,7 +32,10 @@ import {
   getRescueTransferProof,
   rescueSourceUnavailable,
 } from '../services/rescue.service'
-import { reportTaskCargoDamage } from '../services/cargo-damage.service'
+import {
+  createDriverCargoDamageDraft,
+  resolveIncidentDraftTtlMinutes,
+} from '../services/incident-draft.service'
 import { AddressChangeError, driverDecideAddressChange } from '../services/fulfillment-address-change.service'
 import { arriveAtStore, arriveAtTaskDestination } from '../services/fulfillment-arrival.service'
 import { IncidentError } from '../services/incident.service'
@@ -65,6 +68,7 @@ import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
 import { readLimitedArrayBuffer } from '../security/request-body'
+import { requireIdempotencyKey } from '../security/idempotency-key'
 import { scheduleDuePush } from '../push/schedule'
 
 export const driverRoutes = createRouter()
@@ -365,13 +369,37 @@ driverRoutes.openapi(createRoute({
   responses: { 200: { description: 'Trabalho ativo do entregador', content: { 'application/json': { schema: Out } } } },
 }), async (c) => c.json(await listDriverActiveOperations(c.get('db'), c.get('auth')!.sub), 200))
 
-// Cargo damage in transit: metadata-only report (category + private note); fails the task and
-// opens an INTERNAL incident, custody settled by the return obligation.
-const DamageBody = z.object({ damageCategory: DamageCategorySchema.optional(), note: z.string().min(1).max(1000).optional(), requestId: z.string().min(8).max(200) })
+// Drafting has no operational effect. Evidence and custody changes happen atomically at submit.
+const DamageBody = z.object({
+  damageCategory: DamageCategorySchema.optional(),
+  note: z.string().min(1).max(1000).optional(),
+})
 driverRoutes.openapi(createRoute({
-  method: 'post', path: '/driver/fulfillment-tasks/{id}/damage', request: { params: IdParam, body: { content: { 'application/json': { schema: DamageBody } } } },
-  responses: { 200: { description: 'Avaria registrada', content: { 'application/json': { schema: Out } } } },
-}), async (c) => { const b = c.req.valid('json'); return c.json(await reportTaskCargoDamage(c.get('db'), { taskId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, damageCategory: b.damageCategory ?? null, note: b.note ?? null, requestKey: b.requestId, now: new Date() }).catch(rethrow), 200) })
+  method: 'post',
+  path: '/driver/fulfillment-tasks/{id}/incident-drafts',
+  request: {
+    params: IdParam,
+    body: { content: { 'application/json': { schema: DamageBody } } },
+  },
+  responses: {
+    201: {
+      description: 'Rascunho de avaria criado',
+      content: { 'application/json': { schema: Out } },
+    },
+  },
+}), async (c) => {
+  await consumeAll(c, [POLICIES.incidentDraftCreatePrincipalHour], c.get('auth')!.sub)
+  const b = c.req.valid('json')
+  return c.json(await createDriverCargoDamageDraft(c.get('db'), {
+    taskId: c.req.valid('param').id,
+    driverUserId: c.get('auth')!.sub,
+    damageCategory: b.damageCategory ?? null,
+    note: b.note ?? null,
+    requestKey: requireIdempotencyKey(c.req.raw.headers),
+    now: new Date(),
+    ttlMinutes: resolveIncidentDraftTtlMinutes(c.env.INCIDENT_DRAFT_TTL_MINUTES),
+  }).catch(rethrow), 201)
+})
 
 // Delayed address change: the Driver decides the pending proposal targeting their generation.
 driverRoutes.openapi(createRoute({

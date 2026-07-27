@@ -6,7 +6,10 @@ const GLOBAL_MAX_BYTES = 6 * 1024 * 1024
 const JSON_MAX_BYTES = 256 * 1024
 
 function isUploadPath(path: string) {
-  return path.endsWith('/logo') || path.endsWith('/photo') || path.endsWith('/return-photo')
+  return path.endsWith('/logo')
+    || path.endsWith('/photo')
+    || path.endsWith('/return-photo')
+    || /^\/incident-drafts\/[^/]+\/evidence\/[^/]+$/.test(path)
 }
 
 const globalNonUploadBodyLimit = bodyLimit({ maxSize: GLOBAL_MAX_BYTES })
@@ -45,7 +48,7 @@ export const securityHeaders = createMiddleware<AppContext>(async (c, next) => {
   if (c.env.APP_ENV === 'production') {
     c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   }
-  if (/^\/(auth|orders|me|driver|store|admin|private-media)(?:\/|$)/.test(c.req.path)
+  if (/^\/(auth|orders|me|driver|store|admin|private-media|incident-drafts|incident-evidence)(?:\/|$)/.test(c.req.path)
     && !c.res.headers.has('Cache-Control')) {
     c.header('Cache-Control', 'no-store')
   }

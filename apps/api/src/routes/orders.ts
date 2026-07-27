@@ -26,13 +26,18 @@ import { PaymentError } from '../services/payment.service'
 import { AmendmentError, approveAmendment, rejectAmendment } from '../services/amendment.service'
 import { CustodyHandoffError, confirmCustomerReceiptSelf } from '../services/custody-handoff.service'
 import { IncidentError } from '../services/incident.service'
-import { customerContestTaskClaim, openTaskItemClaim } from '../services/fulfillment-item-claim.service'
+import { customerContestTaskClaim } from '../services/fulfillment-item-claim.service'
+import {
+  createCustomerClaimDraft,
+  resolveIncidentDraftTtlMinutes,
+} from '../services/incident-draft.service'
 import { AddressChangeError, createAddressChangeGroup } from '../services/fulfillment-address-change.service'
 import { listCustomerFulfillmentIncidents } from '../services/order-progress.service'
 import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
+import { requireIdempotencyKey } from '../security/idempotency-key'
 
 export const orderRoutes = createRouter()
 
@@ -235,11 +240,11 @@ orderRoutes.openapi(
 const TaskParam = z.object({ id: z.uuid(), taskId: z.uuid() })
 const IncidentParam = z.object({ id: z.uuid(), incidentId: z.uuid() })
 const OrderIdParam = z.object({ id: z.uuid() })
-const ItemClaimBody = z.object({
+const IncidentDraftBody = z.object({
+  taskId: z.uuid(),
   type: z.enum(['ITEM_MISSING', 'ITEM_WRONG', 'ITEM_DAMAGED']),
   preference: z.enum(['REFUND', 'REDELIVERY']),
   components: z.array(z.object({ fulfillmentTaskItemId: z.uuid(), quantity: z.number().int().positive() })).min(1).max(50),
-  requestId: z.string().min(8).max(200),
 })
 // The customer proposes a destination, never a price: the Driver's new pay is derived
 // server-side and can only ever increase from the frozen value.
@@ -269,15 +274,23 @@ orderRoutes.openapi(createRoute({
 })
 
 orderRoutes.openapi(createRoute({
-  method: 'post', path: '/orders/{id}/fulfillment-tasks/{taskId}/item-claim',
-  request: { params: TaskParam, body: { content: { 'application/json': { schema: ItemClaimBody } } } },
-  responses: { 200: { description: 'Reclamação aberta', content: { 'application/json': { schema: z.object({}).passthrough() } } } },
+  method: 'post', path: '/orders/{id}/incident-drafts',
+  request: { params: OrderIdParam, body: { content: { 'application/json': { schema: IncidentDraftBody } } } },
+  responses: { 201: { description: 'Rascunho de reclamação criado', content: { 'application/json': { schema: z.object({}).passthrough() } } } },
 }), async (c) => {
+  await consumeAll(c, [POLICIES.incidentDraftCreatePrincipalHour], c.get('auth')!.sub)
   const b = c.req.valid('json')
-  return c.json(await openTaskItemClaim(c.get('db'), {
-    taskId: c.req.valid('param').taskId, customerUserId: c.get('auth')!.sub, type: b.type,
-    preference: b.preference, components: b.components, requestKey: b.requestId, now: new Date(),
-  }).catch(rethrow), 200)
+  return c.json(await createCustomerClaimDraft(c.get('db'), {
+    orderId: c.req.valid('param').id,
+    taskId: b.taskId,
+    customerUserId: c.get('auth')!.sub,
+    type: b.type,
+    preference: b.preference,
+    components: b.components,
+    requestKey: requireIdempotencyKey(c.req.raw.headers),
+    now: new Date(),
+    ttlMinutes: resolveIncidentDraftTtlMinutes(c.env.INCIDENT_DRAFT_TTL_MINUTES),
+  }).catch(rethrow), 201)
 })
 
 orderRoutes.openapi(createRoute({

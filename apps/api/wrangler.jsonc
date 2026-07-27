@@ -19,7 +19,8 @@
     "RETURN_EVIDENCE_RETENTION_DAYS": "90",
     // SEC-UPLOAD-01: quotas por Store (bytes). Ausente = padrão; inválido = fail closed.
     "PUBLIC_MEDIA_QUOTA_BYTES": "536870912",
-    "PRIVATE_EVIDENCE_QUOTA_BYTES": "5368709120"
+    "PRIVATE_EVIDENCE_QUOTA_BYTES": "5368709120",
+    "INCIDENT_DRAFT_TTL_MINUTES": "30"
   },
   // SEC-UPLOAD-01: binding do Cloudflare Images (não herdável — repetido em cada env).
   // `remote: true` só neste binding permite decode/transform de alta fidelidade em dev.
@@ -63,7 +64,8 @@
         "MP_LIVE_MODE": "false",
         "RETURN_EVIDENCE_RETENTION_DAYS": "90",
         "PUBLIC_MEDIA_QUOTA_BYTES": "536870912",
-        "PRIVATE_EVIDENCE_QUOTA_BYTES": "5368709120"
+        "PRIVATE_EVIDENCE_QUOTA_BYTES": "5368709120",
+        "INCIDENT_DRAFT_TTL_MINUTES": "30"
       },
       // SEC-UPLOAD-01: binding Images também no staging (configuração não é herdada).
       "images": { "binding": "IMAGES", "remote": true },

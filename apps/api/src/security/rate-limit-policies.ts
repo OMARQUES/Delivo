@@ -76,6 +76,11 @@ export const POLICIES = Object.freeze({
   returnUploadDriverHour: policy({ scope: 'return-upload-driver-hour', subjectKind: 'opaque', limit: 10, windowMs: HOUR, retentionMs: DAY }),
   returnUploadDriverDay: policy({ scope: 'return-upload-driver-day', subjectKind: 'opaque', limit: 30, windowMs: DAY, retentionMs: 2 * DAY }),
   returnUploadIpHour: policy({ scope: 'return-upload-ip-hour', subjectKind: 'opaque', limit: 50, windowMs: HOUR, retentionMs: DAY }),
+  incidentDraftCreatePrincipalHour: policy({ scope: 'incident-draft-create-principal-hour', subjectKind: 'opaque', limit: 30, windowMs: HOUR, retentionMs: DAY }),
+  incidentDraftUploadPrincipalHour: policy({ scope: 'incident-draft-upload-principal-hour', subjectKind: 'opaque', limit: 30, windowMs: HOUR, retentionMs: DAY }),
+  incidentDraftUploadPrincipalDay: policy({ scope: 'incident-draft-upload-principal-day', subjectKind: 'opaque', limit: 90, windowMs: DAY, retentionMs: 2 * DAY }),
+  incidentDraftUploadIpHour: policy({ scope: 'incident-draft-upload-ip-hour', subjectKind: 'opaque', limit: 100, windowMs: HOUR, retentionMs: DAY }),
+  incidentDraftSubmitPrincipalHour: policy({ scope: 'incident-draft-submit-principal-hour', subjectKind: 'opaque', limit: 30, windowMs: HOUR, retentionMs: DAY }),
 
   // FLOW-COMMS-01: per-sender message limits. Subjects stay opaque (never message content).
   // The channel subject is consumed only after the channel is resolved and authorized.

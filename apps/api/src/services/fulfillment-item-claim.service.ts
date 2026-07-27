@@ -1,6 +1,6 @@
 import { and, eq, inArray, ne, notInArray } from 'drizzle-orm'
 import type { CustomerRemedyPreference, ItemClaimType, StoreClaimDecision } from '@delivery/shared'
-import type { Db } from '../db/client'
+import type { Db, DbTransaction } from '../db/client'
 import {
   fulfillmentIncidents,
   fulfillmentTaskItems,
@@ -11,9 +11,18 @@ import {
   orders,
 } from '../db/schema'
 import { IncidentError } from './incident.service'
-import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
+import {
+  cancelIncidentCurrentDeadline,
+  openFulfillmentIncident,
+  scheduleIncidentStoreResponse,
+  transitionFulfillmentIncident,
+} from './fulfillment-incident.service'
 import { createRemedyFulfillmentTask } from './fulfillment-task.service'
-import { recordItemRefund } from './finance.service'
+import { enqueueIncidentRefund } from './incident-refund.service'
+import {
+  cancelTaskGeneration,
+  lockOrderFulfillmentScope,
+} from './fulfillment-generation.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 7 (part 2): post-delivery item claims, scoped to the received task.
@@ -36,12 +45,15 @@ export type OpenItemClaimInput = {
   components: readonly { fulfillmentTaskItemId: string; quantity: number }[]
   requestKey: string
   now: Date
+  storeResponseMinutes?: number
 }
 
-export async function openTaskItemClaim(db: Db, input: OpenItemClaimInput): Promise<{ incidentId: string }> {
+export async function openTaskItemClaimInTransaction(
+  tx: DbTransaction,
+  input: OpenItemClaimInput,
+): Promise<{ incidentId: string }> {
   if (input.components.length === 0) throw new IncidentError('CLAIM_COMPONENT_INVALID', 'Selecione ao menos um item', 400)
-  return db.transaction(async (tx) => {
-    const [task] = await tx.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, input.taskId)).for('update')
+  const [task] = await tx.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, input.taskId)).for('update')
     if (!task || task.customerId !== input.customerUserId) throw new IncidentError('INCIDENT_NOT_FOUND', 'Entrega não encontrada', 404)
     if (task.status !== 'DELIVERED') throw new IncidentError('INCIDENT_NOT_ALLOWED', 'A entrega ainda não foi recebida', 409)
     if (!task.claimWindowUntil || input.now.getTime() > task.claimWindowUntil.getTime()) {
@@ -91,7 +103,23 @@ export async function openTaskItemClaim(db: Db, input: OpenItemClaimInput): Prom
         unitValueCents: line.unitValueCents, componentTotalCents: line.unitValueCents * c.quantity,
       }
     }))
+    if (input.storeResponseMinutes !== undefined) {
+      await scheduleIncidentStoreResponse(tx, {
+        incidentId: incident.id,
+        dueAt: new Date(input.now.getTime() + input.storeResponseMinutes * 60_000),
+      })
+    }
     return { incidentId: incident.id }
+}
+
+export async function openTaskItemClaim(db: Db, input: OpenItemClaimInput): Promise<{ incidentId: string }> {
+  const [candidate] = await db.select({ orderId: fulfillmentTasks.orderId })
+    .from(fulfillmentTasks).where(eq(fulfillmentTasks.id, input.taskId)).limit(1)
+  if (!candidate) throw new IncidentError('INCIDENT_NOT_FOUND', 'Entrega não encontrada', 404)
+  return db.transaction(async (tx) => {
+    await tx.select({ id: orders.id }).from(orders)
+      .where(eq(orders.id, candidate.orderId)).for('update')
+    return openTaskItemClaimInTransaction(tx, input)
   })
 }
 
@@ -109,17 +137,35 @@ export async function storeDecideTaskClaim(
   db: Db,
   input: { incidentId: string; storeId: string; decision: StoreClaimDecision; now: Date },
 ): Promise<{ refundCents: number; remedyTaskId: string | null }> {
+  const [candidate] = await db.select({ orderId: fulfillmentIncidents.orderId })
+    .from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, input.incidentId)).limit(1)
+  if (!candidate) throw new IncidentError('INCIDENT_NOT_FOUND', 'Reclamação não encontrada', 404)
   return db.transaction(async (tx) => {
+    await tx.select({ id: orders.id }).from(orders)
+      .where(eq(orders.id, candidate.orderId)).for('update')
     const { incident, claim } = await loadOpenClaim(tx, input.incidentId, input.storeId)
+    await cancelIncidentCurrentDeadline(tx, incident.id, input.now)
     const components = await tx.select().from(incidentItemClaimComponents).where(eq(incidentItemClaimComponents.claimId, claim.id))
+    if (claim.decision) {
+      if (claim.decision !== input.decision) {
+        throw new IncidentError('INCIDENT_STATE_CHANGED', 'A decisão da Store já foi registrada', 409)
+      }
+      const [existingRemedy] = await tx.select({ remedyTaskId: incidentRemedies.remedyTaskId })
+        .from(incidentRemedies).where(eq(incidentRemedies.incidentId, incident.id)).limit(1)
+      return { refundCents: claim.refundCents ?? 0, remedyTaskId: existingRemedy?.remedyTaskId ?? null }
+    }
     let refundCents = 0
     let remedyTaskId: string | null = null
 
     if (input.decision === 'REFUND_EXACT') {
       refundCents = components.reduce((s, c) => s + c.componentTotalCents, 0)
-      await recordItemRefund(tx, { incidentId: incident.id, orderId: incident.orderId, storeId: incident.storeId, amountCents: refundCents, taskId: claim.taskId })
+      await enqueueIncidentRefund(tx, {
+        incidentId: incident.id,
+        amountCents: refundCents,
+        taskId: claim.taskId,
+        now: input.now,
+      })
       await tx.update(incidentItemClaims).set({ decision: 'REFUND_EXACT', refundCents }).where(eq(incidentItemClaims.id, claim.id))
-      await closeFulfillmentIncident(tx, incident.id, { outcome: 'REFUND_ISSUED' })
     } else if (input.decision === 'START_CORRECTION') {
       const [order] = await tx.select().from(orders).where(eq(orders.id, incident.orderId)).limit(1)
       const lines = await tx.select().from(fulfillmentTaskItems)
@@ -137,9 +183,17 @@ export async function storeDecideTaskClaim(
       })
       // The claim stays open until the correction is delivered (job failure never closes it).
       await tx.update(incidentItemClaims).set({ decision: 'START_CORRECTION' }).where(eq(incidentItemClaims.id, claim.id))
+      await transitionFulfillmentIncident(tx, incident.id, {
+        state: 'IN_CORRECTION',
+        holdsStoreProceeds: true,
+      })
     } else {
       // CONTEST: Store disputes; goes to support/ADMIN. Claim stays open.
       await tx.update(incidentItemClaims).set({ decision: 'CONTEST' }).where(eq(incidentItemClaims.id, claim.id))
+      await transitionFulfillmentIncident(tx, incident.id, {
+        state: 'AWAITING_ADMIN',
+        holdsStoreProceeds: true,
+      })
     }
     return { refundCents, remedyTaskId }
   })
@@ -153,7 +207,15 @@ export async function customerContestTaskClaim(
   db: Db,
   input: { incidentId: string; customerUserId: string; now: Date },
 ): Promise<void> {
+  const [candidate] = await db.select({ orderId: fulfillmentIncidents.orderId })
+    .from(fulfillmentIncidents)
+    .where(eq(fulfillmentIncidents.id, input.incidentId))
+    .limit(1)
+  if (!candidate) throw new IncidentError('INCIDENT_NOT_FOUND', 'Reclamação não encontrada', 404)
   return db.transaction(async (tx) => {
+    // Core aggregate locks must precede the incident envelope. This also locks every
+    // commercial order that may share a live corrective job with this order.
+    await lockOrderFulfillmentScope(tx, candidate.orderId)
     const [incident] = await tx.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
     if (!incident || incident.family !== 'ITEM_CLAIM' || incident.customerId !== input.customerUserId) {
       throw new IncidentError('INCIDENT_NOT_FOUND', 'Reclamação não encontrada', 404)
@@ -163,13 +225,24 @@ export async function customerContestTaskClaim(
     if (!claim || claim.decision == null) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Ainda não há decisão para contestar', 409)
     if (claim.disputedAt) return // idempotent
 
-    // Cancel a correction remedy that has not been picked up yet (still reversible).
+    // Cancel a correction remedy that has not been picked up yet through the generation kernel.
     const remedies = await tx.select({ remedyTaskId: incidentRemedies.remedyTaskId }).from(incidentRemedies).where(eq(incidentRemedies.incidentId, input.incidentId))
     for (const { remedyTaskId } of remedies) {
-      await tx.update(fulfillmentTasks)
-        .set({ status: 'CANCELLED', closedAt: input.now })
-        .where(and(eq(fulfillmentTasks.id, remedyTaskId), eq(fulfillmentTasks.status, 'READY')))
+      const [task] = await tx.select({ status: fulfillmentTasks.status })
+        .from(fulfillmentTasks).where(eq(fulfillmentTasks.id, remedyTaskId)).limit(1)
+      if (task?.status === 'READY') await cancelTaskGeneration(tx, { taskId: remedyTaskId, now: input.now })
+      else if (task?.status === 'ACTIVE' || task?.status === 'AWAITING_RETURN') {
+        throw new IncidentError(
+          'INCIDENT_NOT_ALLOWED',
+          'A correção já foi coletada; a contestação exige operação compensatória',
+          409,
+        )
+      }
     }
     await tx.update(incidentItemClaims).set({ disputedAt: input.now }).where(eq(incidentItemClaims.id, claim.id))
+    await transitionFulfillmentIncident(tx, incident.id, {
+      state: 'AWAITING_ADMIN',
+      holdsStoreProceeds: true,
+    })
   })
 }
