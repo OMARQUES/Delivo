@@ -131,9 +131,17 @@ function checkout(overrides: Record<string, unknown> = {}) {
 }
 
 function req(path: string, init: RequestInit = {}, t = customerToken) {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${t}`,
+    ...(init.headers as Record<string, string>),
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(init.method ?? 'GET') && !headers['Idempotency-Key']) {
+    headers['Idempotency-Key'] = crypto.randomUUID()
+  }
   return app.request(path, {
     ...init,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}`, ...(init.headers as Record<string, string>) },
+    headers,
   }, env)
 }
 
@@ -488,6 +496,8 @@ describe('GET /orders + /orders/:id', () => {
   it('customer tracking shows driver first name once assigned', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'ACCEPTED', customerId)
+    await storeUpdateOrderStatus(testDb, storeId, o.id, 'PREPARING', customerId)
+    await storeUpdateOrderStatus(testDb, storeId, o.id, 'READY', customerId)
     await requestDriver(testDb, storeId, o.id)
     await assignOrderToDriver(testDb, o.id, driverUserId)
     const detail = await req(`/orders/${o.id}`)
@@ -622,4 +632,3 @@ describe('ORDER-HANDOFF-02 customer code visibility', () => {
     expect(noSecret.status).toBe(503)
   })
 })
-

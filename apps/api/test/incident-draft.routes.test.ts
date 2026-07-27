@@ -205,7 +205,10 @@ describe('incident draft routes', () => {
 
     const denied = await request(`/incident-drafts/${id}/evidence/1`, f.otherToken, {
       method: 'PUT',
-      headers: { 'Content-Type': 'image/jpeg' },
+      headers: {
+        'Content-Type': 'image/jpeg',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
       body: throwingBody(),
       // Required by Node fetch for streaming request bodies.
       duplex: 'half',
@@ -214,7 +217,10 @@ describe('incident draft routes', () => {
 
     const spoofed = await request(`/incident-drafts/${id}/evidence/1`, f.token, {
       method: 'PUT',
-      headers: { 'Content-Type': 'image/jpeg' },
+      headers: {
+        'Content-Type': 'image/jpeg',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
       body: PNG,
     })
     expect(spoofed.status).toBe(400)
@@ -227,7 +233,10 @@ describe('incident draft routes', () => {
     const { id } = await created.json() as { id: string }
     const uploaded = await request(`/incident-drafts/${id}/evidence/1`, f.token, {
       method: 'PUT',
-      headers: { 'Content-Type': 'image/jpeg' },
+      headers: {
+        'Content-Type': 'image/jpeg',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
       body: JPEG,
     })
     expect(uploaded.status).toBe(201)
@@ -270,6 +279,7 @@ describe('incident draft routes', () => {
       headers: {
         Authorization: `Bearer ${f.token}`,
         'Content-Type': 'image/jpeg',
+        'Idempotency-Key': crypto.randomUUID(),
       },
       body: JPEG,
     }, {
@@ -281,5 +291,62 @@ describe('incident draft routes', () => {
     expect(evidenceDelete).toHaveBeenCalledTimes(1)
     const rows = await testDb.select().from(incidentEvidence).where(eq(incidentEvidence.draftId, id))
     expect(rows).toHaveLength(1)
+  })
+
+  it('resumes an evidence upload with one immutable object and replays its exact descriptor', async () => {
+    const f = await setup()
+    const created = await createDraft(f)
+    const { id } = await created.json() as { id: string }
+    const key = crypto.randomUUID()
+    const upload = () => request(`/incident-drafts/${id}/evidence/1`, f.token, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'image/jpeg',
+        'Idempotency-Key': key,
+      },
+      body: JPEG,
+    })
+
+    const first = await upload()
+    const firstBody = await first.text()
+    const second = await upload()
+
+    expect(first.status).toBe(201)
+    expect(second.status).toBe(201)
+    expect(second.headers.get('Idempotency-Replayed')).toBe('true')
+    expect(await second.text()).toBe(firstBody)
+    expect(evidencePut).toHaveBeenCalledTimes(1)
+    expect(evidenceDelete).not.toHaveBeenCalled()
+    const rows = await testDb.select().from(incidentEvidence).where(eq(incidentEvidence.draftId, id))
+    expect(rows).toHaveLength(1)
+  })
+
+  it('rejects reusing an evidence upload key for different canonical bytes', async () => {
+    const f = await setup()
+    const created = await createDraft(f)
+    const { id } = await created.json() as { id: string }
+    const key = crypto.randomUUID()
+    const headers = {
+      'Content-Type': 'image/jpeg',
+      'Idempotency-Key': key,
+    }
+    expect((await request(`/incident-drafts/${id}/evidence/1`, f.token, {
+      method: 'PUT',
+      headers,
+      body: JPEG,
+    })).status).toBe(201)
+
+    const alteredOutput = new Uint8Array([...FAKE_WEBP_OUTPUT, 0])
+    const changed = await app.request(`/incident-drafts/${id}/evidence/1`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${f.token}`,
+        ...headers,
+      },
+      body: JPEG,
+    }, { ...env, IMAGES: fakeImages({ output: alteredOutput }) })
+
+    expect(changed.status).toBe(409)
+    expect(evidencePut).toHaveBeenCalledTimes(1)
   })
 })

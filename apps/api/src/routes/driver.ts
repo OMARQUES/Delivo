@@ -69,11 +69,21 @@ import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
 import { readLimitedArrayBuffer } from '../security/request-body'
 import { requireIdempotencyKey } from '../security/idempotency-key'
+import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
 import { scheduleDuePush } from '../push/schedule'
 
 export const driverRoutes = createRouter()
 
 driverRoutes.use('/driver/*', authMiddleware, requireRole('DRIVER'))
+driverRoutes.use('/driver/*', fulfillmentCommandMiddleware((path) =>
+  /^\/driver\/delivery-jobs\/(?:[^/]+\/(?:accept|release|refuse|arrive-store|collect|cannot-continue|arrive-source)|pickup-qr)$/.test(path)
+  || /^\/driver\/fulfillment-tasks\/[^/]+\/(?:arrive-destination|deliver|delivery-attempt|unsafe|incident-drafts)$/.test(path)
+  || /^\/driver\/incidents\/[^/]+\/(?:resume|fail)$/.test(path)
+  || /^\/driver\/return-obligations\/[^/]+\/declare$/.test(path)
+  || /^\/driver\/rescue-transfers\/[^/]+\/(?:proof|complete|source-unavailable)$/.test(path)
+  || /^\/driver\/address-changes\/[^/]+\/(?:accept|refuse)$/.test(path)
+  || /^\/driver\/offers\/[^/]+\/(?:accept|dismiss)$/.test(path),
+))
 driverRoutes.use('/driver/*', async (c, next) => {
   await next()
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)

@@ -90,10 +90,43 @@ describe('driver api errors', () => {
     await api('/mutation', { method: 'POST' })
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    for (const [, init] of fetchMock.mock.calls as unknown as Array<[string, RequestInit]>) {
+    const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>
+    const keys = calls.map(([, init]) => new Headers(init.headers).get('Idempotency-Key'))
+    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/)
+    expect(keys[1]).toBe(keys[0])
+    for (const [, init] of calls) {
       expect(init.body).toBe(JSON.stringify({}))
       expect(new Headers(init.headers).get('Content-Type')).toBe('application/json')
     }
+  })
+
+  it('keeps a mutation key after network failure and rotates it after success', async () => {
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(api('/mutation', { method: 'POST', body: '{"value":1}' })).rejects.toThrow()
+    await api('/mutation', { method: 'POST', body: '{"value":1}' })
+    await api('/mutation', { method: 'POST', body: '{"value":1}' })
+
+    const keys = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)
+      .map(([, init]) => new Headers(init.headers).get('Idempotency-Key'))
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[1])
+  })
+
+  it('fingerprints upload bytes instead of trusting mutable file metadata', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const metadata = { type: 'image/jpeg', lastModified: 1 }
+    await api('/upload', { method: 'PUT', body: new File(['aa'], 'photo.jpg', metadata) })
+    await api('/upload', { method: 'PUT', body: new File(['bb'], 'photo.jpg', metadata) })
+
+    const keys = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)
+      .map(([, init]) => new Headers(init.headers).get('Idempotency-Key'))
+    expect(keys[1]).not.toBe(keys[0])
   })
 
   it('preserves stable code and Retry-After metadata', async () => {

@@ -40,6 +40,7 @@ export type CancelOrderInput = {
   reasonCode: CancellationCode
   expectedPolicy: 'CUSTOMER_DIRECT' | 'STORE_DECISION' | 'SYSTEM_TIMEOUT' | 'PAYMENT' | 'AMENDMENT'
   confirmInTransitCancellation?: boolean
+  reasonNote?: string
   requestId: string
   now: Date
 }
@@ -67,6 +68,16 @@ function reasonText(code: CancellationCode): string {
     PAYMENT_EXPIRED: 'Pagamento não confirmado a tempo', PAYMENT_REJECTED: 'Pagamento não aprovado',
     AMENDMENT_REJECTED: 'Cliente recusou a alteração proposta',
   }[code]
+}
+
+function persistedReason(input: CancelOrderInput): string {
+  if (input.reasonNote === undefined) return reasonText(input.reasonCode)
+  if (input.actor.role !== 'STORE' || input.reasonCode !== 'STORE_DECISION') {
+    throw new OrderError('Motivo detalhado não permitido para este cancelamento', 400)
+  }
+  const note = input.reasonNote.trim()
+  if (note.length < 1 || note.length > 280) throw new OrderError('Motivo de cancelamento inválido', 400)
+  return note
 }
 
 async function recipients(tx: DbTransaction, order: typeof orders.$inferSelect) {
@@ -140,7 +151,7 @@ async function cancelWithCanonicalLocks(
 
   const [cancelled] = await tx.update(orders).set({
     status: 'CANCELLED', cancellationCode: input.reasonCode, cancelledAt: input.now,
-    cancelReason: reasonText(input.reasonCode), batchId: null, cancelRequestedAt: null,
+    cancelReason: persistedReason(input), batchId: null, cancelRequestedAt: null,
     cancelRequestNote: null, updatedAt: input.now,
   }).where(and(eq(orders.id, order.id), eq(orders.status, order.status))).returning()
   if (!cancelled) throw new OrderError('Pedido mudou de estado — recarregue', 409)

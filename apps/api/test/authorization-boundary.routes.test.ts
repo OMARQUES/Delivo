@@ -37,6 +37,9 @@ function storeInput(n: string): StoreFixtureInput {
 
 function req(path: string, token: string | null, init: RequestInit = {}) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init.headers as Record<string, string>) }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(init.method ?? 'GET') && !headers['Idempotency-Key']) {
+    headers['Idempotency-Key'] = crypto.randomUUID()
+  }
   if (token) headers.Authorization = `Bearer ${token}`
   return app.request(path, { ...init, headers }, env)
 }

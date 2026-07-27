@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { eq } from 'drizzle-orm'
 import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
 } from './helpers/test-db'
 import {
   customerAddresses, deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
+  deliveryLocationProofs,
   fulfillmentAddressChangeRequests, fulfillmentAddressChangeTasks, fulfillmentIncidents, fulfillmentTasks,
-  orders, returnObligations,
+  orders, rescueTransfers, returnObligations,
 } from '../src/db/schema'
 import { listDriverActiveOperations } from '../src/services/driver-operations-view.service'
 
@@ -108,5 +110,81 @@ describe('listDriverActiveOperations', () => {
     const ops = await listDriverActiveOperations(testDb, driverId)
     expect(ops.returns).toHaveLength(1)
     expect(ops.returns[0]).toMatchObject({ taskId: t.taskId, status: 'OPEN', storeName: 'Loja', totalPayCents: 300 })
+  })
+
+  it('projects the authorized rescue acquisition and the source proof card without leaking it elsewhere', async () => {
+    const t = await activeTask('ACTIVE')
+    const [sourceJob] = await testDb.insert(deliveryJobs).values({
+      storeId,
+      status: 'FAILED',
+      target: 'GENERAL',
+      closedAt: new Date(),
+    }).returning()
+    const [sourceAssignment] = await testDb.insert(deliveryAssignments).values({
+      jobId: sourceJob!.id,
+      driverUserId: otherDriver,
+      status: 'ACTIVE',
+      assignmentMode: 'GENERAL_POOL',
+      pickupConfirmationModeSnapshot: 'CLICK',
+    }).returning()
+    await testDb.update(deliveryJobs).set({
+      pickupSource: 'DRIVER',
+      sourceDriverUserId: otherDriver,
+      predecessorJobId: sourceJob!.id,
+      status: 'ASSIGNED',
+    }).where(eq(deliveryJobs.id, t.jobId))
+    const [incident] = await testDb.insert(fulfillmentIncidents).values({
+      orderId: t.orderId,
+      affectedTaskId: t.taskId,
+      affectedAssignmentId: sourceAssignment!.id,
+      storeId,
+      customerId,
+      family: 'ASSIGNMENT_INTERRUPTION',
+      type: 'DRIVER_CANNOT_CONTINUE',
+      originRole: 'DRIVER',
+      originUserId: otherDriver,
+      visibility: 'INTERNAL',
+      conflictKey: `RESCUE:${t.taskId}`,
+    }).returning()
+    const [proof] = await testDb.insert(deliveryLocationProofs).values({
+      purpose: 'RESCUE_OPEN',
+      actorUserId: otherDriver,
+      orderId: t.orderId,
+      lat: -23.45,
+      lng: -46.55,
+      accuracyM: 10,
+      sampleTimestamp: new Date(),
+      accepted: true,
+    }).returning()
+    const [transfer] = await testDb.insert(rescueTransfers).values({
+      incidentId: incident!.id,
+      storeId,
+      interruptedJobId: sourceJob!.id,
+      sourceAssignmentId: sourceAssignment!.id,
+      sourceDriverUserId: otherDriver,
+      successorJobId: t.jobId,
+      rescuerAssignmentId: t.assignmentId,
+      sourceLocationProofId: proof!.id,
+      status: 'ASSIGNED',
+      businessKey: `rescue:${incident!.id}`,
+    }).returning()
+
+    const rescuer = await listDriverActiveOperations(testDb, driverId)
+    expect(rescuer.active[0]!.rescue).toEqual({
+      transferId: transfer!.id,
+      status: 'ASSIGNED',
+      pickupPoint: { lat: -23.45, lng: -46.55 },
+      sourceUnavailableAfter: null,
+    })
+    expect(rescuer.rescueSources).toHaveLength(0)
+
+    const source = await listDriverActiveOperations(testDb, otherDriver)
+    expect(source.active).toHaveLength(0)
+    expect(source.rescueSources[0]).toMatchObject({
+      transferId: transfer!.id,
+      status: 'ASSIGNED',
+      taskCount: 1,
+      storeName: 'Loja',
+    })
   })
 })

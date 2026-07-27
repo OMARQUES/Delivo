@@ -96,8 +96,16 @@ async function failedOrder(forStoreId: string = storeId) {
 }
 
 function req(path: string, init: RequestInit, token: string) {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(init.headers as Record<string, string>),
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(init.method ?? 'GET') && !headers['Idempotency-Key']) {
+    headers['Idempotency-Key'] = crypto.randomUUID()
+  }
+  headers.Authorization = `Bearer ${token}`
   return app.request(path, {
-    ...init, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init.headers as Record<string, string>) },
+    ...init, headers,
   }, env)
 }
 

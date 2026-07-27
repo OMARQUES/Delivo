@@ -29,6 +29,7 @@ let customerId: string
 let customerToken: string
 let adminToken: string
 let orderId: string
+let conversationId: string
 
 beforeAll(migrateTestDb)
 beforeEach(async () => {
@@ -42,12 +43,18 @@ beforeEach(async () => {
     subtotalCents: 3000, deliveryFeeCents: 500, totalCents: 3500, idempotencyKey: uuid(),
   }).returning()
   orderId = order!.id
-  await testDb.insert(orderConversations).values({ orderId, kind: 'CUSTOMER_STORE' })
+  const [conversation] = await testDb.insert(orderConversations)
+    .values({ orderId, kind: 'CUSTOMER_STORE' })
+    .returning({ id: orderConversations.id })
+  conversationId = conversation!.id
 })
 afterAll(closeTestDb)
 
 function req(path: string, init: RequestInit = {}, token?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init.headers as Record<string, string>) }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(init.method ?? 'GET') && !headers['Idempotency-Key']) {
+    headers['Idempotency-Key'] = crypto.randomUUID()
+  }
   if (token) headers.Authorization = `Bearer ${token}`
   return app.request(path, { ...init, headers }, env)
 }
@@ -65,40 +72,46 @@ describe('participant channel routes', () => {
     expect(body.map((c) => c.kind)).toEqual(['CUSTOMER_STORE'])
   })
 
-  it('sends (201), replays idempotently (200), and conflicts on a changed body (409)', async () => {
-    const key = uuid()
-    const send = (text: string) => req(`${chanBase()}/CUSTOMER_STORE/messages`, { method: 'POST', body: JSON.stringify({ clientMessageId: key, text }) }, customerToken)
+  it('replays the exact HTTP result and conflicts when the same command key changes body', async () => {
+    const messageKey = uuid()
+    const commandKey = uuid()
+    const send = (text: string) => req(`${chanBase()}/${conversationId}/messages`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': commandKey },
+      body: JSON.stringify({ clientMessageId: messageKey, text }),
+    }, customerToken)
     const first = await send('olá loja')
     expect(first.status).toBe(201)
     const replay = await send('olá loja')
-    expect(replay.status).toBe(200)
+    expect(replay.status).toBe(201)
+    expect(replay.headers.get('Idempotency-Replayed')).toBe('true')
     const conflict = await send('conteúdo diferente')
     expect(conflict.status).toBe(409)
   })
 
   it('rejects an invalid body with the unified envelope', async () => {
-    const res = await req(`${chanBase()}/CUSTOMER_STORE/messages`, { method: 'POST', body: JSON.stringify({ clientMessageId: 'not-a-uuid', text: '' }) }, customerToken)
+    const res = await req(`${chanBase()}/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ clientMessageId: 'not-a-uuid', text: '' }) }, customerToken)
     expect(res.status).toBe(400)
     expect(await res.json()).toHaveProperty('error')
   })
 
   it('marks read with 204', async () => {
-    const send = await req(`${chanBase()}/CUSTOMER_STORE/messages`, { method: 'POST', body: JSON.stringify({ clientMessageId: uuid(), text: 'oi' }) }, customerToken)
+    const send = await req(`${chanBase()}/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ clientMessageId: uuid(), text: 'oi' }) }, customerToken)
     const message = (await send.json()) as { id: string }
-    const read = await req(`${chanBase()}/CUSTOMER_STORE/read`, { method: 'POST', body: JSON.stringify({ messageId: message.id }) }, customerToken)
+    const read = await req(`${chanBase()}/${conversationId}/read`, { method: 'POST', body: JSON.stringify({ messageId: message.id }) }, customerToken)
     expect(read.status).toBe(204)
   })
 
   it('opens an escalation (201) and conflicts on a second open (409) without leaking the description', async () => {
-    const first = await req(`${chanBase()}/CUSTOMER_STORE/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId: uuid(), reason: 'ORDER_DELAY', description: DESC }) }, customerToken)
+    const first = await req(`${chanBase()}/${conversationId}/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId: uuid(), reason: 'ORDER_DELAY', description: DESC }) }, customerToken)
     expect(first.status).toBe(201)
-    const second = await req(`${chanBase()}/CUSTOMER_STORE/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId: uuid(), reason: 'OTHER', description: DESC }) }, customerToken)
+    const second = await req(`${chanBase()}/${conversationId}/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId: uuid(), reason: 'OTHER', description: DESC }) }, customerToken)
     expect(second.status).toBe(409)
     expect(JSON.stringify(await second.json())).not.toContain(DESC)
   })
 
   it('charges an escalation description against message and escalation budgets', async () => {
-    const res = await req(`${chanBase()}/CUSTOMER_STORE/escalations`, {
+    const res = await req(`${chanBase()}/${conversationId}/escalations`, {
       method: 'POST',
       body: JSON.stringify({ clientRequestId: uuid(), reason: 'ORDER_DELAY', description: DESC }),
     }, customerToken)
@@ -121,14 +134,14 @@ describe('participant channel routes', () => {
   it('returns 404 for a cross-tenant order channel without revealing existence', async () => {
     const otherToken = await createTestSession({ sub: uuid(), role: 'CUSTOMER', name: 'Zoe' }, env.JWT_SECRET)
     expect((await req(chanBase(), {}, otherToken)).status).toBe(200) // empty list, not an error
-    const hist = await req(`${chanBase()}/CUSTOMER_STORE/messages`, {}, otherToken)
+    const hist = await req(`${chanBase()}/${conversationId}/messages`, {}, otherToken)
     expect(hist.status).toBe(404)
   })
 })
 
 describe('ADMIN support routes', () => {
   async function openEscalation() {
-    const res = await req(`${chanBase()}/CUSTOMER_STORE/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId: uuid(), reason: 'ORDER_DELAY', description: DESC }) }, customerToken)
+    const res = await req(`${chanBase()}/${conversationId}/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId: uuid(), reason: 'ORDER_DELAY', description: DESC }) }, customerToken)
     return (await res.json()) as { escalationId: string }
   }
 

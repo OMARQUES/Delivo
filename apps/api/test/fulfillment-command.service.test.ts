@@ -57,6 +57,9 @@ describe('fulfillment command receipts', () => {
       return completeFulfillmentCommand(tx, claim.receiptId, {
         resultCode: 'RETURN_OPENED',
         resultResourceId: 'return-1',
+        httpStatus: 200,
+        resultBody: '{"result":"RETURN_OPENED"}',
+        resultContentType: 'application/json',
       })
     })
 
@@ -72,6 +75,9 @@ describe('fulfillment command receipts', () => {
       kind: 'REPLAY',
       resultCode: 'RETURN_OPENED',
       resultResourceId: 'return-1',
+      httpStatus: 200,
+      resultBody: '{"result":"RETURN_OPENED"}',
+      resultContentType: 'application/json',
     })
   })
 
@@ -92,7 +98,13 @@ describe('fulfillment command receipts', () => {
         inputHash: await hashFulfillmentCommandInput({ recoveryMode: 'RETURN_TO_STORE' }),
       })
       if (claim.kind !== 'CLAIMED') throw new Error('expected command claim')
-      await completeFulfillmentCommand(tx, claim.receiptId, { resultCode: 'RETURN_OPENED', resultResourceId: null })
+      await completeFulfillmentCommand(tx, claim.receiptId, {
+        resultCode: 'RETURN_OPENED',
+        resultResourceId: null,
+        httpStatus: 204,
+        resultBody: '',
+        resultContentType: null,
+      })
     })
 
     await expect(testDb.transaction((tx) => claimFulfillmentCommand(tx, {

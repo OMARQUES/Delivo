@@ -6,12 +6,19 @@ import {
   deliveryJobs,
   fulfillmentIncidentEvents,
   fulfillmentIncidents,
+  incidentCargoDamage,
+  incidentItemClaims,
+  incidentRefundRemedies,
+  incidentRemedies,
+  orders,
   stores,
   users,
 } from '../db/schema'
-import type { IncidentFamily, IncidentOutcome } from '@delivery/shared'
+import type { IncidentFamily } from '@delivery/shared'
 import { IncidentError } from './incident.service'
 import { closeFulfillmentIncident, recordFulfillmentIncidentEvent } from './fulfillment-incident.service'
+import { storeResolveTaskCargoDamage } from './cargo-damage.service'
+import { storeDecideTaskClaim } from './fulfillment-item-claim.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 10: the ADMIN queue over the unified incident envelope.
@@ -26,6 +33,7 @@ export type AdminIncidentRow = {
   family: string
   type: string
   visibility: string
+  state: string
   orderId: string
   storeId: string
   storeName: string
@@ -55,6 +63,7 @@ export async function listAdminFulfillmentIncidents(db: Db, input: ListAdminInci
       family: fulfillmentIncidents.family,
       type: fulfillmentIncidents.type,
       visibility: fulfillmentIncidents.visibility,
+      state: fulfillmentIncidents.state,
       orderId: fulfillmentIncidents.orderId,
       storeId: fulfillmentIncidents.storeId,
       storeName: stores.name,
@@ -90,6 +99,13 @@ export type AdminIncidentDetail = {
   events: { code: string; actorRole: string; createdAt: string }[]
   /** Who currently holds the affected task, when there is an active assignment. */
   holder: { assignmentId: string; driverUserId: string; driverName: string; jobId: string } | null
+  permittedCommands: Array<
+    | 'ITEM_CLAIM_REFUND'
+    | 'ITEM_CLAIM_CORRECTION'
+    | 'ITEM_CLAIM_DENY'
+    | 'CARGO_DAMAGE_REFUND'
+    | 'CARGO_DAMAGE_REPLACEMENT'
+  >
 }
 
 export async function getAdminFulfillmentIncident(db: Db, incidentId: string): Promise<AdminIncidentDetail> {
@@ -99,6 +115,7 @@ export async function getAdminFulfillmentIncident(db: Db, incidentId: string): P
       family: fulfillmentIncidents.family,
       type: fulfillmentIncidents.type,
       visibility: fulfillmentIncidents.visibility,
+      state: fulfillmentIncidents.state,
       orderId: fulfillmentIncidents.orderId,
       storeId: fulfillmentIncidents.storeId,
       storeName: stores.name,
@@ -145,6 +162,40 @@ export async function getAdminFulfillmentIncident(db: Db, incidentId: string): P
     holder = h ?? null
   }
 
+  const permittedCommands: AdminIncidentDetail['permittedCommands'] = []
+  if (!row.closedAt && row.state === 'AWAITING_ADMIN' && row.family === 'ITEM_CLAIM') {
+    const [claim, refund, activeRemedy] = await Promise.all([
+      db.select({ id: incidentItemClaims.id }).from(incidentItemClaims)
+        .where(eq(incidentItemClaims.incidentId, row.id)).limit(1),
+      db.select({ id: incidentRefundRemedies.id }).from(incidentRefundRemedies)
+        .where(eq(incidentRefundRemedies.incidentId, row.id)).limit(1),
+      db.select({ id: incidentRemedies.id }).from(incidentRemedies)
+        .where(and(
+          eq(incidentRemedies.incidentId, row.id),
+          isNull(incidentRemedies.supersededAt),
+        )).limit(1),
+    ])
+    if (claim[0] && !refund[0] && !activeRemedy[0]) {
+      permittedCommands.push(
+        'ITEM_CLAIM_REFUND',
+        'ITEM_CLAIM_CORRECTION',
+        'ITEM_CLAIM_DENY',
+      )
+    }
+  } else if (!row.closedAt && row.state === 'AWAITING_ADMIN' && row.family === 'CARGO_DAMAGE') {
+    const [damage, refund] = await Promise.all([
+      db.select({ resolution: incidentCargoDamage.resolution }).from(incidentCargoDamage)
+        .where(eq(incidentCargoDamage.incidentId, row.id)).limit(1),
+      db.select({ id: incidentRefundRemedies.id }).from(incidentRefundRemedies)
+        .where(eq(incidentRefundRemedies.incidentId, row.id)).limit(1),
+    ])
+    if (damage[0] && !refund[0] && (
+      damage[0].resolution === null || damage[0].resolution === 'CONTEST'
+    )) {
+      permittedCommands.push('CARGO_DAMAGE_REFUND', 'CARGO_DAMAGE_REPLACEMENT')
+    }
+  }
+
   return {
     incident: {
       ...row,
@@ -154,50 +205,130 @@ export async function getAdminFulfillmentIncident(db: Db, incidentId: string): P
     },
     events: events.map((e) => ({ code: e.code, actorRole: e.actorRole, createdAt: e.createdAt.toISOString() })),
     holder,
+    permittedCommands,
   }
 }
 
-/**
- * Outcomes ADMIN may record directly.
- *
- * An outcome is a claim about what happened. REFUND_ISSUED, REDELIVERED, RETURNED and RESCUED
- * assert a financial or physical effect that only the corresponding flow can actually produce
- * (a provider refund, a remedy task delivered, a return confirmed, a rescue completed). Letting
- * the admin stamp them here would record a settlement that never occurred, so the queue is limited
- * to genuinely administrative closures.
- */
-const ADMIN_CLOSEABLE_OUTCOMES = ['ADMIN_RESOLVED', 'NO_REFUND', 'RESPONSIBILITY_RECORDED'] as const
-
-/** Admin last word: close an open incident with an explicit outcome, audited on the envelope. */
-export async function adminResolveFulfillmentIncident(
+export async function adminResolveItemClaim(
   db: Db,
-  input: { incidentId: string; adminUserId: string; outcome: IncidentOutcome; note?: string | null; requestId: string },
-): Promise<{ id: string; outcome: string | null }> {
+  input: {
+    incidentId: string
+    adminUserId: string
+    action: 'REFUND' | 'CORRECTION' | 'DENY'
+    note?: string | null
+    requestKey: string
+    now: Date
+  },
+): Promise<{ id?: string; outcome?: string | null; refundCents?: number; remedyTaskId?: string | null }> {
+  const [candidate] = await db.select({
+    family: fulfillmentIncidents.family,
+    storeId: fulfillmentIncidents.storeId,
+  }).from(fulfillmentIncidents)
+    .where(eq(fulfillmentIncidents.id, input.incidentId))
+    .limit(1)
+  if (!candidate || candidate.family !== 'ITEM_CLAIM') {
+    throw new IncidentError('INCIDENT_NOT_FOUND', 'Reclamação não encontrada', 404)
+  }
+  if (input.action !== 'DENY') {
+    return storeDecideTaskClaim(db, {
+      incidentId: input.incidentId,
+      storeId: candidate.storeId,
+      decision: input.action === 'REFUND' ? 'REFUND_EXACT' : 'START_CORRECTION',
+      actorRole: 'ADMIN',
+      actorUserId: input.adminUserId,
+      requestKey: input.requestKey,
+      note: input.note,
+      now: input.now,
+    })
+  }
+
   return db.transaction(async (tx) => {
+    const [lockCandidate] = await tx.select({ orderId: fulfillmentIncidents.orderId })
+      .from(fulfillmentIncidents)
+      .where(eq(fulfillmentIncidents.id, input.incidentId))
+      .limit(1)
+    if (!lockCandidate) throw new IncidentError('INCIDENT_NOT_FOUND', 'Reclamação não encontrada', 404)
+    await tx.select({ id: orders.id }).from(orders)
+      .where(eq(orders.id, lockCandidate.orderId))
+      .for('update')
     const [incident] = await tx.select().from(fulfillmentIncidents)
       .where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
-    if (!incident) throw new IncidentError('INCIDENT_NOT_FOUND', 'Incidente não encontrado', 404)
+    if (!incident || incident.family !== 'ITEM_CLAIM') {
+      throw new IncidentError('INCIDENT_NOT_FOUND', 'Reclamação não encontrada', 404)
+    }
     if (incident.closedAt) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente já resolvido', 409)
-    if (!(ADMIN_CLOSEABLE_OUTCOMES as readonly string[]).includes(input.outcome)) {
+    if (incident.state !== 'AWAITING_ADMIN') {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Reclamação ainda não está na fila do ADMIN', 409)
+    }
+    const [claim] = await tx.select({ id: incidentItemClaims.id })
+      .from(incidentItemClaims)
+      .where(eq(incidentItemClaims.incidentId, incident.id))
+      .limit(1)
+    if (!claim) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reclamação sem dados', 409)
+    const [refund] = await tx.select({ id: incidentRefundRemedies.id })
+      .from(incidentRefundRemedies)
+      .where(eq(incidentRefundRemedies.incidentId, incident.id))
+      .limit(1)
+    const [activeRemedy] = await tx.select({ id: incidentRemedies.id })
+      .from(incidentRemedies)
+      .where(and(
+        eq(incidentRemedies.incidentId, incident.id),
+        isNull(incidentRemedies.supersededAt),
+      ))
+      .limit(1)
+    if (refund || activeRemedy) {
       throw new IncidentError(
         'INCIDENT_NOT_ALLOWED',
-        'Este desfecho precisa ser produzido pelo fluxo correspondente, não registrado pelo ADMIN',
-        400,
+        'Já existe um efeito financeiro ou físico; use uma operação compensatória',
+        409,
       )
     }
-
     await recordFulfillmentIncidentEvent(tx, {
       incidentId: incident.id, orderId: incident.orderId, actorRole: 'ADMIN', actorUserId: input.adminUserId,
-      code: 'ADMIN_RESOLVED', requestKey: input.requestId,
+      code: 'ADMIN_CLAIM_DENIED', requestKey: input.requestKey,
     })
-    // The private note is bounded narrative; never surfaced to counterparties.
     if (input.note) {
       await tx.update(fulfillmentIncidents)
         .set({ privateNote: input.note.slice(0, 1000) })
         .where(eq(fulfillmentIncidents.id, incident.id))
     }
-    const row = await closeFulfillmentIncident(tx, incident.id, { outcome: input.outcome })
+    const row = await closeFulfillmentIncident(tx, incident.id, {
+      outcome: 'NO_REFUND',
+      now: input.now,
+    })
     return { id: row.id, outcome: row.outcome }
+  })
+}
+
+export async function adminResolveCargoDamage(
+  db: Db,
+  input: {
+    incidentId: string
+    adminUserId: string
+    action: 'REFUND' | 'REPLACEMENT'
+    note?: string | null
+    requestKey: string
+    now: Date
+  },
+): Promise<{ replacementTaskId: string | null; refundCents: number }> {
+  const [candidate] = await db.select({
+    family: fulfillmentIncidents.family,
+    storeId: fulfillmentIncidents.storeId,
+  }).from(fulfillmentIncidents)
+    .where(eq(fulfillmentIncidents.id, input.incidentId))
+    .limit(1)
+  if (!candidate || candidate.family !== 'CARGO_DAMAGE') {
+    throw new IncidentError('INCIDENT_NOT_FOUND', 'Avaria não encontrada', 404)
+  }
+  return storeResolveTaskCargoDamage(db, {
+    incidentId: input.incidentId,
+    storeId: candidate.storeId,
+    actorUserId: input.adminUserId,
+    actorRole: 'ADMIN',
+    requestKey: input.requestKey,
+    resolution: input.action,
+    note: input.note,
+    now: input.now,
   })
 }
 
@@ -218,12 +349,6 @@ export function parseIncidentFamily(raw: string | undefined, allowed: readonly s
   if (!raw) return undefined
   if (!allowed.includes(raw)) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Família inválida', 400)
   return raw as IncidentFamily
-}
-
-/** Guard used by routes that accept an outcome from the request body. */
-export function assertIncidentOutcome(raw: string, allowed: readonly string[]): IncidentOutcome {
-  if (!allowed.includes(raw)) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Desfecho inválido', 400)
-  return raw as IncidentOutcome
 }
 
 /** Bulk read used by the admin queue to show which orders currently hold store proceeds. */

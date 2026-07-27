@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, notInArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, notInArray } from 'drizzle-orm'
 import type { CustomerRemedyPreference, ItemClaimType, StoreClaimDecision } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import {
@@ -7,6 +7,7 @@ import {
   fulfillmentTasks,
   incidentItemClaimComponents,
   incidentItemClaims,
+  incidentRefundRemedies,
   incidentRemedies,
   orders,
 } from '../db/schema'
@@ -14,6 +15,7 @@ import { IncidentError } from './incident.service'
 import {
   cancelIncidentCurrentDeadline,
   openFulfillmentIncident,
+  recordFulfillmentIncidentEvent,
   scheduleIncidentStoreResponse,
   transitionFulfillmentIncident,
 } from './fulfillment-incident.service'
@@ -135,7 +137,16 @@ async function loadOpenClaim(tx: Parameters<Parameters<Db['transaction']>[0]>[0]
 
 export async function storeDecideTaskClaim(
   db: Db,
-  input: { incidentId: string; storeId: string; decision: StoreClaimDecision; now: Date },
+  input: {
+    incidentId: string
+    storeId: string
+    decision: StoreClaimDecision
+    now: Date
+    actorRole?: 'STORE' | 'ADMIN'
+    actorUserId?: string
+    requestKey?: string
+    note?: string | null
+  },
 ): Promise<{ refundCents: number; remedyTaskId: string | null }> {
   const [candidate] = await db.select({ orderId: fulfillmentIncidents.orderId })
     .from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, input.incidentId)).limit(1)
@@ -144,15 +155,40 @@ export async function storeDecideTaskClaim(
     await tx.select({ id: orders.id }).from(orders)
       .where(eq(orders.id, candidate.orderId)).for('update')
     const { incident, claim } = await loadOpenClaim(tx, input.incidentId, input.storeId)
+    const actorRole = input.actorRole ?? 'STORE'
+    if (actorRole === 'ADMIN' && incident.state !== 'AWAITING_ADMIN') {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Reclamação ainda não está na fila do ADMIN', 409)
+    }
+    if (actorRole === 'ADMIN' && input.decision === 'CONTEST') {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'ADMIN deve decidir o remédio da reclamação', 400)
+    }
     await cancelIncidentCurrentDeadline(tx, incident.id, input.now)
     const components = await tx.select().from(incidentItemClaimComponents).where(eq(incidentItemClaimComponents.claimId, claim.id))
     if (claim.decision) {
-      if (claim.decision !== input.decision) {
+      const [activeRemedy] = await tx.select({
+        remedyTaskId: incidentRemedies.remedyTaskId,
+      }).from(incidentRemedies).where(and(
+        eq(incidentRemedies.incidentId, incident.id),
+        isNull(incidentRemedies.supersededAt),
+      )).limit(1)
+      if (claim.decision === input.decision && !claim.disputedAt) {
+        return {
+          refundCents: claim.refundCents ?? 0,
+          remedyTaskId: activeRemedy?.remedyTaskId ?? null,
+        }
+      }
+      const [refund] = await tx.select({ id: incidentRefundRemedies.id })
+        .from(incidentRefundRemedies)
+        .where(eq(incidentRefundRemedies.incidentId, incident.id))
+        .limit(1)
+      const canAdminOverride = actorRole === 'ADMIN'
+        && incident.state === 'AWAITING_ADMIN'
+        && (claim.decision === 'CONTEST' || claim.disputedAt !== null)
+        && !activeRemedy
+        && !refund
+      if (!canAdminOverride) {
         throw new IncidentError('INCIDENT_STATE_CHANGED', 'A decisão da Store já foi registrada', 409)
       }
-      const [existingRemedy] = await tx.select({ remedyTaskId: incidentRemedies.remedyTaskId })
-        .from(incidentRemedies).where(eq(incidentRemedies.incidentId, incident.id)).limit(1)
-      return { refundCents: claim.refundCents ?? 0, remedyTaskId: existingRemedy?.remedyTaskId ?? null }
     }
     let refundCents = 0
     let remedyTaskId: string | null = null
@@ -195,6 +231,23 @@ export async function storeDecideTaskClaim(
         holdsStoreProceeds: true,
       })
     }
+    if (input.note) {
+      await tx.update(fulfillmentIncidents)
+        .set({ privateNote: input.note.slice(0, 1000) })
+        .where(eq(fulfillmentIncidents.id, incident.id))
+    }
+    if (input.actorUserId && input.requestKey) {
+      await recordFulfillmentIncidentEvent(tx, {
+        incidentId: incident.id,
+        orderId: incident.orderId,
+        actorRole,
+        actorUserId: input.actorUserId,
+        code: actorRole === 'ADMIN'
+          ? `ADMIN_CLAIM_${input.decision}`
+          : `STORE_CLAIM_${input.decision}`,
+        requestKey: input.requestKey,
+      })
+    }
     return { refundCents, remedyTaskId }
   })
 }
@@ -222,7 +275,13 @@ export async function customerContestTaskClaim(
     }
     if (incident.closedAt) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Reclamação já resolvida', 409)
     const [claim] = await tx.select().from(incidentItemClaims).where(eq(incidentItemClaims.incidentId, input.incidentId)).limit(1)
-    if (!claim || claim.decision == null) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Ainda não há decisão para contestar', 409)
+    if (!claim || claim.decision !== 'START_CORRECTION') {
+      throw new IncidentError(
+        'INCIDENT_NOT_ALLOWED',
+        'Não existe uma reentrega ainda não coletada para contestar',
+        409,
+      )
+    }
     if (claim.disputedAt) return // idempotent
 
     // Cancel a correction remedy that has not been picked up yet through the generation kernel.
@@ -230,7 +289,14 @@ export async function customerContestTaskClaim(
     for (const { remedyTaskId } of remedies) {
       const [task] = await tx.select({ status: fulfillmentTasks.status })
         .from(fulfillmentTasks).where(eq(fulfillmentTasks.id, remedyTaskId)).limit(1)
-      if (task?.status === 'READY') await cancelTaskGeneration(tx, { taskId: remedyTaskId, now: input.now })
+      if (task?.status === 'READY') {
+        await cancelTaskGeneration(tx, { taskId: remedyTaskId, now: input.now })
+        await tx.update(incidentRemedies).set({ supersededAt: input.now }).where(and(
+          eq(incidentRemedies.incidentId, input.incidentId),
+          eq(incidentRemedies.remedyTaskId, remedyTaskId),
+          isNull(incidentRemedies.supersededAt),
+        ))
+      }
       else if (task?.status === 'ACTIVE' || task?.status === 'AWAITING_RETURN') {
         throw new IncidentError(
           'INCIDENT_NOT_ALLOWED',

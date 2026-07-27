@@ -11,7 +11,7 @@ import {
   returnObligations,
   users,
 } from '../db/schema'
-import type { FulfillmentTaskStatus, PickupConfirmationMode } from '@delivery/shared'
+import type { FulfillmentTaskStatus, OrderStatus, PickupConfirmationMode } from '@delivery/shared'
 
 /**
  * OPS-EXCEPTIONS-01 phase 10: the Store's fulfillment read over the unified core.
@@ -36,6 +36,9 @@ export type StoreTaskIncident = {
 export type StoreTaskCard = {
   taskId: string
   orderId: string
+  orderStatus: OrderStatus
+  cancelRequestedAt: string | null
+  cancelRequestNote: string | null
   status: FulfillmentTaskStatus
   origin: string
   fulfillment: 'DELIVERY' | 'PICKUP'
@@ -119,6 +122,9 @@ export async function getStoreFulfillment(db: Db, storeId: string): Promise<Stor
     .select({
       taskId: fulfillmentTasks.id,
       orderId: fulfillmentTasks.orderId,
+      orderStatus: orders.status,
+      cancelRequestedAt: orders.cancelRequestedAt,
+      cancelRequestNote: orders.cancelRequestNote,
       status: fulfillmentTasks.status,
       origin: fulfillmentTasks.origin,
       fulfillment: fulfillmentTasks.fulfillment,
@@ -149,7 +155,7 @@ export async function getStoreFulfillment(db: Db, storeId: string): Promise<Stor
     ))
     .where(and(
       eq(fulfillmentTasks.storeId, storeId),
-      inArray(fulfillmentTasks.status, ['PLANNED', 'READY', 'ACTIVE', 'AWAITING_RETURN']),
+      inArray(fulfillmentTasks.status, ['PLANNED', 'READY', 'ACTIVE', 'AWAITING_RETURN', 'AWAITING_RESOLUTION']),
     ))
     .orderBy(fulfillmentTasks.createdAt)
     .limit(200)
@@ -166,6 +172,9 @@ export async function getStoreFulfillment(db: Db, storeId: string): Promise<Stor
   const tasks: StoreTaskCard[] = rows.map((r) => ({
     taskId: r.taskId,
     orderId: r.orderId,
+    orderStatus: r.orderStatus,
+    cancelRequestedAt: r.cancelRequestedAt?.toISOString() ?? null,
+    cancelRequestNote: r.cancelRequestNote,
     status: r.status,
     origin: r.origin,
     fulfillment: r.fulfillment,

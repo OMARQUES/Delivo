@@ -2917,6 +2917,27 @@ deadlines passes **119/119**; API typecheck, repository lint and `git diff --che
 Branch-local migration `0069` remains a reset-only TDD delta to fold into consolidated
 `0052`. Family-specific ADMIN commands, uniform HTTP command receipts and all actor UI
 updates remain step 10 work, so the task stays `IN_PROGRESS`.
+**Correction progress — actor APIs and one functional UI (2026-07-27):**
+successful functional HTTP commands now persist and replay their exact status, body and
+content type in the same transaction as the effect; a reused UUID key with changed
+normalized intent returns `409`, and non-2xx handlers roll back both effect and receipt.
+The Web and Driver clients retain one bounded key across network retries, fingerprint
+upload bytes rather than mutable metadata, and rotate the key after an authoritative
+response. Customer and Driver incident submission use the draft/evidence/submit boundary;
+Driver rescue adds only source arrival/proof before the ordinary delivery card; Store
+commercial preparation, cancellation, amendment, dispatch, pickup, return and incident
+commands are concentrated in `/loja/operacao`, while `/loja/pedidos` is read-only history.
+ADMIN exposes family-specific commands instead of a free-form outcome writer. Customer
+and Store order details resolve the current Driver from the active task/assignment
+generation, not `orders.driver_id`; stale Drivers remain excluded. Store cancellation
+keeps the closed `STORE_DECISION` code while persisting the bounded human reason, and the
+server requires/replays `Idempotency-Key` for every mutation in this Store operation
+surface without intercepting sibling Store APIs. Exact remedy supersession and
+pre-pickup-only Customer contest rules remove overlapping decisions. Verification:
+Shared **292/292**, API **1574/1574**, Web **159/159**, Driver **65/65**; repository
+typecheck, lint and `git diff --check` pass. Branch-local migrations `0070`–`0071`
+remain reset-only deltas to fold into consolidated `0052`. Performance/privacy bounds
+and destructive legacy cutover remain steps 11–12, so the task stays `IN_PROGRESS`.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

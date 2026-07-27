@@ -9,7 +9,9 @@ const EMPTY = { tasks: [], returns: [], incidents: [] }
 
 function task(over: Record<string, unknown> = {}) {
   return {
-    taskId: 'task-1', orderId: 'order-1', status: 'READY', origin: 'ORIGINAL', fulfillment: 'DELIVERY',
+    taskId: 'task-1', orderId: 'order-1', orderStatus: 'READY',
+    cancelRequestedAt: null, cancelRequestNote: null,
+    status: 'READY', origin: 'ORIGINAL', fulfillment: 'DELIVERY',
     customerName: 'Ana', destAddressText: 'Rua B, 20', destAddressReference: null, totalCents: 2500,
     paymentMethod: 'PIX_ONLINE', jobId: null, jobStatus: null, pickupSource: null, target: null,
     assignmentId: null, driverUserId: null, driverName: null, pickupMode: null, payCents: null,
@@ -36,6 +38,104 @@ it('reads the store fulfillment snapshot once on mount', async () => {
   const wrapper = mount(StoreFulfillmentView)
   await flushPromises()
   expect(api).toHaveBeenCalledWith('/store/me/fulfillment')
+  wrapper.unmount()
+})
+
+it('advances the commercial order from the same operational card', async () => {
+  mockFulfillment({
+    tasks: [task({ status: 'PLANNED', orderStatus: 'PENDING', dispatchable: false })],
+  })
+  const wrapper = mount(StoreFulfillmentView)
+  await flushPromises()
+
+  await wrapper.findAll('button').find((button) => button.text() === 'Aceitar pedido')!.trigger('click')
+  await flushPromises()
+
+  const call = api.mock.calls.find(([path]) => path === '/store/me/orders/order-1/status')
+  expect(call?.[1]).toMatchObject({ method: 'PATCH' })
+  expect(JSON.parse(String(call?.[1]?.body))).toEqual({ to: 'ACCEPTED' })
+  wrapper.unmount()
+})
+
+it('approves or rejects a Customer cancellation request in Operação', async () => {
+  mockFulfillment({
+    tasks: [task({
+      status: 'PLANNED',
+      orderStatus: 'PREPARING',
+      cancelRequestedAt: '2026-07-27T12:00:00.000Z',
+      cancelRequestNote: 'Não preciso mais',
+      dispatchable: false,
+    })],
+  })
+  const wrapper = mount(StoreFulfillmentView)
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('Não preciso mais')
+  await wrapper.findAll('button').find((button) => button.text() === 'Negar cancelamento')!.trigger('click')
+  await flushPromises()
+
+  expect(api).toHaveBeenCalledWith('/store/me/orders/order-1/cancel-request/deny', { method: 'POST' })
+  wrapper.unmount()
+})
+
+it('proposes an item reduction from Operação', async () => {
+  mockFulfillment({
+    tasks: [task({ status: 'PLANNED', orderStatus: 'ACCEPTED', dispatchable: false })],
+  })
+  api.mockImplementation(async (path: string) => {
+    if (path === '/store/me/fulfillment') {
+      return {
+        ...EMPTY,
+        tasks: [task({ status: 'PLANNED', orderStatus: 'ACCEPTED', dispatchable: false })],
+      }
+    }
+    if (path === '/store/me/driver-management') return { links: [] }
+    if (path === '/store/me/orders/order-1') {
+      return {
+        id: 'order-1',
+        status: 'ACCEPTED',
+        amendment: null,
+        items: [{ id: 'item-1', nameSnapshot: 'Pizza', quantity: 2 }],
+      }
+    }
+    return {}
+  })
+  const wrapper = mount(StoreFulfillmentView)
+  await flushPromises()
+
+  await wrapper.findAll('button').find((button) => button.text() === 'Ajustar itens')!.trigger('click')
+  await flushPromises()
+  await wrapper.get('input[aria-label="Nova quantidade de Pizza"]').setValue('1')
+  await wrapper.findAll('button').find((button) => button.text() === 'Enviar alteração')!.trigger('click')
+  await flushPromises()
+
+  const call = api.mock.calls.find(([path]) => path === '/store/me/orders/order-1/amendments')
+  expect(call?.[1]?.method).toBe('POST')
+  expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+    items: [{ orderItemId: 'item-1', newQuantity: 1 }],
+  })
+  wrapper.unmount()
+})
+
+it('requires a Store-authored reason before directly cancelling an order', async () => {
+  mockFulfillment({
+    tasks: [task({ status: 'PLANNED', orderStatus: 'ACCEPTED', dispatchable: false })],
+  })
+  const wrapper = mount(StoreFulfillmentView)
+  await flushPromises()
+
+  await wrapper.findAll('button').find((button) => button.text() === 'Cancelar pedido')!.trigger('click')
+  const confirm = wrapper.findAll('button').find((button) => button.text() === 'Confirmar cancelamento')!
+  expect(confirm.attributes('disabled')).toBeDefined()
+  await wrapper.get('input[aria-label="Motivo do cancelamento"]').setValue('Item indisponível')
+  await confirm.trigger('click')
+  await flushPromises()
+
+  const call = api.mock.calls.find(([path]) => path === '/store/me/orders/order-1/status')
+  expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+    to: 'CANCELLED',
+    reason: 'Item indisponível',
+  })
   wrapper.unmount()
 })
 

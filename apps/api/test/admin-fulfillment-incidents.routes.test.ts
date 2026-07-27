@@ -10,7 +10,8 @@ import { eq } from 'drizzle-orm'
 import { app } from '../src/app'
 import { createTestSession, createVerifiedTestUser } from './helpers/test-db'
 import {
-  deliveryAssignments, deliveryJobTasks, deliveryJobs, fulfillmentIncidents, fulfillmentTasks, orders,
+  deliveryAssignments, deliveryJobTasks, deliveryJobs, fulfillmentIncidents, fulfillmentTasks,
+  incidentCargoDamage, incidentItemClaims, orders,
 } from '../src/db/schema'
 
 const env = {
@@ -45,7 +46,13 @@ beforeEach(async () => {
   storeToken = await createTestSession({ sub: store.ownerUserId, role: 'STORE', name: 'Dono' }, env.JWT_SECRET)
 })
 
-function h(token = adminToken) { return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }
+function h(token = adminToken) {
+  return {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': crypto.randomUUID(),
+  }
+}
 
 async function incidentWithHolder() {
   const [order] = await testDb.insert(orders).values({
@@ -63,9 +70,54 @@ async function incidentWithHolder() {
   const [incident] = await testDb.insert(fulfillmentIncidents).values({
     orderId: order!.id, affectedTaskId: task!.id, affectedAssignmentId: assignment!.id, storeId, customerId,
     family: 'CARGO_DAMAGE', type: 'GOODS_DAMAGED_IN_TRANSIT', originRole: 'DRIVER', originUserId: driverId,
-    visibility: 'INTERNAL', conflictKey: `CARGO_DAMAGE:${task!.id}`, holdsStoreProceeds: true,
+    visibility: 'INTERNAL', state: 'AWAITING_ADMIN',
+    conflictKey: `CARGO_DAMAGE:${task!.id}`, holdsStoreProceeds: true,
   }).returning()
+  await testDb.insert(incidentCargoDamage).values({
+    incidentId: incident!.id,
+    taskId: task!.id,
+    damageCategory: 'CRUSHED',
+  })
   return { incidentId: incident!.id, taskId: task!.id, jobId: job!.id, assignmentId: assignment!.id }
+}
+
+async function itemClaimIncident() {
+  const [order] = await testDb.insert(orders).values({
+    storeId, customerId, fulfillment: 'DELIVERY', paymentMethod: 'PIX_ONLINE',
+    subtotalCents: 2000, deliveryFeeCents: 500, totalCents: 2500,
+    status: 'DELIVERED', idempotencyKey: crypto.randomUUID(),
+  }).returning()
+  const [task] = await testDb.insert(fulfillmentTasks).values({
+    orderId: order!.id,
+    storeId,
+    customerId,
+    fulfillment: 'DELIVERY',
+    origin: 'ORIGINAL',
+    status: 'DELIVERED',
+    closedAt: new Date(),
+  }).returning()
+  const [incident] = await testDb.insert(fulfillmentIncidents).values({
+    orderId: order!.id,
+    affectedTaskId: task!.id,
+    storeId,
+    customerId,
+    family: 'ITEM_CLAIM',
+    type: 'ITEM_MISSING',
+    originRole: 'CUSTOMER',
+    originUserId: customerId,
+    visibility: 'CUSTOMER',
+    state: 'AWAITING_ADMIN',
+    conflictKey: `ITEM_CLAIM:${task!.id}`,
+    holdsStoreProceeds: true,
+  }).returning()
+  await testDb.insert(incidentItemClaims).values({
+    incidentId: incident!.id,
+    taskId: task!.id,
+    type: 'ITEM_MISSING',
+    preference: 'REFUND',
+    decision: 'CONTEST',
+  })
+  return { incidentId: incident!.id }
 }
 
 describe('admin fulfillment incident queue', () => {
@@ -96,29 +148,45 @@ describe('admin fulfillment incident queue', () => {
     expect(body.holder).toMatchObject({ driverName: 'Duda' })
   })
 
-  it('resolves an incident once and refuses a second resolution', async () => {
+  it('creates a real cargo replacement and leaves closure to authoritative settlement', async () => {
     const { incidentId } = await incidentWithHolder()
-    const payload = JSON.stringify({ outcome: 'ADMIN_RESOLVED', note: 'tratado no suporte', requestId: crypto.randomUUID() })
-    const first = await app.request(`/admin/fulfillment-incidents/${incidentId}/resolve`, { method: 'POST', headers: h(), body: payload }, env)
+    const first = await app.request(
+      `/admin/fulfillment-incidents/${incidentId}/cargo-damage/replacement`,
+      { method: 'POST', headers: h(), body: JSON.stringify({ note: 'Substituição autorizada.' }) },
+      env,
+    )
     expect(first.status).toBe(200)
 
     const [row] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
-    expect(row!.outcome).toBe('ADMIN_RESOLVED')
-    expect(row!.closedAt).not.toBeNull()
-    // The proceeds hold is released on close.
-    expect(row!.holdsStoreProceeds).toBe(false)
-
-    const second = await app.request(`/admin/fulfillment-incidents/${incidentId}/resolve`, {
-      method: 'POST', headers: h(), body: JSON.stringify({ outcome: 'ADMIN_RESOLVED', requestId: crypto.randomUUID() }),
-    }, env)
-    expect(second.status).toBe(409)
+    expect(row).toMatchObject({
+      state: 'IN_CORRECTION',
+      outcome: null,
+      closedAt: null,
+      holdsStoreProceeds: true,
+    })
   })
 
-  it('rejects an unknown outcome', async () => {
-    const { incidentId } = await incidentWithHolder()
-    const res = await app.request(`/admin/fulfillment-incidents/${incidentId}/resolve`, {
-      method: 'POST', headers: h(), body: JSON.stringify({ outcome: 'WHATEVER', requestId: crypto.randomUUID() }),
+  it('denies only an item claim and removes the generic outcome endpoint', async () => {
+    const { incidentId } = await itemClaimIncident()
+    const denied = await app.request(
+      `/admin/fulfillment-incidents/${incidentId}/item-claim/deny`,
+      { method: 'POST', headers: h(), body: JSON.stringify({ note: 'Sem fundamento.' }) },
+      env,
+    )
+    expect(denied.status).toBe(200)
+    const [row] = await testDb.select().from(fulfillmentIncidents)
+      .where(eq(fulfillmentIncidents.id, incidentId))
+    expect(row).toMatchObject({
+      state: 'RESOLVED',
+      outcome: 'NO_REFUND',
+      holdsStoreProceeds: false,
+    })
+
+    const legacy = await app.request(`/admin/fulfillment-incidents/${incidentId}/resolve`, {
+      method: 'POST',
+      headers: h(),
+      body: JSON.stringify({ outcome: 'ADMIN_RESOLVED' }),
     }, env)
-    expect(res.status).toBe(400)
+    expect(legacy.status).toBe(404)
   })
 })

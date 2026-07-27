@@ -491,6 +491,20 @@
       "when": 1785110230000,
       "tag": "0069_incident_drafts_and_refunds",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1785110240000,
+      "tag": "0070_http_command_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1785110250000,
+      "tag": "0071_incident_remedy_supersession",
+      "breakpoints": true
     }
   ]
 }

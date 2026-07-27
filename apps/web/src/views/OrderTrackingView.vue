@@ -24,7 +24,15 @@ type Item = {
 }
 // OPS-EXCEPTIONS-01 phase 10: the customer sees CUSTOMER-visible incident envelopes and the
 // delivered tasks still inside their claim window, with the frozen manifest lines to claim against.
-type Incident = { id: string; type: string; taskId: string | null; openedAt: string; resolvedAt: string | null; outcome: string | null }
+type Incident = {
+  id: string
+  type: string
+  taskId: string | null
+  openedAt: string
+  resolvedAt: string | null
+  outcome: string | null
+  customerMayContest: boolean
+}
 type ClaimableLine = { fulfillmentTaskItemId: string; nameSnapshot: string; quantity: number; unitValueCents: number }
 type ClaimableTask = { taskId: string; claimWindowUntil: string; lines: ClaimableLine[] }
 type IncidentRead = { incidents: Incident[]; claimableTasks: ClaimableTask[] }
@@ -83,6 +91,9 @@ const claimQuantity = ref(1)
 const claimComponents = ref<Array<{ fulfillmentTaskItemId: string; quantity: number; label: string }>>([])
 const claimPreference = ref<'REFUND' | 'REDELIVERY'>('REFUND')
 const claimType = ref<'ITEM_MISSING' | 'ITEM_WRONG' | 'ITEM_DAMAGED'>('ITEM_MISSING')
+const claimEvidence = ref<File[]>([])
+const claimDraftId = ref<string | null>(null)
+const uploadedClaimSlots = new Set<number>()
 const incidentBusy = ref(false)
 const delayedAddressId = ref('')
 const correctionAddressId = ref('')
@@ -131,20 +142,54 @@ async function openClaim() {
   if (!order.value || !task || claimComponents.value.length === 0 || incidentBusy.value) return
   incidentBusy.value = true; error.value = ''
   try {
-    await api(`/orders/${order.value.id}/fulfillment-tasks/${task.taskId}/item-claim`, {
-      method: 'POST', body: JSON.stringify({
-        type: claimType.value, preference: claimPreference.value,
-        components: claimComponents.value.map((component) => ({
-          fulfillmentTaskItemId: component.fulfillmentTaskItemId,
-          quantity: component.quantity,
-        })),
-        requestId: crypto.randomUUID(),
-      }),
-    })
+    if (!claimDraftId.value) {
+      const draft = await api<{ id: string }>(`/orders/${order.value.id}/incident-drafts`, {
+        method: 'POST', body: JSON.stringify({
+          taskId: task.taskId,
+          type: claimType.value,
+          preference: claimPreference.value,
+          components: claimComponents.value.map((component) => ({
+            fulfillmentTaskItemId: component.fulfillmentTaskItemId,
+            quantity: component.quantity,
+          })),
+        }),
+      })
+      claimDraftId.value = draft.id
+    }
+    for (const [index, file] of claimEvidence.value.entries()) {
+      const slot = index + 1
+      if (uploadedClaimSlots.has(slot)) continue
+      await api(`/incident-drafts/${claimDraftId.value}/evidence/${slot}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type },
+        body: file,
+      })
+      uploadedClaimSlots.add(slot)
+    }
+    await api(`/incident-drafts/${claimDraftId.value}/submit`, { method: 'POST' })
     claimComponents.value = []
+    claimEvidence.value = []
+    claimDraftId.value = null
+    uploadedClaimSlots.clear()
     await refresh()
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Não foi possível abrir a reclamação.' }
   finally { incidentBusy.value = false }
+}
+
+function selectClaimEvidence(event: Event) {
+  const input = event.target as HTMLInputElement
+  const selected = [...(input.files ?? [])].slice(0, 3)
+  const invalid = selected.find((file) =>
+    !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)
+    || file.size > 5 * 1024 * 1024)
+  if (invalid) {
+    error.value = 'Use até 3 imagens JPEG, PNG ou WebP de no máximo 5 MiB cada.'
+    input.value = ''
+    return
+  }
+  claimEvidence.value = selected
+  claimDraftId.value = null
+  uploadedClaimSlots.clear()
 }
 
 function addClaimComponent() {
@@ -456,7 +501,7 @@ async function confirmHandoff() {
             <span v-if="incident.outcome"> · {{ incident.outcome }}</span>
             <span v-else class="text-purple-800"> · em análise</span>
             <span class="block text-xs text-gray-500">Aberto em {{ new Date(incident.openedAt).toLocaleString('pt-BR') }}</span>
-            <div v-if="!incident.resolvedAt" class="mt-2 flex gap-2">
+            <div v-if="incident.customerMayContest" class="mt-2 flex gap-2">
               <button class="rounded border px-2 py-1" :disabled="incidentBusy" @click="disputeIncident(incident.id)">Contestar decisão</button>
             </div>
           </li>
@@ -479,6 +524,19 @@ async function confirmHandoff() {
           <button type="button" class="rounded border px-2 py-1" :disabled="!claimLineId" @click="addClaimComponent">Adicionar componente</button>
           <ul v-if="claimComponents.length" class="space-y-1 text-sm"><li v-for="(component, index) in claimComponents" :key="component.fulfillmentTaskItemId" class="flex justify-between rounded bg-white p-2"><span>{{ component.quantity }}× {{ component.label }}</span><button class="underline" @click="claimComponents.splice(index, 1)">Remover</button></li></ul>
           <label class="block">Preferência <select v-model="claimPreference" class="ml-2 rounded border p-1"><option value="REFUND">Reembolso</option><option value="REDELIVERY">Reentrega</option></select></label>
+          <label class="block text-sm">Fotos (opcional, até 3)
+            <input
+              data-testid="claim-evidence"
+              class="mt-1 block w-full text-sm"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              @change="selectClaimEvidence"
+            />
+          </label>
+          <ul v-if="claimEvidence.length" class="text-xs text-gray-600">
+            <li v-for="file in claimEvidence" :key="`${file.name}:${file.lastModified}`">{{ file.name }}</li>
+          </ul>
           <button class="rounded bg-purple-700 px-3 py-2 text-white disabled:opacity-50" :disabled="claimComponents.length === 0 || incidentBusy" @click="openClaim">Abrir reclamação</button>
         </div>
       </section>

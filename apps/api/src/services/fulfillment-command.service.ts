@@ -43,6 +43,53 @@ export async function hashFulfillmentCommandInput(input: unknown): Promise<strin
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+export async function hashFulfillmentUploadInput(input: {
+  contentType: string
+  sizeBytes: number
+  bytes: ArrayBuffer
+}): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', input.bytes)
+  const contentDigest = Array.from(
+    new Uint8Array(digest),
+    (byte) => byte.toString(16).padStart(2, '0'),
+  ).join('')
+  return hashFulfillmentCommandInput({
+    contentDigest,
+    contentType: input.contentType,
+    sizeBytes: input.sizeBytes,
+  })
+}
+
+type CommandReplay = {
+  kind: 'REPLAY'
+  resultCode: string
+  resultResourceId: string | null
+  httpStatus: number
+  resultBody: string
+  resultContentType: string | null
+}
+
+function completedReplay(
+  existing: typeof fulfillmentCommandReceipts.$inferSelect,
+): CommandReplay {
+  if (
+    existing.status !== 'COMPLETED'
+    || existing.resultCode === null
+    || existing.httpStatus === null
+    || existing.resultBody === null
+  ) {
+    throw new FulfillmentCommandError('COMMAND_IN_PROGRESS', 'Comando ainda em processamento')
+  }
+  return {
+    kind: 'REPLAY',
+    resultCode: existing.resultCode,
+    resultResourceId: existing.resultResourceId,
+    httpStatus: existing.httpStatus,
+    resultBody: existing.resultBody,
+    resultContentType: existing.resultContentType,
+  }
+}
+
 export async function claimFulfillmentCommand(
   tx: DbTransaction,
   input: {
@@ -54,7 +101,7 @@ export async function claimFulfillmentCommand(
   },
 ): Promise<
   | { kind: 'CLAIMED'; receiptId: string }
-  | { kind: 'REPLAY'; resultCode: string; resultResourceId: string | null }
+  | CommandReplay
 > {
   const actorKind = input.actor.kind
   const actorId = input.actor.kind === 'USER' ? input.actor.userId : input.actor.deadlineId
@@ -84,25 +131,82 @@ export async function claimFulfillmentCommand(
       'Chave de idempotência já usada para outra intenção',
     )
   }
-  if (existing.status !== 'COMPLETED' || existing.resultCode === null) {
-    throw new FulfillmentCommandError('COMMAND_IN_PROGRESS', 'Comando ainda em processamento')
+  return completedReplay(existing)
+}
+
+/**
+ * Claims an external-storage command without holding a database transaction over R2 I/O.
+ * STARTED receipts are resumable: their UUID is also the immutable object-key suffix.
+ */
+export async function claimResumableFulfillmentCommand(
+  tx: DbTransaction,
+  input: {
+    actor: Extract<FulfillmentCommandActor, { kind: 'USER' }>
+    commandType: string
+    resourceId: string
+    idempotencyKey: string
+    inputHash: string
+  },
+): Promise<{ kind: 'CLAIMED' | 'RESUME'; receiptId: string } | CommandReplay> {
+  const [created] = await tx.insert(fulfillmentCommandReceipts).values({
+    actorKind: 'USER',
+    actorId: input.actor.userId,
+    actorRole: input.actor.role,
+    commandType: input.commandType,
+    resourceId: input.resourceId,
+    idempotencyKey: input.idempotencyKey,
+    inputHash: input.inputHash,
+  }).onConflictDoNothing().returning({ id: fulfillmentCommandReceipts.id })
+  if (created) return { kind: 'CLAIMED', receiptId: created.id }
+
+  const [existing] = await tx.select().from(fulfillmentCommandReceipts).where(and(
+    eq(fulfillmentCommandReceipts.actorKind, 'USER'),
+    eq(fulfillmentCommandReceipts.actorId, input.actor.userId),
+    eq(fulfillmentCommandReceipts.commandType, input.commandType),
+    eq(fulfillmentCommandReceipts.resourceId, input.resourceId),
+    eq(fulfillmentCommandReceipts.idempotencyKey, input.idempotencyKey),
+  )).limit(1)
+  if (!existing) throw new Error('resumable command receipt conflict could not be resolved')
+  if (existing.inputHash !== input.inputHash) {
+    throw new FulfillmentCommandError(
+      'IDEMPOTENCY_KEY_REUSED',
+      'Chave de idempotência já usada para outra intenção',
+    )
   }
-  return {
-    kind: 'REPLAY',
-    resultCode: existing.resultCode,
-    resultResourceId: existing.resultResourceId,
-  }
+  if (existing.status === 'COMPLETED') return completedReplay(existing)
+  return { kind: 'RESUME', receiptId: existing.id }
 }
 
 export async function completeFulfillmentCommand(
   tx: DbTransaction,
   receiptId: string,
-  result: { resultCode: string; resultResourceId: string | null },
-): Promise<{ resultCode: string; resultResourceId: string | null }> {
+  result: {
+    resultCode: string
+    resultResourceId: string | null
+    httpStatus: number
+    resultBody: string
+    resultContentType: string | null
+  },
+): Promise<typeof result> {
+  if (
+    !Number.isSafeInteger(result.httpStatus)
+    || result.httpStatus < 200
+    || result.httpStatus > 299
+    || new TextEncoder().encode(result.resultBody).byteLength > 262_144
+    || (result.resultContentType !== null && (
+      result.resultContentType.length < 1
+      || result.resultContentType.length > 100
+    ))
+  ) {
+    throw new TypeError('command result is outside the bounded HTTP contract')
+  }
   const [completed] = await tx.update(fulfillmentCommandReceipts).set({
     status: 'COMPLETED',
     resultCode: result.resultCode,
     resultResourceId: result.resultResourceId,
+    httpStatus: result.httpStatus,
+    resultBody: result.resultBody,
+    resultContentType: result.resultContentType,
     completedAt: new Date(),
   }).where(and(
     eq(fulfillmentCommandReceipts.id, receiptId),
@@ -110,7 +214,34 @@ export async function completeFulfillmentCommand(
   )).returning({
     resultCode: fulfillmentCommandReceipts.resultCode,
     resultResourceId: fulfillmentCommandReceipts.resultResourceId,
+    httpStatus: fulfillmentCommandReceipts.httpStatus,
+    resultBody: fulfillmentCommandReceipts.resultBody,
+    resultContentType: fulfillmentCommandReceipts.resultContentType,
   })
-  if (!completed?.resultCode) throw new Error('command receipt was not claimable')
-  return { resultCode: completed.resultCode, resultResourceId: completed.resultResourceId }
+  if (
+    !completed?.resultCode
+    || completed.httpStatus === null
+    || completed.resultBody === null
+  ) {
+    const [existing] = await tx.select().from(fulfillmentCommandReceipts)
+      .where(eq(fulfillmentCommandReceipts.id, receiptId)).limit(1)
+    if (
+      existing?.status === 'COMPLETED'
+      && existing.resultCode === result.resultCode
+      && existing.resultResourceId === result.resultResourceId
+      && existing.httpStatus === result.httpStatus
+      && existing.resultBody === result.resultBody
+      && existing.resultContentType === result.resultContentType
+    ) {
+      return result
+    }
+    throw new Error('command receipt was not claimable')
+  }
+  return {
+    resultCode: completed.resultCode,
+    resultResourceId: completed.resultResourceId,
+    httpStatus: completed.httpStatus,
+    resultBody: completed.resultBody,
+    resultContentType: completed.resultContentType,
+  }
 }

@@ -38,11 +38,17 @@ import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 import { requireIdempotencyKey } from '../security/idempotency-key'
+import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
 
 export const orderRoutes = createRouter()
 
 orderRoutes.use('/orders/*', authMiddleware, requireRole('CUSTOMER'))
 orderRoutes.use('/orders', authMiddleware, requireRole('CUSTOMER'))
+orderRoutes.use('/orders/*', fulfillmentCommandMiddleware((path) =>
+  /^\/orders\/[^/]+\/(?:cancel|cancel-request|incident-drafts|address-change)$/.test(path)
+  || /^\/orders\/[^/]+\/fulfillment-tasks\/[^/]+\/confirm$/.test(path)
+  || /^\/orders\/[^/]+\/fulfillment-incidents\/[^/]+\/contest$/.test(path),
+))
 
 type ProviderDiagnosticContext = { paymentMethod: 'PIX' | 'CARD'; requestId: string }
 
@@ -251,7 +257,7 @@ const IncidentDraftBody = z.object({
 const AddressChangeBody = z.object({
   addressId: z.uuid(),
   taskIds: z.array(z.uuid()).min(1).max(30).optional(),
-})
+}).strict()
 
 orderRoutes.openapi(createRoute({
   method: 'get', path: '/orders/{id}/fulfillment-incidents', request: { params: OrderIdParam },

@@ -31,10 +31,24 @@ import { storeResolveTaskCargoDamage } from '../services/cargo-damage.service'
 import { storeDecideTaskClaim } from '../services/fulfillment-item-claim.service'
 import { reportDriverNoShow } from '../services/assignment-interruption.service'
 import { retargetRescueTransfer } from '../services/rescue.service'
+import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
+import { requireIdempotencyKey } from '../security/idempotency-key'
 
 export const storeOrderRoutes = createRouter()
 
 storeOrderRoutes.use('/store/*', authMiddleware, requireRole('STORE'))
+// Closed list for this router only. Hono middleware continues into sibling Store
+// routers, so a broad /store/me prefix would accidentally change unrelated APIs.
+storeOrderRoutes.use('/store/*', fulfillmentCommandMiddleware((path) =>
+  /^\/store\/me\/orders\/[^/]+\/(?:confirm-return|amendments|status)$/.test(path)
+  || /^\/store\/me\/orders\/[^/]+\/amendments\/current$/.test(path)
+  || /^\/store\/me\/orders\/[^/]+\/cancel-request\/(?:approve|deny)$/.test(path)
+  || /^\/store\/me\/delivery-jobs(?:\/[^/]+\/(?:withdraw|pickup-proof|pickup-confirm|driver-no-show))?$/.test(path)
+  || /^\/store\/me\/fulfillment-tasks\/[^/]+\/handoff$/.test(path)
+  || /^\/store\/me\/return-obligations\/[^/]+\/(?:confirm|waive)$/.test(path)
+  || /^\/store\/me\/incidents\/[^/]+\/(?:damage-resolution|claim-decision)$/.test(path)
+  || /^\/store\/me\/rescue-transfers\/[^/]+\/retarget$/.test(path),
+))
 storeOrderRoutes.use('/store/*', async (c, next) => {
   await next()
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)
@@ -163,7 +177,7 @@ storeOrderRoutes.openapi(
     if (to === 'CANCELLED') {
       if (!reason) throw new HTTPException(400, { message: 'Cancelamento exige motivo' })
       const result = await storeCancelOrderCommand(
-        c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
+        c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub, reason,
       ).catch(rethrow)
       scheduleCancellationBackground(c, result)
       return c.json(result.order, 200)
@@ -318,6 +332,8 @@ storeOrderRoutes.openapi(createRoute({
   incidentId: c.req.valid('param').id,
   storeId: requireStoreId(c),
   actorUserId: c.get('auth')!.sub,
+  actorRole: 'STORE',
+  requestKey: requireIdempotencyKey(c.req.raw.headers),
   resolution: c.req.valid('json').resolution,
   now: new Date(),
 }).catch(rethrow), 200))
@@ -327,7 +343,13 @@ storeOrderRoutes.openapi(createRoute({
   request: { params: IdParam, body: { content: { 'application/json': { schema: z.object({ decision: z.enum(['REFUND_EXACT', 'START_CORRECTION', 'CONTEST']) }) } } } },
   responses: { 200: { description: 'Reclamação decidida', content: { 'application/json': { schema: PickupOut } } } },
 }), async (c) => c.json(await storeDecideTaskClaim(c.get('db'), {
-  incidentId: c.req.valid('param').id, storeId: requireStoreId(c), decision: c.req.valid('json').decision, now: new Date(),
+  incidentId: c.req.valid('param').id,
+  storeId: requireStoreId(c),
+  decision: c.req.valid('json').decision,
+  actorRole: 'STORE',
+  actorUserId: c.get('auth')!.sub,
+  requestKey: requireIdempotencyKey(c.req.raw.headers),
+  now: new Date(),
 }).catch(rethrow), 200))
 
 storeOrderRoutes.openapi(createRoute({

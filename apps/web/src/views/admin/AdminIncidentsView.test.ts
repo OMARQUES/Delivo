@@ -11,6 +11,7 @@ const stubs = { RouterLink: { template: '<a><slot /></a>' } }
 
 const incident = {
   id: 'incident-1', family: 'CARGO_DAMAGE', type: 'GOODS_DAMAGED_IN_TRANSIT', visibility: 'INTERNAL',
+  state: 'AWAITING_ADMIN',
   orderId: 'order-1', storeName: 'Loja', affectedTaskId: 'task-1', originRole: 'DRIVER',
   currentDeadlineAt: null, holdsStoreProceeds: true, outcome: null,
   createdAt: '2026-07-22T12:00:00.000Z', closedAt: null, privateNote: null, publicReasonCode: null,
@@ -43,13 +44,14 @@ describe('ADMIN unified incident UI', () => {
     wrapper.unmount()
   })
 
-  it('shows the custody holder and closes the incident with an explicit outcome', async () => {
+  it('shows the custody holder and executes a family-specific authoritative command', async () => {
     api.mockImplementation(async (path: string) => {
       if (path === '/admin/fulfillment-incidents/incident-1') {
         return {
           incident,
           events: [{ code: 'CARGO_DAMAGE_REPORTED', actorRole: 'DRIVER', createdAt: '2026-07-22T12:00:00.000Z' }],
           holder: { assignmentId: 'asg-1', driverUserId: 'driver-1', driverName: 'Duda', jobId: 'job-1' },
+          permittedCommands: ['CARGO_DAMAGE_REFUND', 'CARGO_DAMAGE_REPLACEMENT'],
         }
       }
       return { ok: true }
@@ -59,26 +61,25 @@ describe('ADMIN unified incident UI', () => {
     expect(wrapper.text()).toContain('Duda')
     expect(wrapper.text()).toContain('CARGO_DAMAGE_REPORTED')
 
-    await wrapper.get('select[aria-label="Desfecho"]').setValue('RESPONSIBILITY_RECORDED')
     await wrapper.get('textarea[aria-label="Nota privada"]').setValue('Responsabilidade registrada.')
-    await wrapper.findAll('button').find((b) => b.text() === 'Encerrar')!.trigger('click')
+    await wrapper.findAll('button').find((b) => b.text() === 'Autorizar substituição')!.trigger('click')
     await flushPromises()
 
-    const call = api.mock.calls.find(([p]) => p === '/admin/fulfillment-incidents/incident-1/resolve')
+    const call = api.mock.calls.find(([p]) =>
+      p === '/admin/fulfillment-incidents/incident-1/cargo-damage/replacement')
     expect(call).toBeTruthy()
-    const body = JSON.parse(String(call![1].body)) as { outcome: string; note: string }
-    expect(body.outcome).toBe('RESPONSIBILITY_RECORDED')
+    const body = JSON.parse(String(call![1].body)) as { note: string }
     expect(body.note).toBe('Responsabilidade registrada.')
   })
 
   it('hides the resolve form for an already closed incident', async () => {
     api.mockResolvedValue({
       incident: { ...incident, closedAt: '2026-07-23T10:00:00.000Z', outcome: 'ADMIN_RESOLVED', holdsStoreProceeds: false },
-      events: [], holder: null,
+      events: [], holder: null, permittedCommands: [],
     })
     const wrapper = mount(AdminIncidentDetailView, { global: { stubs } })
     await flushPromises()
     expect(wrapper.text()).toContain('Encerrado')
-    expect(wrapper.findAll('button').find((b) => b.text() === 'Encerrar')).toBeUndefined()
+    expect(wrapper.findAll('button').find((b) => b.text() === 'Autorizar substituição')).toBeUndefined()
   })
 })

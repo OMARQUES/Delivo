@@ -8,12 +8,14 @@ vi.mock('vue-router', () => ({ RouterLink: { template: '<a><slot /></a>' } }))
 
 function activeTask(over: Record<string, unknown> = {}) {
   return {
-    taskId: 'task-1', orderId: 'order-1', jobId: 'job-1', assignmentId: 'asg-1', status: 'ACTIVE',
+    taskId: 'task-1', orderId: 'order-1', jobId: 'job-1', jobStatus: 'IN_ROUTE',
+    assignmentId: 'asg-1', status: 'ACTIVE',
     origin: 'ORIGINAL', fulfillment: 'DELIVERY', pickupSource: 'STORE', pickupMode: 'CLICK', custodyHeld: true,
+    arrivedDestination: true,
     payCents: 500, paymentMethod: 'PIX_ONLINE', totalCents: 2500, changeForCents: null, deliveryFeeCents: 500, note: null,
     storeName: 'Loja', storeAddressText: 'Origem', storeLat: -23.5, storeLng: -46.6, storePhone: '11999999999',
     customerName: 'Cliente', customerPhone: null, destAddressText: 'Destino', destAddressReference: null,
-    destLat: -23.4, destLng: -46.5, incident: null, addressChange: null, ...over,
+    destLat: -23.4, destLng: -46.5, incident: null, addressChange: null, rescue: null, ...over,
   }
 }
 
@@ -84,5 +86,40 @@ it('declares a return obligation', async () => {
   const wrapper = mount(DeliveriesView); await flushPromises()
   await wrapper.get('button').trigger('click'); await flushPromises()
   expect(api).toHaveBeenCalledWith('/driver/return-obligations/ret-1/declare', { method: 'POST' })
+  wrapper.unmount()
+})
+
+it('submits cargo damage only through a draft with required private evidence', async () => {
+  api.mockImplementation(async (path: string) => {
+    if (path === '/driver/operations') return { active: [activeTask()], returns: [] }
+    if (path === '/driver/fulfillment-tasks/task-1/incident-drafts') return { id: 'draft-1' }
+    return {}
+  })
+  const wrapper = mount(DeliveriesView)
+  await flushPromises()
+  await wrapper.get('select[aria-label="Categoria da avaria"]').setValue('CRUSHED')
+  const file = new File(['image'], 'damage.jpg', { type: 'image/jpeg' })
+  Object.defineProperty(
+    wrapper.get('input[aria-label="Fotos da avaria"]').element,
+    'files',
+    { configurable: true, value: [file] },
+  )
+  await wrapper.get('input[aria-label="Fotos da avaria"]').trigger('change')
+  await wrapper.get('button[data-testid="submit-damage-task-1"]').trigger('click')
+  await flushPromises()
+
+  expect(api).toHaveBeenCalledWith(
+    '/driver/fulfillment-tasks/task-1/incident-drafts',
+    expect.objectContaining({ method: 'POST', body: expect.stringContaining('"damageCategory":"CRUSHED"') }),
+  )
+  expect(api).toHaveBeenCalledWith(
+    '/incident-drafts/draft-1/evidence/1',
+    expect.objectContaining({ method: 'PUT', body: file }),
+  )
+  expect(api).toHaveBeenCalledWith(
+    '/incident-drafts/draft-1/submit',
+    expect.objectContaining({ method: 'POST' }),
+  )
+  expect(api.mock.calls.some(([path]) => String(path).endsWith('/damage'))).toBe(false)
   wrapper.unmount()
 })

@@ -13,6 +13,11 @@ import {
   customerAddresses, deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
   fulfillmentAddressChangeRequests, fulfillmentAddressChangeTasks, fulfillmentTasks, orders,
 } from '../src/db/schema'
+import { fakeImages } from './helpers/fake-images'
+
+const evidencePut = vi.fn(async () => undefined)
+const evidenceDelete = vi.fn(async () => undefined)
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46])
 
 const env = {
   JWT_SECRET: 'test-secret',
@@ -21,6 +26,11 @@ const env = {
   APP_ENV: 'local' as const,
   HYPERDRIVE: { connectionString: 'unused' } as Hyperdrive,
   BUCKET: {} as R2Bucket,
+  EVIDENCE_BUCKET: {
+    put: evidencePut,
+    delete: evidenceDelete,
+  } as unknown as R2Bucket,
+  IMAGES: fakeImages(),
   HANDOFF_CODE_SECRET: Buffer.from(new Uint8Array(32).fill(3)).toString('base64url') as string | undefined,
 }
 
@@ -41,7 +51,13 @@ beforeEach(async () => {
   })
   storeId = store.id
   customerId = (await createVerifiedTestUser({ name: 'Cliente', email: `c-${crypto.randomUUID()}@t.local`, role: 'CUSTOMER' })).id
-  driverId = crypto.randomUUID()
+  driverId = (await createVerifiedTestUser({
+    name: 'Duda',
+    email: `d-${crypto.randomUUID()}@t.local`,
+    phone: '11999999999',
+    role: 'DRIVER',
+    status: 'ACTIVE',
+  })).id
   driverToken = await createTestSession({ sub: driverId, role: 'DRIVER', name: 'Duda' }, env.JWT_SECRET)
 })
 
@@ -53,14 +69,24 @@ async function activeTask(status: 'READY' | 'ACTIVE') {
   const [task] = await testDb.insert(fulfillmentTasks).values({
     orderId: order!.id, storeId, customerId, fulfillment: 'DELIVERY', origin: 'ORIGINAL', status, destAddressText: 'Rua Cliente',
   }).returning()
-  const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'ASSIGNED', target: 'GENERAL' }).returning()
+  const [job] = await testDb.insert(deliveryJobs).values({
+    storeId,
+    status: status === 'ACTIVE' ? 'IN_ROUTE' : 'ASSIGNED',
+    target: 'GENERAL',
+  }).returning()
   await testDb.insert(deliveryJobTasks).values({ jobId: job!.id, taskId: task!.id })
   const [assignment] = await testDb.insert(deliveryAssignments).values({ jobId: job!.id, driverUserId: driverId, status: 'ACTIVE', assignmentMode: 'GENERAL_POOL' }).returning()
   await testDb.insert(deliveryAssignmentTasks).values({ assignmentId: assignment!.id, taskId: task!.id, payCents: 500 })
   return { orderId: order!.id, taskId: task!.id, jobId: job!.id, assignmentId: assignment!.id }
 }
 
-function h() { return { Authorization: `Bearer ${driverToken}`, 'Content-Type': 'application/json' } }
+function h(contentType = 'application/json') {
+  return {
+    Authorization: `Bearer ${driverToken}`,
+    'Content-Type': contentType,
+    'Idempotency-Key': crypto.randomUUID(),
+  }
+}
 
 describe('driver operations routes', () => {
   it('requires auth', async () => {
@@ -77,10 +103,28 @@ describe('driver operations routes', () => {
 
   it('reports cargo damage: task awaits its return', async () => {
     const t = await activeTask('ACTIVE')
-    const res = await app.request(`/driver/fulfillment-tasks/${t.taskId}/damage`, {
-      method: 'POST', headers: h(), body: JSON.stringify({ damageCategory: 'SPILLED', note: 'caiu', requestId: crypto.randomUUID() }),
+    const created = await app.request(`/driver/fulfillment-tasks/${t.taskId}/incident-drafts`, {
+      method: 'POST',
+      headers: h(),
+      body: JSON.stringify({ damageCategory: 'SPILLED', note: 'caiu' }),
     }, env)
-    expect(res.status).toBe(200)
+    expect(created.status).toBe(201)
+    const draft = await created.json() as { id: string }
+    const beforeSubmit = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, t.taskId))
+    expect(beforeSubmit[0]!.status).toBe('ACTIVE')
+
+    const uploaded = await app.request(`/incident-drafts/${draft.id}/evidence/1`, {
+      method: 'PUT',
+      headers: h('image/jpeg'),
+      body: JPEG,
+    }, env)
+    expect(uploaded.status).toBe(201)
+
+    const submitted = await app.request(`/incident-drafts/${draft.id}/submit`, {
+      method: 'POST',
+      headers: h(),
+    }, env)
+    expect(submitted.status).toBe(200)
     const [task] = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, t.taskId))
     // Damaged goods are still in custody and the Store has not decided: not terminal yet.
     expect(task!.status).toBe('AWAITING_RETURN')
@@ -89,7 +133,15 @@ describe('driver operations routes', () => {
   it('accepts a pending address change: destination is updated', async () => {
     const t = await activeTask('ACTIVE')
     const [addr] = await testDb.insert(customerAddresses).values({ userId: customerId, label: 'Novo', addressText: 'Rua Nova', lat: -23.3, lng: -46.4 }).returning()
-    const [req] = await testDb.insert(fulfillmentAddressChangeRequests).values({ orderId: t.orderId, customerId, proposedAddressId: addr!.id, addressText: 'Rua Nova', lat: -23.3, lng: -46.4 }).returning()
+    const [req] = await testDb.insert(fulfillmentAddressChangeRequests).values({
+      orderId: t.orderId,
+      customerId,
+      proposedAddressId: addr!.id,
+      addressText: 'Rua Nova',
+      lat: -23.3,
+      lng: -46.4,
+      distanceKm: 4,
+    }).returning()
     const [proposal] = await testDb.insert(fulfillmentAddressChangeTasks).values({ requestId: req!.id, taskId: t.taskId, assignmentId: t.assignmentId, status: 'PENDING', proposedDriverPayCents: 900 }).returning()
 
     const res = await app.request(`/driver/address-changes/${proposal!.id}/accept`, { method: 'POST', headers: h() }, env)

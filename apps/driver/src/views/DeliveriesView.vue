@@ -28,6 +28,7 @@ type ActiveTask = {
   taskId: string
   orderId: string
   jobId: string
+  jobStatus: string
   assignmentId: string
   status: 'READY' | 'ACTIVE'
   origin: string
@@ -35,6 +36,7 @@ type ActiveTask = {
   pickupSource: 'STORE' | 'DRIVER'
   pickupMode: 'CLICK' | 'QR' | 'NONE' | null
   custodyHeld: boolean
+  arrivedDestination: boolean
   payCents: number
   paymentMethod: PaymentMethod
   totalCents: number
@@ -54,6 +56,12 @@ type ActiveTask = {
   destLng: number | null
   incident: Incident | null
   addressChange: AddressChange | null
+  rescue: {
+    transferId: string
+    status: 'ASSIGNED' | 'ARRIVED'
+    pickupPoint: { lat: number; lng: number }
+    sourceUnavailableAfter: string | null
+  } | null
 }
 type ReturnCard = {
   obligationId: string
@@ -66,16 +74,32 @@ type ReturnCard = {
   totalPayCents: number | null
 }
 type PickupProof = { mode: 'CLICK' | 'QR' | 'NONE'; pin: string; qrToken: string | null; qrExpiresAt: string | null }
+type RescueSource = { transferId: string; status: 'ASSIGNED' | 'ARRIVED'; taskCount: number; storeName: string }
+type RescueProof = { code: string; qrToken: string; qrExpiresAt: string }
 
 const active = ref<ActiveTask[]>([])
 const returns = ref<ReturnCard[]>([])
+const rescueSources = ref<RescueSource[]>([])
 const error = ref('')
 const busy = ref<string | null>(null)
+const now = ref(Date.now())
 const pickupProofs = ref<Record<string, PickupProof>>({})
 const deliveryCodes = ref<Record<string, string>>({})
-const scanningForJob = ref<string | null>(null)
+const rescueCodes = ref<Record<string, string>>({})
+const rescueProofs = ref<Record<string, RescueProof>>({})
+const damageCategories = ref<Record<string, string>>({})
+const damageNotes = ref<Record<string, string>>({})
+const damageFiles = ref<Record<string, File[]>>({})
+const damageDrafts = new Map<string, string>()
+const damageUploadedSlots = new Map<string, Set<number>>()
+const scanning = ref<
+  | { kind: 'STORE'; jobId: string }
+  | { kind: 'RESCUE'; transferId: string }
+  | null
+>(null)
 let coordinator: AdaptiveRefreshController | undefined
 let disposeHealth: (() => void) | undefined
+let clockTimer: ReturnType<typeof setInterval> | undefined
 const pollingEnabled = operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING)
 const pollingIntervalMs = operationalPollingIntervalMs(import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS)
 function refresh(): Promise<void> {
@@ -84,10 +108,15 @@ function refresh(): Promise<void> {
 
 async function load(ctx: RefreshRunContext): Promise<void> {
   try {
-    const snapshot = await api<{ active: ActiveTask[]; returns: ReturnCard[] }>('/driver/operations')
+    const snapshot = await api<{
+      active: ActiveTask[]
+      returns: ReturnCard[]
+      rescueSources: RescueSource[]
+    }>('/driver/operations')
     if (ctx.isStale()) return
     active.value = snapshot.active
     returns.value = snapshot.returns
+    rescueSources.value = snapshot.rescueSources ?? []
   } catch (e) {
     if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
   }
@@ -103,10 +132,12 @@ onMounted(() => {
   void coordinator.start()
   disposeHealth = subscribePushHealth(() => coordinator?.syncHealth())
   window.addEventListener('delivery:push', onPush)
+  clockTimer = setInterval(() => { now.value = Date.now() }, 1000)
 })
 onBeforeUnmount(() => {
   coordinator?.dispose()
   disposeHealth?.()
+  clearInterval(clockTimer)
   window.removeEventListener('delivery:push', onPush)
 })
 
@@ -140,10 +171,40 @@ async function collect(jobId: string) {
   await run(jobId, () => api(`/driver/delivery-jobs/${jobId}/collect`, { method: 'POST' }).then(() => { delete pickupProofs.value[jobId] }), 'Não foi possível confirmar a coleta.')
 }
 async function consumeQr(token: string) {
-  const jobId = scanningForJob.value
-  scanningForJob.value = null
-  if (!jobId) return
-  await run(jobId, () => api('/driver/delivery-jobs/pickup-qr', { method: 'POST', body: JSON.stringify({ token }) }).then(() => { delete pickupProofs.value[jobId] }), 'QR inválido ou expirado.')
+  const target = scanning.value
+  scanning.value = null
+  if (!target) return
+  if (target.kind === 'STORE') {
+    await run(target.jobId, () => api('/driver/delivery-jobs/pickup-qr', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }).then(() => { delete pickupProofs.value[target.jobId] }), 'QR inválido ou expirado.')
+    return
+  }
+  await run(target.transferId, async () => api(
+    `/driver/rescue-transfers/${target.transferId}/complete`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        method: 'QR',
+        token,
+        location: await foregroundLocation(),
+        requestId: rid(),
+      }),
+    },
+  ), 'QR de resgate inválido ou expirado.')
+}
+async function arriveStore(jobId: string) {
+  await run(jobId, async () => api(`/driver/delivery-jobs/${jobId}/arrive-store`, {
+    method: 'POST',
+    body: JSON.stringify({ location: await foregroundLocation(), requestId: rid() }),
+  }), 'Não foi possível confirmar a chegada à loja.')
+}
+async function arriveDestination(t: ActiveTask) {
+  await run(t.taskId, async () => api(`/driver/fulfillment-tasks/${t.taskId}/arrive-destination`, {
+    method: 'POST',
+    body: JSON.stringify({ location: await foregroundLocation(), requestId: rid() }),
+  }), 'Não foi possível confirmar a chegada ao destino.')
 }
 
 // --- Delivery (per task) ---
@@ -162,13 +223,60 @@ async function reportProblem(t: ActiveTask, reason: string) {
   }
   await run(t.taskId, async () => api(`/driver/fulfillment-tasks/${t.taskId}/delivery-attempt`, { method: 'POST', body: JSON.stringify({ reason, location: await foregroundLocation(), requestId: rid() }) }), 'Não foi possível registrar o problema.')
 }
-async function reportDamage(t: ActiveTask, event: Event) {
-  const select = event.target as HTMLSelectElement
-  const damageCategory = select.value
-  select.value = ''
-  if (!damageCategory) return
-  const note = prompt('Descreva a avaria (opcional):')?.trim() || undefined
-  await run(t.taskId, () => api(`/driver/fulfillment-tasks/${t.taskId}/damage`, { method: 'POST', body: JSON.stringify({ damageCategory, ...(note ? { note } : {}), requestId: rid() }) }), 'Não foi possível registrar a avaria.')
+function selectDamageEvidence(taskId: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  const selected = [...(input.files ?? [])].slice(0, 3)
+  const invalid = selected.length < 1 || selected.some((file) =>
+    !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)
+    || file.size > 5 * 1024 * 1024)
+  if (invalid) {
+    error.value = 'Envie de 1 a 3 fotos JPEG, PNG ou WebP de no máximo 5 MiB cada.'
+    input.value = ''
+    damageFiles.value[taskId] = []
+    return
+  }
+  damageFiles.value[taskId] = selected
+  damageDrafts.delete(taskId)
+  damageUploadedSlots.delete(taskId)
+}
+async function reportDamage(t: ActiveTask) {
+  const damageCategory = damageCategories.value[t.taskId]
+  const files = damageFiles.value[t.taskId] ?? []
+  if (!damageCategory || files.length < 1) return
+  await run(t.taskId, async () => {
+    let draftId = damageDrafts.get(t.taskId)
+    if (!draftId) {
+      const draft = await api<{ id: string }>(`/driver/fulfillment-tasks/${t.taskId}/incident-drafts`, {
+        method: 'POST',
+        body: JSON.stringify({
+          damageCategory,
+          ...(damageNotes.value[t.taskId]?.trim()
+            ? { note: damageNotes.value[t.taskId]!.trim() }
+            : {}),
+        }),
+      })
+      draftId = draft.id
+      damageDrafts.set(t.taskId, draftId)
+    }
+    const uploaded = damageUploadedSlots.get(t.taskId) ?? new Set<number>()
+    damageUploadedSlots.set(t.taskId, uploaded)
+    for (const [index, file] of files.entries()) {
+      const slot = index + 1
+      if (uploaded.has(slot)) continue
+      await api(`/incident-drafts/${draftId}/evidence/${slot}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type },
+        body: file,
+      })
+      uploaded.add(slot)
+    }
+    await api(`/incident-drafts/${draftId}/submit`, { method: 'POST' })
+    delete damageCategories.value[t.taskId]
+    delete damageNotes.value[t.taskId]
+    delete damageFiles.value[t.taskId]
+    damageDrafts.delete(t.taskId)
+    damageUploadedSlots.delete(t.taskId)
+  }, 'Não foi possível registrar a avaria.')
 }
 async function resumeIncident(t: ActiveTask) {
   if (!t.incident) return
@@ -188,10 +296,41 @@ async function releaseJob(jobId: string) {
   await run(jobId, () => api(`/driver/delivery-jobs/${jobId}/release`, { method: 'POST', body: JSON.stringify({ requestId: rid() }) }), 'Não foi possível liberar.')
 }
 async function transferCustody(jobId: string) {
-  await run(jobId, () => api(`/driver/delivery-jobs/${jobId}/transfer`, { method: 'POST' }), 'Não foi possível transferir a custódia.')
+  const task = active.value.find((candidate) => candidate.jobId === jobId)
+  const transferId = task?.rescue?.transferId
+  const code = transferId ? rescueCodes.value[transferId] ?? '' : ''
+  if (!transferId || !/^\d{6}$/.test(code)) return
+  await run(jobId, async () => api(`/driver/rescue-transfers/${transferId}/complete`, {
+    method: 'POST',
+    body: JSON.stringify({
+      method: 'CODE',
+      code,
+      location: await foregroundLocation(),
+      requestId: rid(),
+    }),
+  }), 'Não foi possível transferir a custódia.')
 }
 async function sourceUnavailable(jobId: string) {
-  await run(jobId, () => api(`/driver/delivery-jobs/${jobId}/source-unavailable`, { method: 'POST' }), 'Não foi possível registrar origem indisponível.')
+  const transferId = active.value.find((candidate) => candidate.jobId === jobId)?.rescue?.transferId
+  if (!transferId) return
+  await run(jobId, () => api(`/driver/rescue-transfers/${transferId}/source-unavailable`, {
+    method: 'POST',
+    body: JSON.stringify({ requestId: rid() }),
+  }), 'Não foi possível registrar origem indisponível.')
+}
+async function arriveRescueSource(jobId: string) {
+  await run(jobId, async () => api(`/driver/delivery-jobs/${jobId}/arrive-source`, {
+    method: 'POST',
+    body: JSON.stringify({ location: await foregroundLocation(), requestId: rid() }),
+  }), 'Não foi possível confirmar a chegada à origem.')
+}
+async function loadRescueProof(transferId: string) {
+  await run(transferId, async () => {
+    rescueProofs.value[transferId] = await api<RescueProof>(
+      `/driver/rescue-transfers/${transferId}/proof`,
+      { method: 'POST', body: JSON.stringify({ requestId: rid() }) },
+    )
+  }, 'Não foi possível gerar o comprovante de transferência.')
 }
 
 // --- Address change + returns ---
@@ -214,23 +353,67 @@ function paymentLine(t: ActiveTask) {
   return `Receber: ${formatBRL(t.totalCents)} (${how})`
 }
 
-type JobGroup = { jobId: string; pickupSource: 'STORE' | 'DRIVER'; storeName: string; storeAddressText: string; storeLat: number; storeLng: number; storePhone: string; tasks: ActiveTask[] }
+type JobGroup = {
+  jobId: string
+  jobStatus: string
+  pickupSource: 'STORE' | 'DRIVER'
+  storeName: string
+  storeAddressText: string
+  storeLat: number
+  storeLng: number
+  storePhone: string
+  rescue: ActiveTask['rescue']
+  tasks: ActiveTask[]
+}
 const toCollect = computed<JobGroup[]>(() => {
   const grouped = new Map<string, JobGroup>()
   for (const t of active.value) {
-    if (t.status !== 'READY') continue
-    const g = grouped.get(t.jobId) ?? { jobId: t.jobId, pickupSource: t.pickupSource, storeName: t.storeName, storeAddressText: t.storeAddressText, storeLat: t.storeLat, storeLng: t.storeLng, storePhone: t.storePhone, tasks: [] }
+    if (t.status !== 'READY' && !(t.pickupSource === 'DRIVER' && t.rescue)) continue
+    const g = grouped.get(t.jobId) ?? {
+      jobId: t.jobId,
+      jobStatus: t.jobStatus,
+      pickupSource: t.pickupSource,
+      storeName: t.storeName,
+      storeAddressText: t.storeAddressText,
+      storeLat: t.storeLat,
+      storeLng: t.storeLng,
+      storePhone: t.storePhone,
+      rescue: t.rescue,
+      tasks: [],
+    }
     g.tasks.push(t)
     grouped.set(t.jobId, g)
   }
   return [...grouped.values()]
 })
-const toDeliver = computed(() => active.value.filter((t) => t.status === 'ACTIVE'))
+const toDeliver = computed(() =>
+  active.value.filter((t) => t.status === 'ACTIVE' && t.rescue === null))
 </script>
 
 <template>
   <main class="mx-auto max-w-lg space-y-4 p-4">
     <p v-if="error" class="text-sm text-red-600">{{ error }}</p>
+
+    <section v-if="rescueSources.length" class="rounded border border-orange-400 bg-orange-50 p-3">
+      <h2 class="font-bold">Transferir carga para outro entregador</h2>
+      <p class="text-xs text-orange-800">Mantenha a carga com você até o código ser confirmado.</p>
+      <ul class="mt-2 space-y-2">
+        <li v-for="source in rescueSources" :key="source.transferId" class="rounded border border-orange-300 bg-white p-3">
+          <p class="font-semibold">{{ source.storeName }} · {{ source.taskCount }} entrega(s)</p>
+          <button
+            v-if="!rescueProofs[source.transferId]"
+            class="mt-2 rounded bg-black px-2 py-1 text-sm text-white"
+            :disabled="busy === source.transferId"
+            @click="loadRescueProof(source.transferId)"
+          >Gerar código de transferência</button>
+          <div v-else class="mt-2 space-y-1">
+            <p class="text-xs">Passe este código ao entregador que chegou:</p>
+            <strong class="block font-mono text-3xl tracking-[.3em]">{{ rescueProofs[source.transferId]!.code }}</strong>
+            <p class="text-xs text-gray-500">Expira em {{ new Date(rescueProofs[source.transferId]!.qrExpiresAt).toLocaleString('pt-BR') }}.</p>
+          </div>
+        </li>
+      </ul>
+    </section>
 
     <section v-if="returns.length" class="rounded border border-yellow-500 bg-yellow-50 p-3">
       <h2 class="font-bold">📦 Devolver na loja ({{ returns.length }})</h2>
@@ -246,11 +429,14 @@ const toDeliver = computed(() => active.value.filter((t) => t.status === 'ACTIVE
     </section>
 
     <section>
-      <h2 class="font-bold">Coletar na loja ({{ toCollect.length }})</h2>
+      <h2 class="font-bold">Coletar ({{ toCollect.length }})</h2>
       <ul class="mt-2 space-y-2">
         <li v-for="g in toCollect" :key="g.jobId" class="rounded border p-3" :class="g.pickupSource === 'DRIVER' ? 'border-orange-400 bg-orange-50' : ''">
           <p class="font-semibold">{{ g.storeName }}<span v-if="g.pickupSource === 'DRIVER'" class="ml-1 text-xs font-semibold text-orange-700">🔁 resgate</span></p>
-          <p class="text-xs text-gray-500">Coleta: {{ g.storeAddressText }} · {{ g.tasks.length }} entrega(s)</p>
+          <p class="text-xs text-gray-500">
+            {{ g.pickupSource === 'DRIVER' ? 'Coleta com outro entregador' : `Coleta: ${g.storeAddressText}` }}
+            · {{ g.tasks.length }} entrega(s)
+          </p>
           <ul class="mt-1 space-y-1">
             <li v-for="t in g.tasks" :key="t.taskId" class="text-xs text-gray-600">
               → {{ t.destAddressText ?? 'Retirada' }}
@@ -262,22 +448,64 @@ const toDeliver = computed(() => active.value.filter((t) => t.status === 'ACTIVE
             </li>
           </ul>
           <div class="mt-2 flex flex-wrap gap-2 text-sm">
-            <a :href="waze(g.storeLat, g.storeLng)" target="_blank" class="rounded border px-2 py-1 underline">Waze loja</a>
-            <a :href="`https://wa.me/55${g.storePhone}`" target="_blank" class="rounded border px-2 py-1 underline">WhatsApp loja</a>
             <template v-if="g.pickupSource === 'DRIVER'">
-              <button class="rounded bg-black px-2 py-1 text-white" :disabled="busy === g.jobId" @click="transferCustody(g.jobId)">Receber carga</button>
-              <button class="rounded border border-red-500 px-2 py-1 text-red-600" :disabled="busy === g.jobId" @click="sourceUnavailable(g.jobId)">Origem indisponível</button>
+              <a
+                v-if="g.rescue"
+                :href="waze(g.rescue.pickupPoint.lat, g.rescue.pickupPoint.lng)"
+                target="_blank"
+                class="rounded border px-2 py-1 underline"
+              >Waze origem</a>
+              <button
+                v-if="g.rescue?.status === 'ASSIGNED'"
+                class="rounded bg-black px-2 py-1 text-white"
+                :disabled="busy === g.jobId"
+                @click="arriveRescueSource(g.jobId)"
+              >Cheguei à origem</button>
+              <template v-else-if="g.rescue?.status === 'ARRIVED'">
+                <input
+                  v-model="rescueCodes[g.rescue.transferId]"
+                  aria-label="Código de transferência do resgate"
+                  inputmode="numeric"
+                  maxlength="6"
+                  pattern="[0-9]{6}"
+                  class="min-w-0 flex-1 rounded border p-2"
+                  placeholder="Código de 6 dígitos"
+                />
+                <button
+                  class="rounded bg-black px-2 py-1 text-white disabled:opacity-40"
+                  :disabled="busy === g.jobId || !/^[0-9]{6}$/.test(rescueCodes[g.rescue.transferId] ?? '')"
+                  @click="transferCustody(g.jobId)"
+                >Receber carga</button>
+                <button
+                  class="rounded border px-2 py-1"
+                  :disabled="busy === g.jobId"
+                  @click="scanning = { kind: 'RESCUE', transferId: g.rescue.transferId }"
+                >Ler QR</button>
+                <button
+                  class="rounded border border-red-500 px-2 py-1 text-red-600"
+                  :disabled="busy === g.jobId || (g.rescue.sourceUnavailableAfter !== null && now < new Date(g.rescue.sourceUnavailableAfter).getTime())"
+                  @click="sourceUnavailable(g.jobId)"
+                >Origem indisponível</button>
+              </template>
             </template>
             <template v-else>
-              <button v-if="!pickupProofs[g.jobId]" class="rounded border px-2 py-1" :disabled="busy === g.jobId" @click="loadPickupProof(g.jobId)">Ver confirmação de coleta</button>
-              <template v-else>
+              <a :href="waze(g.storeLat, g.storeLng)" target="_blank" class="rounded border px-2 py-1 underline">Waze loja</a>
+              <a :href="`https://wa.me/55${g.storePhone}`" target="_blank" class="rounded border px-2 py-1 underline">WhatsApp loja</a>
+              <button
+                v-if="g.jobStatus === 'ASSIGNED'"
+                class="rounded bg-black px-2 py-1 text-white"
+                :disabled="busy === g.jobId"
+                @click="arriveStore(g.jobId)"
+              >Cheguei à loja</button>
+              <button v-else-if="!pickupProofs[g.jobId]" class="rounded border px-2 py-1" :disabled="busy === g.jobId" @click="loadPickupProof(g.jobId)">Ver confirmação de coleta</button>
+              <template v-else-if="pickupProofs[g.jobId]">
                 <strong class="rounded bg-gray-50 px-2 py-1 font-mono text-lg tracking-widest">PIN {{ pickupProofs[g.jobId]!.pin }}</strong>
                 <button v-if="pickupProofs[g.jobId]!.mode === 'NONE'" class="rounded bg-black px-2 py-1 text-white" :disabled="busy === g.jobId" @click="collect(g.jobId)">Coletei</button>
                 <span v-else-if="pickupProofs[g.jobId]!.mode === 'CLICK'" class="rounded bg-blue-50 px-2 py-1 text-xs">Informe o PIN à loja e aguarde a confirmação.</span>
-                <button v-else class="rounded bg-black px-2 py-1 text-white" @click="scanningForJob = g.jobId">Ler QR da loja</button>
+                <button v-else class="rounded bg-black px-2 py-1 text-white" @click="scanning = { kind: 'STORE', jobId: g.jobId }">Ler QR da loja</button>
               </template>
             </template>
-            <button class="rounded border border-red-400 px-2 py-1 text-red-600" :disabled="busy === g.jobId" @click="releaseJob(g.jobId)">Liberar</button>
+            <button v-if="g.pickupSource === 'STORE'" class="rounded border border-red-400 px-2 py-1 text-red-600" :disabled="busy === g.jobId" @click="releaseJob(g.jobId)">Liberar</button>
             <button :data-testid="`unsafe-before-pickup-${g.tasks[0]!.taskId}`" class="rounded border border-red-600 px-2 py-1 text-red-700" :disabled="busy === g.tasks[0]!.taskId" @click="reportProblem(g.tasks[0]!, 'UNSAFE_DELIVERY')">Local inseguro</button>
             <button class="rounded border border-orange-500 px-2 py-1 text-orange-700" :disabled="busy === g.jobId" @click="cannotContinue(g.tasks[0]!)">Não posso continuar</button>
           </div>
@@ -313,16 +541,24 @@ const toDeliver = computed(() => active.value.filter((t) => t.status === 'ACTIVE
           <div class="mt-2 flex flex-wrap gap-2 text-sm">
             <a v-if="t.destLat && t.destLng" :href="waze(t.destLat, t.destLng)" target="_blank" class="rounded border px-2 py-1 underline">Waze cliente</a>
             <a v-if="wa(t.customerPhone)" :href="wa(t.customerPhone)!" target="_blank" class="rounded border px-2 py-1 underline">WhatsApp cliente</a>
-            <input v-model="deliveryCodes[t.taskId]" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" aria-label="Código de recebimento do cliente" placeholder="Código de 6 dígitos" class="min-w-0 flex-1 rounded border p-2" />
-            <button :disabled="!/^[0-9]{6}$/.test(deliveryCodes[t.taskId] ?? '') || busy === t.taskId" class="rounded bg-green-600 px-2 py-1 text-white disabled:opacity-40" @click="deliver(t)">Finalizar entrega</button>
-            <select aria-label="Registrar problema na entrega" class="rounded border p-1" :disabled="busy === t.taskId" @change="reportProblem(t, ($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''">
+            <button
+              v-if="!t.arrivedDestination"
+              class="rounded bg-black px-2 py-1 text-white"
+              :disabled="busy === t.taskId"
+              @click="arriveDestination(t)"
+            >Cheguei ao cliente</button>
+            <template v-else>
+              <input v-model="deliveryCodes[t.taskId]" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" aria-label="Código de recebimento do cliente" placeholder="Código de 6 dígitos" class="min-w-0 flex-1 rounded border p-2" />
+              <button :disabled="!/^[0-9]{6}$/.test(deliveryCodes[t.taskId] ?? '') || busy === t.taskId" class="rounded bg-green-600 px-2 py-1 text-white disabled:opacity-40" @click="deliver(t)">Finalizar entrega</button>
+            </template>
+            <select v-if="t.arrivedDestination" aria-label="Registrar problema na entrega" class="rounded border p-1" :disabled="busy === t.taskId" @change="reportProblem(t, ($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''">
               <option value="">Problema…</option>
               <option value="CUSTOMER_UNAVAILABLE">Cliente ausente</option>
               <option value="WRONG_ADDRESS">Endereço incorreto</option>
               <option value="REFUSED_PAYMENT">Pagamento recusado</option>
               <option value="UNSAFE_DELIVERY">Local inseguro</option>
             </select>
-            <select aria-label="Registrar avaria" class="rounded border border-red-500 p-1 text-red-700" :disabled="busy === t.taskId" @change="reportDamage(t, $event)">
+            <select v-model="damageCategories[t.taskId]" aria-label="Categoria da avaria" class="rounded border border-red-500 p-1 text-red-700" :disabled="busy === t.taskId || damageDrafts.has(t.taskId)">
               <option value="">Carga avariada…</option>
               <option value="SPILLED">Derramada</option>
               <option value="CRUSHED">Amassada</option>
@@ -332,6 +568,31 @@ const toDeliver = computed(() => active.value.filter((t) => t.status === 'ACTIVE
               <option value="MISSING_PARTS">Itens faltando</option>
               <option value="OTHER_DAMAGE">Outro</option>
             </select>
+            <template v-if="damageCategories[t.taskId]">
+              <input
+                v-model="damageNotes[t.taskId]"
+                aria-label="Descrição da avaria"
+                class="min-w-0 rounded border p-1"
+                maxlength="1000"
+                placeholder="Descrição opcional"
+                :disabled="busy === t.taskId || damageDrafts.has(t.taskId)"
+              />
+              <input
+                aria-label="Fotos da avaria"
+                class="max-w-full text-xs"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                :disabled="busy === t.taskId || damageDrafts.has(t.taskId)"
+                @change="selectDamageEvidence(t.taskId, $event)"
+              />
+              <button
+                :data-testid="`submit-damage-${t.taskId}`"
+                class="rounded bg-red-700 px-2 py-1 text-white disabled:opacity-40"
+                :disabled="busy === t.taskId || !(damageFiles[t.taskId]?.length)"
+                @click="reportDamage(t)"
+              >Enviar avaria</button>
+            </template>
             <button class="rounded border border-orange-500 px-2 py-1 text-orange-700" :disabled="busy === t.jobId" @click="cannotContinue(t)">Não posso continuar</button>
           </div>
         </li>
@@ -339,9 +600,9 @@ const toDeliver = computed(() => active.value.filter((t) => t.status === 'ACTIVE
       <p v-if="toDeliver.length === 0" class="mt-1 text-sm text-gray-500">Nada em rota.</p>
     </section>
 
-    <div v-if="scanningForJob" class="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-4">
+    <div v-if="scanning" class="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-4">
       <div class="w-full max-w-md rounded bg-white p-3">
-        <PickupQrScanner @decoded="consumeQr" @cancel="scanningForJob = null" @error="error = 'Câmera indisponível. Peça à loja a confirmação manual.'" />
+        <PickupQrScanner @decoded="consumeQr" @cancel="scanning = null" @error="error = 'Câmera indisponível. Use o código de seis dígitos.'" />
       </div>
     </div>
   </main>

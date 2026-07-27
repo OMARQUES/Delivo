@@ -29,7 +29,14 @@ beforeEach(async () => {
 })
 afterAll(closeTestDb)
 function req(path: string, init: RequestInit, token: string) {
-  return app.request(path, { ...init, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` } }, env)
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(init.method ?? 'GET')) {
+    headers['Idempotency-Key'] = crypto.randomUUID()
+  }
+  return app.request(path, { ...init, headers }, env)
 }
 describe('ofertas via HTTP', () => {
   it('cobre publicação, tenant, RBAC, listagem e aceite', async () => {

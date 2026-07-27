@@ -23,6 +23,7 @@ import {
   sendChannelMessage,
   type CommActor,
 } from '../services/order-communication.service'
+import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
 
 // FLOW-COMMS-01: participant channel API. Every route requires live authentication but no
 // single route-level role — the service resolves Customer / owning Store / current or
@@ -30,6 +31,7 @@ import {
 // avoids the Customer-only /orders/* middleware.
 export const communicationRoutes = createRouter()
 communicationRoutes.use('/order-communications/*', authMiddleware)
+communicationRoutes.use('/order-communications/*', fulfillmentCommandMiddleware())
 communicationRoutes.use('/order-communications/*', async (c, next) => {
   await next()
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)

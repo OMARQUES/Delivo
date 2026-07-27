@@ -17,15 +17,18 @@ import { webPushFor } from '../../lib/push'
  * The unit of work is a fulfillment task. READY tasks with no active job are dispatchable: the
  * Store selects 1..N and they become ONE delivery job (a "package" is simply a job with several
  * tasks). In-flight tasks show their job, driver and frozen pay, with pickup confirmation per job.
- * Returns are return obligations; incidents are decided in place. The commercial order lifecycle
- * (status, amendments, cancellations) stays on the Pedidos screen.
+ * Returns are return obligations; incidents and the commercial preparation lifecycle are decided
+ * here. /loja/pedidos is deliberately read-only.
  */
 
 type TaskIncident = { id: string; family: string; type: string; visibility: string; currentDeadlineAt: string | null }
 type TaskCard = {
   taskId: string
   orderId: string
-  status: 'PLANNED' | 'READY' | 'ACTIVE' | 'AWAITING_RETURN'
+  orderStatus: 'AWAITING_PAYMENT' | 'PENDING' | 'ACCEPTED' | 'PREPARING' | 'READY' | 'FULFILLING' | 'DELIVERED' | 'NOT_FULFILLED' | 'CANCELLED'
+  cancelRequestedAt: string | null
+  cancelRequestNote: string | null
+  status: 'PLANNED' | 'READY' | 'ACTIVE' | 'AWAITING_RETURN' | 'AWAITING_RESOLUTION'
   origin: string
   fulfillment: 'DELIVERY' | 'PICKUP'
   customerName: string
@@ -66,6 +69,15 @@ type IncidentCard = {
 type Fulfillment = { tasks: TaskCard[]; returns: ReturnCard[]; incidents: IncidentCard[] }
 type PickupProof = { mode: 'CLICK' | 'QR' | 'NONE'; pin: string; qrToken: string | null; qrExpiresAt: string | null }
 type DriverOption = { driverUserId: string; name: string }
+type AmendmentEditor = {
+  id: string
+  status: string
+  items: Array<{ id: string; nameSnapshot: string; quantity: number }>
+  amendment: null | {
+    id: string
+    items: Array<{ nameSnapshot: string; oldQuantity: number; newQuantity: number }>
+  }
+}
 
 const tasks = ref<TaskCard[]>([])
 const returns = ref<ReturnCard[]>([])
@@ -78,6 +90,11 @@ const target = ref<'GENERAL' | 'OWN' | 'SPECIFIC'>('GENERAL')
 const specificDriver = ref('')
 const pickupProofs = ref<Record<string, PickupProof>>({})
 const handoffCodes = ref<Record<string, string>>({})
+const amendmentEditor = ref<AmendmentEditor | null>(null)
+const amendmentQuantities = ref<Record<string, number>>({})
+const amendmentNote = ref('')
+const cancelOrderId = ref<string | null>(null)
+const cancelReason = ref('')
 let coordinator: AdaptiveRefreshController | undefined
 let disposeHealth: (() => void) | undefined
 const push = webPushFor('STORE')
@@ -202,7 +219,7 @@ async function decideReturn(r: ReturnCard, action: 'confirm' | 'waive') {
     'Não foi possível concluir a devolução.')
 }
 
-async function resolveDamage(incident: IncidentCard, resolution: 'REPLACEMENT' | 'REFUND' | 'WAIVED') {
+async function resolveDamage(incident: IncidentCard, resolution: 'REPLACEMENT' | 'REFUND' | 'CONTEST') {
   await run(incident.id, () => api(`/store/me/incidents/${incident.id}/damage-resolution`, {
     method: 'POST', body: JSON.stringify({ resolution }),
   }), 'Não foi possível resolver a avaria.')
@@ -214,10 +231,105 @@ async function decideClaim(incident: IncidentCard, decision: 'REFUND_EXACT' | 'S
   }), 'Não foi possível decidir a reclamação.')
 }
 
+const nextCommercialStatus = {
+  PENDING: { to: 'ACCEPTED', label: 'Aceitar pedido' },
+  ACCEPTED: { to: 'PREPARING', label: 'Iniciar preparo' },
+  PREPARING: { to: 'READY', label: 'Marcar pronto' },
+} as const
+
+async function advanceOrder(t: TaskCard) {
+  const transition = nextCommercialStatus[t.orderStatus as keyof typeof nextCommercialStatus]
+  if (!transition) return
+  await run(`order:${t.orderId}`, () => api(`/store/me/orders/${t.orderId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ to: transition.to }),
+  }), 'Não foi possível avançar o pedido.')
+}
+
+async function decideCancellation(t: TaskCard, approve: boolean) {
+  await run(`order:${t.orderId}`, () => api(
+    `/store/me/orders/${t.orderId}/cancel-request/${approve ? 'approve' : 'deny'}`,
+    { method: 'POST' },
+  ), 'Não foi possível responder ao cancelamento.')
+}
+
+async function openAmendment(t: TaskCard) {
+  if (busy.value) return
+  busy.value = `order:${t.orderId}`
+  error.value = ''
+  try {
+    const order = await api<AmendmentEditor>(`/store/me/orders/${t.orderId}`)
+    amendmentEditor.value = order
+    amendmentQuantities.value = Object.fromEntries(order.items.map((item) => [item.id, item.quantity]))
+    amendmentNote.value = ''
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível abrir os itens.'
+  } finally {
+    busy.value = null
+  }
+}
+
+async function submitAmendment() {
+  const editor = amendmentEditor.value
+  if (!editor) return
+  const items = editor.items
+    .map((item) => ({
+      orderItemId: item.id,
+      newQuantity: amendmentQuantities.value[item.id] ?? item.quantity,
+      oldQuantity: item.quantity,
+    }))
+    .filter((item) => item.newQuantity < item.oldQuantity)
+    .map(({ orderItemId, newQuantity }) => ({ orderItemId, newQuantity }))
+  if (items.length === 0) {
+    error.value = 'Reduza a quantidade de pelo menos um item.'
+    return
+  }
+  await run(`order:${editor.id}`, () => api(`/store/me/orders/${editor.id}/amendments`, {
+    method: 'POST',
+    body: JSON.stringify({
+      items,
+      ...(amendmentNote.value.trim() ? { note: amendmentNote.value.trim() } : {}),
+    }),
+  }).then(() => { amendmentEditor.value = null }), 'Não foi possível enviar a alteração.')
+}
+
+async function withdrawAmendment() {
+  const editor = amendmentEditor.value
+  if (!editor?.amendment) return
+  await run(`order:${editor.id}`, () => api(`/store/me/orders/${editor.id}/amendments/current`, {
+    method: 'DELETE',
+  }).then(() => { amendmentEditor.value = null }), 'Não foi possível retirar a alteração.')
+}
+
+function openCancellation(t: TaskCard) {
+  cancelOrderId.value = t.orderId
+  cancelReason.value = ''
+}
+
+async function cancelOrder(t: TaskCard) {
+  const reason = cancelReason.value.trim()
+  if (cancelOrderId.value !== t.orderId || !reason) return
+  await run(`order:${t.orderId}`, () => api(`/store/me/orders/${t.orderId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ to: 'CANCELLED', reason }),
+  }).then(() => {
+    cancelOrderId.value = null
+    cancelReason.value = ''
+  }), 'Não foi possível cancelar o pedido.')
+}
+
 const dispatchable = computed(() => tasks.value.filter((t) => t.dispatchable))
 const inFlight = computed(() => tasks.value.filter((t) => t.jobId !== null && t.status !== 'AWAITING_RETURN'))
-const waiting = computed(() => tasks.value.filter((t) => !t.dispatchable && t.jobId === null))
+const waiting = computed(() => tasks.value.filter((t) => !t.dispatchable && t.jobId === null && t.origin !== 'ORIGINAL'))
 const counterPickups = computed(() => tasks.value.filter((t) => t.fulfillment === 'PICKUP' && t.status === 'ACTIVE'))
+const commercialOrders = computed(() => {
+  const byOrder = new Map<string, TaskCard>()
+  for (const task of tasks.value) {
+    if (task.origin === 'ORIGINAL' && !byOrder.has(task.orderId)) byOrder.set(task.orderId, task)
+  }
+  return [...byOrder.values()].filter((task) =>
+    task.cancelRequestedAt !== null || task.orderStatus in nextCommercialStatus)
+})
 const addressOf = (t: TaskCard) => t.destAddressText ?? 'Retirada no balcão'
 </script>
 
@@ -225,6 +337,82 @@ const addressOf = (t: TaskCard) => t.destAddressText ?? 'Retirada no balcão'
   <main class="mx-auto max-w-3xl space-y-4 p-4">
     <h1 class="text-xl font-bold">Operação</h1>
     <p v-if="error" class="text-sm text-red-600">{{ error }}</p>
+
+    <section v-if="commercialOrders.length" aria-labelledby="commercial-orders">
+      <h2 id="commercial-orders" class="font-semibold">Receber e preparar ({{ commercialOrders.length }})</h2>
+      <ul class="mt-2 divide-y border-y">
+        <li v-for="t in commercialOrders" :key="t.orderId" class="py-3 text-sm">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p class="font-medium">{{ t.customerName }} · {{ formatBRL(t.totalCents) }}</p>
+              <p class="text-xs text-gray-500">{{ addressOf(t) }}</p>
+            </div>
+            <div v-if="!t.cancelRequestedAt" class="flex flex-wrap justify-end gap-2">
+              <button
+                v-if="nextCommercialStatus[t.orderStatus as keyof typeof nextCommercialStatus]"
+                class="rounded bg-black px-3 py-1 text-white"
+                :disabled="busy === `order:${t.orderId}`"
+                @click="advanceOrder(t)"
+              >
+                {{ nextCommercialStatus[t.orderStatus as keyof typeof nextCommercialStatus]!.label }}
+              </button>
+              <button
+                v-if="t.orderStatus === 'ACCEPTED' || t.orderStatus === 'PREPARING'"
+                class="rounded border px-2 py-1"
+                :disabled="busy === `order:${t.orderId}`"
+                @click="openAmendment(t)"
+              >
+                Ajustar itens
+              </button>
+              <button
+                class="rounded border border-red-400 px-2 py-1 text-red-700"
+                :disabled="busy === `order:${t.orderId}`"
+                @click="openCancellation(t)"
+              >
+                Cancelar pedido
+              </button>
+            </div>
+          </div>
+          <div v-if="t.cancelRequestedAt" class="mt-2 border-l-4 border-orange-400 pl-3">
+            <p class="font-medium">Cliente solicitou cancelamento</p>
+            <p v-if="t.cancelRequestNote" class="text-gray-700">{{ t.cancelRequestNote }}</p>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button
+                class="rounded bg-red-700 px-2 py-1 text-white"
+                :disabled="busy === `order:${t.orderId}`"
+                @click="decideCancellation(t, true)"
+              >
+                Aprovar cancelamento
+              </button>
+              <button
+                class="rounded border px-2 py-1"
+                :disabled="busy === `order:${t.orderId}`"
+                @click="decideCancellation(t, false)"
+              >
+                Negar cancelamento
+              </button>
+            </div>
+          </div>
+          <div v-if="cancelOrderId === t.orderId" class="mt-2 flex flex-wrap items-center gap-2 border-l-4 border-red-500 pl-3">
+            <input
+              v-model="cancelReason"
+              aria-label="Motivo do cancelamento"
+              maxlength="500"
+              placeholder="Informe o motivo"
+              class="min-w-52 flex-1 rounded border p-2"
+            />
+            <button
+              class="rounded bg-red-700 px-2 py-1 text-white disabled:opacity-40"
+              :disabled="!cancelReason.trim() || busy === `order:${t.orderId}`"
+              @click="cancelOrder(t)"
+            >
+              Confirmar cancelamento
+            </button>
+            <button class="rounded border px-2 py-1" @click="cancelOrderId = null">Voltar</button>
+          </div>
+        </li>
+      </ul>
+    </section>
 
     <section v-if="incidents.length" class="rounded border border-purple-400 bg-purple-50 p-3">
       <h2 class="font-semibold">⚠️ Incidentes abertos ({{ incidents.length }})</h2>
@@ -235,7 +423,7 @@ const addressOf = (t: TaskCard) => t.destAddressText ?? 'Retirada no balcão'
           <div v-if="i.family === 'CARGO_DAMAGE'" class="mt-1 flex flex-wrap gap-2">
             <button class="rounded bg-black px-2 py-1 text-xs text-white" :disabled="busy === i.id" @click="resolveDamage(i, 'REPLACEMENT')">Reenviar</button>
             <button class="rounded border px-2 py-1 text-xs" :disabled="busy === i.id" @click="resolveDamage(i, 'REFUND')">Reembolsar</button>
-            <button class="rounded border px-2 py-1 text-xs" :disabled="busy === i.id" @click="resolveDamage(i, 'WAIVED')">Dispensar</button>
+            <button class="rounded border px-2 py-1 text-xs" :disabled="busy === i.id" @click="resolveDamage(i, 'CONTEST')">Contestar</button>
           </div>
           <div v-else-if="i.family === 'ITEM_CLAIM'" class="mt-1 flex flex-wrap gap-2">
             <button class="rounded bg-black px-2 py-1 text-xs text-white" :disabled="busy === i.id" @click="decideClaim(i, 'START_CORRECTION')">Reenviar item</button>
@@ -357,5 +545,44 @@ const addressOf = (t: TaskCard) => t.destAddressText ?? 'Retirada no balcão'
         </li>
       </ul>
     </section>
+
+    <div
+      v-if="amendmentEditor"
+      class="fixed inset-0 z-40 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
+      @click.self="amendmentEditor = null"
+    >
+      <section role="dialog" aria-modal="true" aria-labelledby="amendment-title" class="w-full max-w-lg bg-white p-4 sm:rounded">
+        <h2 id="amendment-title" class="font-semibold">Ajustar itens do pedido</h2>
+        <template v-if="amendmentEditor.amendment">
+          <p class="mt-2 text-sm">Alteração aguardando resposta do cliente.</p>
+          <ul class="mt-2 text-sm">
+            <li v-for="item in amendmentEditor.amendment.items" :key="item.nameSnapshot">
+              {{ item.nameSnapshot }}: {{ item.oldQuantity }} → {{ item.newQuantity }}
+            </li>
+          </ul>
+          <button class="mt-3 rounded border border-red-400 px-2 py-1 text-red-700" @click="withdrawAmendment">
+            Retirar alteração
+          </button>
+        </template>
+        <template v-else>
+          <p class="mt-1 text-xs text-gray-600">Quantidades só podem ser reduzidas. Zero remove o item.</p>
+          <div v-for="item in amendmentEditor.items" :key="item.id" class="mt-3 flex items-center gap-3">
+            <label :for="`amend-${item.id}`" class="flex-1 text-sm">{{ item.nameSnapshot }} (atual: {{ item.quantity }})</label>
+            <input
+              :id="`amend-${item.id}`"
+              v-model.number="amendmentQuantities[item.id]"
+              type="number"
+              min="0"
+              :max="item.quantity"
+              :aria-label="`Nova quantidade de ${item.nameSnapshot}`"
+              class="w-20 rounded border p-1"
+            />
+          </div>
+          <input v-model="amendmentNote" maxlength="500" placeholder="Motivo opcional" class="mt-3 w-full rounded border p-2 text-sm" />
+          <button class="mt-3 rounded bg-black px-3 py-1 text-white" @click="submitAmendment">Enviar alteração</button>
+        </template>
+        <button class="ml-2 mt-3 rounded border px-3 py-1" @click="amendmentEditor = null">Fechar</button>
+      </section>
+    </div>
   </main>
 </template>

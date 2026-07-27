@@ -172,6 +172,9 @@ export async function storeResolveTaskCargoDamage(
     actorUserId: string
     resolution: 'REPLACEMENT' | 'REFUND' | 'CONTEST'
     now: Date
+    actorRole?: 'STORE' | 'ADMIN'
+    requestKey?: string
+    note?: string | null
   },
 ): Promise<{ replacementTaskId: string | null; refundCents: number }> {
   const [candidate] = await db.select({ orderId: fulfillmentIncidents.orderId })
@@ -182,9 +185,18 @@ export async function storeResolveTaskCargoDamage(
       .where(eq(orders.id, candidate.orderId)).for('update')
     const [incident] = await tx.select().from(fulfillmentIncidents)
       .where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
-    if (!incident) throw new IncidentError('INCIDENT_NOT_FOUND', 'Incidente não encontrado', 404)
+    if (!incident || incident.family !== 'CARGO_DAMAGE') {
+      throw new IncidentError('INCIDENT_NOT_FOUND', 'Incidente não encontrado', 404)
+    }
     if (incident.storeId !== input.storeId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Incidente de outra loja', 404)
     if (incident.closedAt) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente já resolvido', 409)
+    const actorRole = input.actorRole ?? 'STORE'
+    if (actorRole === 'ADMIN' && incident.state !== 'AWAITING_ADMIN') {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Avaria ainda não está na fila do ADMIN', 409)
+    }
+    if (actorRole === 'ADMIN' && input.resolution === 'CONTEST') {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'ADMIN deve decidir o remédio da avaria', 400)
+    }
     const damagedTaskId = incident.affectedTaskId
     if (!damagedTaskId) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Task da avaria ausente', 409)
     const [damaged] = await tx.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, damagedTaskId)).limit(1)
@@ -193,7 +205,11 @@ export async function storeResolveTaskCargoDamage(
       .where(eq(incidentCargoDamage.incidentId, incident.id)).limit(1)
     if (!damage) throw new IncidentError('INCIDENT_NOT_FOUND', 'Incidente de avaria não encontrado', 404)
     await cancelIncidentCurrentDeadline(tx, incident.id, input.now)
-    if (damage.resolution) {
+    if (damage.resolution && !(
+      actorRole === 'ADMIN'
+      && incident.state === 'AWAITING_ADMIN'
+      && damage.resolution === 'CONTEST'
+    )) {
       if (damage.resolution !== input.resolution) {
         throw new IncidentError('INCIDENT_STATE_CHANGED', 'A resolução da avaria já foi registrada', 409)
       }
@@ -230,6 +246,23 @@ export async function storeResolveTaskCargoDamage(
     await tx.update(incidentCargoDamage)
       .set({ resolution: input.resolution, refundCents: input.resolution === 'REFUND' ? refundCents : null })
       .where(eq(incidentCargoDamage.incidentId, incident.id))
+    if (input.note) {
+      await tx.update(fulfillmentIncidents)
+        .set({ privateNote: input.note.slice(0, 1000) })
+        .where(eq(fulfillmentIncidents.id, incident.id))
+    }
+    if (input.requestKey) {
+      await recordFulfillmentIncidentEvent(tx, {
+        incidentId: incident.id,
+        orderId: incident.orderId,
+        actorRole,
+        actorUserId: input.actorUserId,
+        code: actorRole === 'ADMIN'
+          ? `ADMIN_CARGO_${input.resolution}`
+          : `STORE_CARGO_${input.resolution}`,
+        requestKey: input.requestKey,
+      })
+    }
     if (input.resolution === 'REPLACEMENT') {
       await transitionFulfillmentIncident(tx, incident.id, {
         state: 'IN_CORRECTION',

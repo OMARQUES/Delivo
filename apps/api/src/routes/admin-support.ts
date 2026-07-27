@@ -24,12 +24,14 @@ import {
   sendSupportEscalationMessage,
   type CommActor,
 } from '../services/order-communication.service'
+import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
 
 // FLOW-COMMS-01: ADMIN support queue. ADMIN gains channel access only through an open
 // escalation; it never browses a channel by knowing an order id. Closed detail exposes
 // lifecycle metadata only and never the internal note or message bodies.
 export const adminSupportRoutes = createRouter()
 adminSupportRoutes.use('/admin/support/*', authMiddleware, requireRole('ADMIN'))
+adminSupportRoutes.use('/admin/support/*', fulfillmentCommandMiddleware())
 adminSupportRoutes.use('/admin/support/*', async (c, next) => {
   await next()
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.res.status < 400) scheduleDuePush(c)

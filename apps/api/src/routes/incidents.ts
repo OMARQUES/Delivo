@@ -29,6 +29,14 @@ import {
 import { deleteNewObjectIfDefinitelyUnreferenced } from '../uploads/upload-storage.service'
 import type { AppContext } from '../env'
 import type { Context } from 'hono'
+import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
+import {
+  claimResumableFulfillmentCommand,
+  completeFulfillmentCommand,
+  FulfillmentCommandError,
+  hashFulfillmentUploadInput,
+} from '../services/fulfillment-command.service'
+import { runFulfillmentTransaction } from '../services/fulfillment-transaction.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 10 step 5: what survives of the legacy incident router.
@@ -50,6 +58,9 @@ incidentRoutes.use('/incident-evidence/*', async (c, next) => {
   }
 })
 incidentRoutes.use('/incident-drafts/*', authMiddleware)
+incidentRoutes.use('/incident-drafts/*', fulfillmentCommandMiddleware((path) =>
+  path.endsWith('/submit'),
+))
 
 function draftActor(c: Context<AppContext>) {
   const principal = c.get('auth')!
@@ -68,6 +79,11 @@ function rethrowDraft(error: unknown): never {
   }
   if (error instanceof UploadError) {
     throw new HTTPException(error.status, { message: error.message })
+  }
+  if (error instanceof FulfillmentCommandError) {
+    throw new HTTPException(error.status, {
+      res: Response.json({ error: error.message, code: error.code }, { status: error.status }),
+    })
   }
   throw error
 }
@@ -90,6 +106,7 @@ incidentRoutes.put('/incident-drafts/:draftId/evidence/:slot', async (c) => {
     slot,
     now,
   }).catch(rethrowDraft)
+  const idempotencyKey = requireIdempotencyKey(c.req.raw.headers)
 
   const declaredType = c.req.header('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
   if (!ALLOWED_INCIDENT_IMAGE_TYPES.has(declaredType)) {
@@ -122,7 +139,32 @@ incidentRoutes.put('/incident-drafts/:draftId/evidence/:slot', async (c) => {
     rawBytes: body,
   }).catch(rethrowDraft)
 
-  const objectKey = createUploadObjectKey('INCIDENT_EVIDENCE')
+  const inputHash = await hashFulfillmentUploadInput({
+    contentType: normalized.contentType,
+    sizeBytes: normalized.sizeBytes,
+    bytes: normalized.bytes,
+  })
+  const resourceId = `/incident-drafts/${draftId}/evidence/${slot}`
+  const claim = await runFulfillmentTransaction(c.get('db'), (tx) =>
+    claimResumableFulfillmentCommand(tx, {
+      actor: {
+        kind: 'USER',
+        role: actor.actorRole,
+        userId: actor.actorUserId,
+      },
+      commandType: 'PUT:incident-draft:evidence',
+      resourceId,
+      idempotencyKey,
+      inputHash,
+    }),
+  ).catch(rethrowDraft)
+  if (claim.kind === 'REPLAY') {
+    const headers = new Headers({ 'Idempotency-Replayed': 'true' })
+    if (claim.resultContentType) headers.set('Content-Type', claim.resultContentType)
+    return new Response(claim.resultBody, { status: claim.httpStatus, headers })
+  }
+
+  const objectKey = createUploadObjectKey('INCIDENT_EVIDENCE', claim.receiptId)
   try {
     await c.env.EVIDENCE_BUCKET.put(objectKey, normalized.bytes, {
       httpMetadata: { contentType: normalized.contentType },
@@ -150,11 +192,26 @@ incidentRoutes.put('/incident-drafts/:draftId/evidence/:slot', async (c) => {
         key: attached.replacedObjectKey,
       })
     }
-    return c.json({
+    const descriptor = {
       id: attached.id,
       contentType: attached.contentType,
       createdAt: attached.createdAt,
-    }, 201)
+    }
+    const resultBody = JSON.stringify(descriptor)
+    const resultContentType = 'application/json; charset=UTF-8'
+    await runFulfillmentTransaction(c.get('db'), (tx) =>
+      completeFulfillmentCommand(tx, claim.receiptId, {
+        resultCode: 'INCIDENT_EVIDENCE_ATTACHED',
+        resultResourceId: attached.id,
+        httpStatus: 201,
+        resultBody,
+        resultContentType,
+      }),
+    )
+    return new Response(resultBody, {
+      status: 201,
+      headers: { 'Content-Type': resultContentType },
+    })
   } catch (error) {
     await deleteNewObjectIfDefinitelyUnreferenced({
       db: c.get('db'),

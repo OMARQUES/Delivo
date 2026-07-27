@@ -138,6 +138,7 @@ describe('OrderTrackingView online cancellation', () => {
           incidents: [{
             id: 'incident-1', type: 'ITEM_MISSING', taskId: 'task-1',
             openedAt: '2026-07-25T12:00:00.000Z', resolvedAt: null, outcome: null,
+            customerMayContest: true,
           }],
           claimableTasks: [],
         }
@@ -179,6 +180,7 @@ describe('OrderTrackingView online cancellation', () => {
         }
       }
       if (path === '/me/addresses') return []
+      if (path === '/orders/order-1/incident-drafts') return { id: 'draft-1' }
       return { ok: true }
     })
     const wrapper = mount(OrderTrackingView, {
@@ -194,10 +196,18 @@ describe('OrderTrackingView online cancellation', () => {
     await wrapper.findAll('button').find((b) => b.text() === 'Abrir reclamação')!.trigger('click')
     await flushPromises()
 
-    const call = mocks.api.mock.calls.find(([path]) => String(path).endsWith('/item-claim'))
-    expect(call?.[0]).toBe('/orders/order-1/fulfillment-tasks/task-1/item-claim')
-    const body = JSON.parse(String(call?.[1]?.body)) as { components: { fulfillmentTaskItemId: string }[] }
+    const call = mocks.api.mock.calls.find(([path]) => path === '/orders/order-1/incident-drafts')
+    expect(call?.[0]).toBe('/orders/order-1/incident-drafts')
+    const body = JSON.parse(String(call?.[1]?.body)) as {
+      taskId: string
+      components: { fulfillmentTaskItemId: string }[]
+    }
+    expect(body.taskId).toBe('task-1')
     expect(body.components).toEqual([{ fulfillmentTaskItemId: 'line-1', quantity: 1 }])
+    expect(mocks.api).toHaveBeenCalledWith(
+      '/incident-drafts/draft-1/submit',
+      expect.objectContaining({ method: 'POST' }),
+    )
     wrapper.unmount()
   })
 

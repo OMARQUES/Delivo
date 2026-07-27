@@ -1,9 +1,9 @@
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
-import { INCIDENT_FAMILIES, INCIDENT_OUTCOMES } from '@delivery/shared'
+import { INCIDENT_FAMILIES } from '@delivery/shared'
 import {
-  adminResolveFulfillmentIncident,
-  assertIncidentOutcome,
+  adminResolveCargoDamage,
+  adminResolveItemClaim,
   countOpenIncidentsByFamily,
   getAdminFulfillmentIncident,
   listAdminFulfillmentIncidents,
@@ -12,6 +12,10 @@ import {
 import { createRouter } from '../app-factory'
 import { authMiddleware, requireRole } from '../middleware/auth'
 import { IncidentError } from '../services/incident.service'
+import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
+import { requireIdempotencyKey } from '../security/idempotency-key'
+import type { Context } from 'hono'
+import type { AppContext } from '../env'
 
 export const adminIncidentRoutes = createRouter()
 
@@ -38,11 +42,10 @@ async function parseJson<T>(c: { req: { json: () => Promise<unknown> } }, schema
 
 adminIncidentRoutes.use('/admin/fulfillment-incidents', authMiddleware, requireRole('ADMIN'))
 adminIncidentRoutes.use('/admin/fulfillment-incidents/*', authMiddleware, requireRole('ADMIN'))
+adminIncidentRoutes.use('/admin/fulfillment-incidents/*', fulfillmentCommandMiddleware())
 
-const ResolveSchema = z.object({
-  outcome: z.string().min(1).max(64),
+const AdminDecisionSchema = z.object({
   note: z.string().min(1).max(1000).optional(),
-  requestId: z.string().min(1).max(200),
 }).strict()
 
 adminIncidentRoutes.get('/admin/fulfillment-incidents', async (c) => {
@@ -69,18 +72,50 @@ adminIncidentRoutes.get('/admin/fulfillment-incidents/:incidentId', async (c) =>
   return c.json(await getAdminFulfillmentIncident(c.get('db'), incidentId).catch(mapError), 200)
 })
 
-adminIncidentRoutes.post('/admin/fulfillment-incidents/:incidentId/resolve', async (c) => {
-  const incidentId = c.req.param('incidentId')
-  if (!UUID.safeParse(incidentId).success) throw new HTTPException(400, { message: 'Incidente inválido' })
-  const body = await parseJson(c, ResolveSchema)
-  // Thrown synchronously, so it must be mapped here rather than by the promise catch below.
-  let outcome
-  try {
-    outcome = assertIncidentOutcome(body.outcome, INCIDENT_OUTCOMES)
-  } catch (e) {
-    mapError(e)
+async function incidentCommandInput(c: Context<AppContext>) {
+  const parsedId = UUID.safeParse(c.req.param('incidentId'))
+  if (!parsedId.success) throw new HTTPException(400, { message: 'Incidente inválido' })
+  const body = await parseJson(c, AdminDecisionSchema)
+  return {
+    incidentId: parsedId.data,
+    adminUserId: c.get('auth')!.sub,
+    note: body.note ?? null,
+    requestKey: requireIdempotencyKey(c.req.raw.headers),
+    now: new Date(),
   }
-  return c.json(await adminResolveFulfillmentIncident(c.get('db'), {
-    incidentId, adminUserId: c.get('auth')!.sub, outcome, note: body.note ?? null, requestId: body.requestId,
+}
+
+adminIncidentRoutes.post('/admin/fulfillment-incidents/:incidentId/item-claim/refund', async (c) => {
+  return c.json(await adminResolveItemClaim(c.get('db'), {
+    ...await incidentCommandInput(c),
+    action: 'REFUND',
+  }).catch(mapError), 200)
+})
+
+adminIncidentRoutes.post('/admin/fulfillment-incidents/:incidentId/item-claim/correction', async (c) => {
+  return c.json(await adminResolveItemClaim(c.get('db'), {
+    ...await incidentCommandInput(c),
+    action: 'CORRECTION',
+  }).catch(mapError), 200)
+})
+
+adminIncidentRoutes.post('/admin/fulfillment-incidents/:incidentId/item-claim/deny', async (c) => {
+  return c.json(await adminResolveItemClaim(c.get('db'), {
+    ...await incidentCommandInput(c),
+    action: 'DENY',
+  }).catch(mapError), 200)
+})
+
+adminIncidentRoutes.post('/admin/fulfillment-incidents/:incidentId/cargo-damage/refund', async (c) => {
+  return c.json(await adminResolveCargoDamage(c.get('db'), {
+    ...await incidentCommandInput(c),
+    action: 'REFUND',
+  }).catch(mapError), 200)
+})
+
+adminIncidentRoutes.post('/admin/fulfillment-incidents/:incidentId/cargo-damage/replacement', async (c) => {
+  return c.json(await adminResolveCargoDamage(c.get('db'), {
+    ...await incidentCommandInput(c),
+    action: 'REPLACEMENT',
   }).catch(mapError), 200)
 })

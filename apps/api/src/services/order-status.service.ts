@@ -295,6 +295,7 @@ export async function storeCancelOrderCommand(
   storeId: string,
   orderId: string,
   actorId: string,
+  reasonNote: string,
 ) {
   const [owned] = await db.select({ id: orders.id }).from(orders)
     .where(and(eq(orders.id, orderId), eq(orders.storeId, storeId))).limit(1)
@@ -303,6 +304,7 @@ export async function storeCancelOrderCommand(
     orderId,
     actor: { role: 'STORE', id: actorId },
     reasonCode: 'STORE_DECISION',
+    reasonNote,
     expectedPolicy: 'STORE_DECISION',
     requestId: crypto.randomUUID(),
     now: new Date(),

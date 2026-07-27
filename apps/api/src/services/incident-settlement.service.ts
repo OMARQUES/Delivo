@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import type { DbTransaction } from '../db/client'
 import {
   fulfillmentIncidents,
@@ -40,7 +40,10 @@ export async function settleFulfillmentIncidentIfComplete(
     const remedies = await tx.select({ status: fulfillmentTasks.status })
       .from(incidentRemedies)
       .innerJoin(fulfillmentTasks, eq(incidentRemedies.remedyTaskId, fulfillmentTasks.id))
-      .where(eq(incidentRemedies.incidentId, incident.id))
+      .where(and(
+        eq(incidentRemedies.incidentId, incident.id),
+        isNull(incidentRemedies.supersededAt),
+      ))
     if (remedies.length > 0 && remedies.every((row) => row.status === 'DELIVERED')) {
       await closeFulfillmentIncident(tx, incident.id, { outcome: 'REDELIVERED', now })
       return true
@@ -85,7 +88,10 @@ export async function settleFulfillmentIncidentIfComplete(
     const remedies = await tx.select({ status: fulfillmentTasks.status })
       .from(incidentRemedies)
       .innerJoin(fulfillmentTasks, eq(incidentRemedies.remedyTaskId, fulfillmentTasks.id))
-      .where(eq(incidentRemedies.incidentId, incident.id))
+      .where(and(
+        eq(incidentRemedies.incidentId, incident.id),
+        isNull(incidentRemedies.supersededAt),
+      ))
     if (remedies.length === 0 || remedies.some((row) => row.status !== 'DELIVERED')) return false
     await closeFulfillmentIncident(tx, incident.id, { outcome: 'REDELIVERED', now })
     return true

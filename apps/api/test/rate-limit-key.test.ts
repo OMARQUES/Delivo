@@ -92,6 +92,11 @@ describe('rate limit policies', () => {
       returnUploadDriverHour: { scope: 'return-upload-driver-hour', limit: 10, windowMs: 3_600_000, retentionMs: 86_400_000 },
       returnUploadDriverDay: { scope: 'return-upload-driver-day', limit: 30, windowMs: 86_400_000, retentionMs: 172_800_000 },
       returnUploadIpHour: { scope: 'return-upload-ip-hour', limit: 50, windowMs: 3_600_000, retentionMs: 86_400_000 },
+      incidentDraftCreatePrincipalHour: { scope: 'incident-draft-create-principal-hour', limit: 30, windowMs: 3_600_000, retentionMs: 86_400_000 },
+      incidentDraftUploadPrincipalHour: { scope: 'incident-draft-upload-principal-hour', limit: 30, windowMs: 3_600_000, retentionMs: 86_400_000 },
+      incidentDraftUploadPrincipalDay: { scope: 'incident-draft-upload-principal-day', limit: 90, windowMs: 86_400_000, retentionMs: 172_800_000 },
+      incidentDraftUploadIpHour: { scope: 'incident-draft-upload-ip-hour', limit: 100, windowMs: 3_600_000, retentionMs: 86_400_000 },
+      incidentDraftSubmitPrincipalHour: { scope: 'incident-draft-submit-principal-hour', limit: 30, windowMs: 3_600_000, retentionMs: 86_400_000 },
       handoffProfileChangePrincipalHour: { scope: 'handoff-profile-change-principal-hour', limit: 10, windowMs: 3_600_000, retentionMs: 86_400_000 },
       handoffProfileChangeIpHour: { scope: 'handoff-profile-change-ip-hour', limit: 30, windowMs: 3_600_000, retentionMs: 86_400_000 },
       handoffPickupProofPrincipalMinute: { scope: 'handoff-pickup-proof-principal-minute', limit: 30, windowMs: 60_000, retentionMs: 3_600_000 },
@@ -117,7 +122,7 @@ describe('rate limit policies', () => {
         'loginFailureIdentity15Minutes',
         'loginFailureIdentityHour',
       ])
-    expect(Object.values(POLICIES).filter((value) => value.subjectKind === 'opaque')).toHaveLength(39)
+    expect(Object.values(POLICIES).filter((value) => value.subjectKind === 'opaque')).toHaveLength(44)
 
     expect(Object.isFrozen(POLICIES)).toBe(true)
     for (const policy of Object.values(POLICIES)) {

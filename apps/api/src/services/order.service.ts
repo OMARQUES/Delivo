@@ -10,6 +10,9 @@ import {
 } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
 import {
+  deliveryAssignments,
+  deliveryJobTasks,
+  fulfillmentTasks,
   orderEvents,
   orderItemOptions,
   orderItems,
@@ -332,6 +335,29 @@ export async function listCustomerOrders(db: Db, customerId: string) {
   return rows.map((row) => ({ ...row, conversationUnreadCount: unread[row.id] ?? 0 }))
 }
 
+/**
+ * Resolve the Driver from the live fulfillment generation, never from the legacy
+ * commercial-order shortcut. Reassignment immediately changes this projection.
+ */
+async function activeOrderDriver(db: Db, orderId: string) {
+  const [driver] = await db
+    .select({ name: users.name, phone: users.phone })
+    .from(deliveryAssignments)
+    .innerJoin(deliveryJobTasks, and(
+      eq(deliveryJobTasks.jobId, deliveryAssignments.jobId),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .innerJoin(fulfillmentTasks, and(
+      eq(fulfillmentTasks.id, deliveryJobTasks.taskId),
+      eq(fulfillmentTasks.orderId, orderId),
+    ))
+    .innerJoin(users, eq(users.id, deliveryAssignments.driverUserId))
+    .where(eq(deliveryAssignments.status, 'ACTIVE'))
+    .orderBy(desc(deliveryAssignments.createdAt))
+    .limit(1)
+  return driver ?? null
+}
+
 export async function getCustomerOrder(
   db: Db,
   customerId: string,
@@ -351,9 +377,7 @@ export async function getCustomerOrder(
     withDetail(db, order),
     db.select({ name: stores.name, phone: stores.phone, slug: stores.slug })
       .from(stores).where(eq(stores.id, order.storeId)).limit(1),
-    order.driverId
-      ? db.select({ name: users.name }).from(users).where(eq(users.id, order.driverId))
-      : Promise.resolve([]),
+    activeOrderDriver(db, order.id),
     getOrderPayment(db, order.id),
     getPendingAmendment(db, order.id),
     // ORDER-HANDOFF-02: the applicable Customer code (derived, never stored). Present
@@ -364,7 +388,7 @@ export async function getCustomerOrder(
     getOrderProgress(db, order.id),
   ])
   const store = storeRow[0]
-  const driverName = order.driverId ? (driverRow[0]?.name?.split(' ')[0] ?? null) : null
+  const driverName = driverRow?.name.split(' ')[0] ?? null
   const [latestPaymentOperation] = payment
     ? await db.select({ status: paymentOperations.status, resultCode: paymentOperations.resultCode, type: paymentOperations.type })
       .from(paymentOperations)
@@ -479,16 +503,14 @@ export async function getStoreOrder(db: Db, storeId: string, orderId: string, vi
   const [customerRow, detail, driverRow, amendment, unread] = await Promise.all([
     db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, order.customerId)).limit(1),
     withDetail(db, order),
-    order.driverId
-      ? db.select({ name: users.name, phone: users.phone }).from(users).where(eq(users.id, order.driverId))
-      : Promise.resolve([]),
+    activeOrderDriver(db, order.id),
     getPendingAmendment(db, order.id),
     viewerUserId
       ? unreadCountsByOrder(db, { userId: viewerUserId, role: 'STORE', storeId }, [order.id], new Date())
       : Promise.resolve({} as Record<string, number>),
   ])
   const customer = customerRow[0]
-  const driver = order.driverId ? driverRow[0] : undefined
+  const driver = driverRow
   return {
     ...detail,
     customerName: customer?.name ?? '',

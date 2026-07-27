@@ -156,11 +156,48 @@ describe('GET /store/me/orders/:id driver info', () => {
   it('store order payloads include driver name/phone once assigned', async () => {
     const { order: o } = await createOrder(testDb, customerId, checkout())
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'ACCEPTED', customerId)
+    await storeUpdateOrderStatus(testDb, storeId, o.id, 'PREPARING', customerId)
+    await storeUpdateOrderStatus(testDb, storeId, o.id, 'READY', customerId)
     await requestDriver(testDb, storeId, o.id)
     await assignOrderToDriver(testDb, o.id, driverUserId)
     const detail = await req(`/store/me/orders/${o.id}`)
     const body = (await detail.json()) as { driverName: string | null; driverPhone: string | null }
     expect(body.driverName).toBe('Duda')
     expect(body.driverPhone).toBe('44911111111')
+  })
+})
+
+describe('Store commercial commands', () => {
+  it('requires an idempotency key for status mutations', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    const response = await req(`/store/me/orders/${order.id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ to: 'ACCEPTED' }),
+    })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: 'Idempotency-Key UUID obrigatório' })
+  })
+
+  it('keeps the closed cancellation code and the Store reason, replaying once', async () => {
+    const { order } = await createOrder(testDb, customerId, checkout())
+    const key = crypto.randomUUID()
+    const init = {
+      method: 'PATCH',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify({ to: 'CANCELLED', reason: 'Produto indisponível no estoque' }),
+    }
+    const first = await req(`/store/me/orders/${order.id}/status`, init)
+    const replay = await req(`/store/me/orders/${order.id}/status`, init)
+    expect(first.status).toBe(200)
+    expect(replay.status).toBe(200)
+    expect(replay.headers.get('Idempotency-Replayed')).toBe('true')
+    const [persisted] = await testDb.select({
+      cancellationCode: orders.cancellationCode,
+      cancelReason: orders.cancelReason,
+    }).from(orders).where(eq(orders.id, order.id))
+    expect(persisted).toEqual({
+      cancellationCode: 'STORE_DECISION',
+      cancelReason: 'Produto indisponível no estoque',
+    })
   })
 })

@@ -512,6 +512,9 @@ export const fulfillmentCommandReceipts = pgTable(
     status: fulfillmentCommandStatus('status').notNull().default('STARTED'),
     resultCode: text('result_code'),
     resultResourceId: text('result_resource_id'),
+    httpStatus: integer('http_status'),
+    resultBody: text('result_body'),
+    resultContentType: text('result_content_type'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
   },
@@ -535,10 +538,13 @@ export const fulfillmentCommandReceipts = pgTable(
     check(
       'fulfillment_command_receipts_completed_coherent',
       sql`(${t.status} = 'COMPLETED') =
-        (${t.completedAt} is not null and ${t.resultCode} is not null)`,
+        (${t.completedAt} is not null and ${t.resultCode} is not null
+          and ${t.httpStatus} between 200 and 299 and ${t.resultBody} is not null)`,
     ),
     check('fulfillment_command_receipts_result_code_bounded', sql`${t.resultCode} is null or char_length(${t.resultCode}) between 1 and 64`),
     check('fulfillment_command_receipts_result_resource_bounded', sql`${t.resultResourceId} is null or char_length(${t.resultResourceId}) between 1 and 200`),
+    check('fulfillment_command_receipts_result_body_bounded', sql`${t.resultBody} is null or octet_length(${t.resultBody}) <= 262144`),
+    check('fulfillment_command_receipts_result_content_type_bounded', sql`${t.resultContentType} is null or char_length(${t.resultContentType}) between 1 and 100`),
   ],
 )
 

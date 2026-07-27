@@ -365,6 +365,21 @@ export async function attachIncidentDraftEvidence(
     if (projected > input.privateQuotaBytes) throw quotaExceededError()
 
     if (existing) {
+      if (existing.objectKey === input.objectKey) {
+        if (
+          existing.contentType !== input.contentType
+          || existing.sizeBytes !== input.sizeBytes
+          || existing.deletedAt !== null
+        ) {
+          throw new Error('incident evidence immutable object metadata mismatch')
+        }
+        return {
+          id: existing.id,
+          contentType: existing.contentType,
+          createdAt: existing.createdAt.toISOString(),
+          replacedObjectKey: null,
+        }
+      }
       const replacedObjectKey = existing.objectKey
       const [updated] = await tx.update(incidentEvidence).set({
         objectKey: input.objectKey,

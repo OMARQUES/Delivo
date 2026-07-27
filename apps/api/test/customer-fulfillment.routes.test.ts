@@ -11,7 +11,8 @@ import { app } from '../src/app'
 import { createTestSession, createVerifiedTestUser } from './helpers/test-db'
 import {
   customerAddresses, deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
-  fulfillmentIncidents, fulfillmentTaskItems, fulfillmentTasks, orderItems, orders,
+  fulfillmentAddressChangeTasks, fulfillmentIncidents, fulfillmentTaskItems, fulfillmentTasks,
+  orderItems, orders, stores,
 } from '../src/db/schema'
 
 const env = {
@@ -46,7 +47,13 @@ beforeEach(async () => {
   driverId = (await createVerifiedTestUser({ name: 'Duda', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })).id
 })
 
-function h(token = customerToken) { return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }
+function h(token = customerToken) {
+  return {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': crypto.randomUUID(),
+  }
+}
 
 async function deliveredTaskWithItem() {
   const [order] = await testDb.insert(orders).values({
@@ -83,14 +90,23 @@ describe('customer fulfillment routes', () => {
 
   it('opens an item claim on a delivered task and surfaces it as a customer incident', async () => {
     const t = await deliveredTaskWithItem()
-    const res = await app.request(`/orders/${t.orderId}/fulfillment-tasks/${t.taskId}/item-claim`, {
+    const created = await app.request(`/orders/${t.orderId}/incident-drafts`, {
       method: 'POST', headers: h(),
       body: JSON.stringify({
+        taskId: t.taskId,
         type: 'ITEM_MISSING', preference: 'REFUND',
-        components: [{ fulfillmentTaskItemId: t.taskItemId, quantity: 1 }], requestId: crypto.randomUUID(),
+        components: [{ fulfillmentTaskItemId: t.taskItemId, quantity: 1 }],
       }),
     }, env)
-    expect(res.status).toBe(200)
+    expect(created.status).toBe(201)
+    const draft = await created.json() as { id: string }
+    expect(await testDb.select().from(fulfillmentIncidents)).toHaveLength(0)
+
+    const submitted = await app.request(`/incident-drafts/${draft.id}/submit`, {
+      method: 'POST',
+      headers: h(),
+    }, env)
+    expect(submitted.status).toBe(200)
 
     const [incident] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.orderId, t.orderId))
     expect(incident).toMatchObject({ family: 'ITEM_CLAIM', type: 'ITEM_MISSING', visibility: 'CUSTOMER' })
@@ -104,17 +120,23 @@ describe('customer fulfillment routes', () => {
     const t = await deliveredTaskWithItem()
     const other = await createVerifiedTestUser({ name: 'Bia', email: `b-${crypto.randomUUID()}@t.local`, role: 'CUSTOMER' })
     const otherToken = await createTestSession({ sub: other.id, role: 'CUSTOMER', name: 'Bia' }, env.JWT_SECRET)
-    const res = await app.request(`/orders/${t.orderId}/fulfillment-tasks/${t.taskId}/item-claim`, {
+    const res = await app.request(`/orders/${t.orderId}/incident-drafts`, {
       method: 'POST', headers: h(otherToken),
       body: JSON.stringify({
+        taskId: t.taskId,
         type: 'ITEM_MISSING', preference: 'REFUND',
-        components: [{ fulfillmentTaskItemId: t.taskItemId, quantity: 1 }], requestId: crypto.randomUUID(),
+        components: [{ fulfillmentTaskItemId: t.taskItemId, quantity: 1 }],
       }),
     }, env)
     expect(res.status).toBe(404)
   })
 
   it('proposes an address change for the order tasks in route', async () => {
+    await testDb.update(stores).set({
+      deliveryFeeMode: 'FIXED',
+      deliveryFixedFeeCents: 700,
+      deliveryMaxKm: 100,
+    }).where(eq(stores.id, storeId))
     const [order] = await testDb.insert(orders).values({
       storeId, customerId, fulfillment: 'DELIVERY', paymentMethod: 'PIX_ONLINE',
       subtotalCents: 2000, deliveryFeeCents: 500, totalCents: 2500, status: 'READY',
@@ -134,11 +156,18 @@ describe('customer fulfillment routes', () => {
       userId: customerId, label: 'Nova', addressText: 'Rua Nova', lat: -23.3, lng: -46.4,
     }).returning()
 
-    const res = await app.request(`/orders/${order!.id}/address-change`, {
+    const tampered = await app.request(`/orders/${order!.id}/address-change`, {
       method: 'POST', headers: h(), body: JSON.stringify({ addressId: addr!.id, newPayCents: 800 }),
+    }, env)
+    expect(tampered.status).toBe(400)
+
+    const res = await app.request(`/orders/${order!.id}/address-change`, {
+      method: 'POST', headers: h(), body: JSON.stringify({ addressId: addr!.id }),
     }, env)
     expect(res.status).toBe(200)
     const body = await res.json() as { requestId: string; proposalIds: string[] }
-    expect(body.proposalIds.length + (body.requestId ? 0 : 0)).toBeGreaterThanOrEqual(0)
+    expect(body.proposalIds).toHaveLength(1)
+    const [proposal] = await testDb.select().from(fulfillmentAddressChangeTasks)
+    expect(proposal!.proposedDriverPayCents).toBe(700)
   })
 })

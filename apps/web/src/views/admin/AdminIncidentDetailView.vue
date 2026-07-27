@@ -6,7 +6,7 @@ import { api } from '../../lib/api'
 /**
  * OPS-EXCEPTIONS-01 phase 10: ADMIN detail over the unified incident envelope.
  * The admin sees the envelope, its audit trail and the current custody holder, and closes the
- * incident with an explicit outcome. Exact rescue coordinates are never part of this DTO.
+ * incident only through family-specific commands. Exact rescue coordinates are never part of this DTO.
  */
 
 type Detail = {
@@ -15,6 +15,7 @@ type Detail = {
     family: string
     type: string
     visibility: string
+    state: string
     orderId: string
     storeName: string
     affectedTaskId: string | null
@@ -29,18 +30,29 @@ type Detail = {
   }
   events: Array<{ code: string; actorRole: string; createdAt: string }>
   holder: { assignmentId: string; driverUserId: string; driverName: string; jobId: string } | null
+  permittedCommands: AdminCommand[]
 }
 
-// Only administrative closures. Effectful outcomes (refund, redelivery, return, rescue) are
-// produced by their own flows; the admin cannot stamp them here.
-const OUTCOMES = ['ADMIN_RESOLVED', 'NO_REFUND', 'RESPONSIBILITY_RECORDED'] as const
+type AdminCommand =
+  | 'ITEM_CLAIM_REFUND'
+  | 'ITEM_CLAIM_CORRECTION'
+  | 'ITEM_CLAIM_DENY'
+  | 'CARGO_DAMAGE_REFUND'
+  | 'CARGO_DAMAGE_REPLACEMENT'
+
+const COMMANDS: Record<AdminCommand, { label: string; path: string }> = {
+  ITEM_CLAIM_REFUND: { label: 'Autorizar reembolso exato', path: 'item-claim/refund' },
+  ITEM_CLAIM_CORRECTION: { label: 'Autorizar reentrega', path: 'item-claim/correction' },
+  ITEM_CLAIM_DENY: { label: 'Negar reclamação', path: 'item-claim/deny' },
+  CARGO_DAMAGE_REFUND: { label: 'Autorizar reembolso', path: 'cargo-damage/refund' },
+  CARGO_DAMAGE_REPLACEMENT: { label: 'Autorizar substituição', path: 'cargo-damage/replacement' },
+}
 
 const route = useRoute()
 const detail = ref<Detail | null>(null)
 const error = ref('')
 const busy = ref(false)
 const note = ref('')
-const outcome = ref<string>('ADMIN_RESOLVED')
 
 async function load() {
   try {
@@ -51,14 +63,14 @@ async function load() {
   }
 }
 
-async function resolve() {
+async function execute(command: AdminCommand) {
   if (busy.value || !detail.value) return
-  if (!confirm(`Encerrar o incidente como ${outcome.value}?`)) return
+  if (!confirm(`${COMMANDS[command].label}?`)) return
   busy.value = true
   try {
-    await api(`/admin/fulfillment-incidents/${detail.value.incident.id}/resolve`, {
+    await api(`/admin/fulfillment-incidents/${detail.value.incident.id}/${COMMANDS[command].path}`, {
       method: 'POST',
-      body: JSON.stringify({ outcome: outcome.value, note: note.value || undefined, requestId: crypto.randomUUID() }),
+      body: JSON.stringify({ note: note.value || undefined }),
     })
     note.value = ''
     await load()
@@ -103,18 +115,23 @@ onMounted(load)
       </section>
 
       <section v-if="!detail.incident.closedAt" class="space-y-2 rounded border p-3">
-        <h2 class="font-semibold">Encerrar incidente</h2>
-        <label class="block text-sm">
-          Desfecho
-          <select v-model="outcome" aria-label="Desfecho" class="ml-2 rounded border p-1">
-            <option v-for="o in OUTCOMES" :key="o" :value="o">{{ o }}</option>
-          </select>
-        </label>
+        <h2 class="font-semibold">Decisão administrativa</h2>
+        <p v-if="detail.permittedCommands.length === 0" class="text-sm text-orange-700">
+          Não há comando manual seguro nesta etapa. Aguarde a conclusão ou reconciliação do efeito pendente.
+        </p>
         <label class="block text-sm">
           Nota privada
           <textarea v-model="note" maxlength="1000" aria-label="Nota privada" class="mt-1 block w-full rounded border p-2" />
         </label>
-        <button class="rounded border px-2 py-1 disabled:opacity-40" :disabled="busy" @click="resolve">Encerrar</button>
+        <div class="flex flex-wrap gap-2">
+          <button
+            v-for="command in detail.permittedCommands"
+            :key="command"
+            class="rounded border px-2 py-1 disabled:opacity-40"
+            :disabled="busy"
+            @click="execute(command)"
+          >{{ COMMANDS[command].label }}</button>
+        </div>
       </section>
 
       <section>

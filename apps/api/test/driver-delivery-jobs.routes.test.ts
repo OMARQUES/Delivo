@@ -9,7 +9,15 @@ vi.mock('../src/db/client', async () => {
 import { eq } from 'drizzle-orm'
 import { app } from '../src/app'
 import { createTestSession, createVerifiedTestUser } from './helpers/test-db'
-import { deliveryAssignments, deliveryJobTasks, deliveryJobs, fulfillmentTasks, orders, users } from '../src/db/schema'
+import {
+  deliveryAssignmentTasks,
+  deliveryAssignments,
+  deliveryJobTasks,
+  deliveryJobs,
+  fulfillmentTasks,
+  orders,
+  users,
+} from '../src/db/schema'
 import { deriveCustomerHandoffCode } from '../src/security/handoff-crypto'
 
 const SECRET = new Uint8Array(32).fill(3)
@@ -67,7 +75,13 @@ describe('driver delivery-jobs routes', () => {
     const body = await listRes.json() as { opportunities: { id: string }[]; active: unknown[] }
     expect(body.opportunities.map((o) => o.id)).toContain(jobId)
 
-    const acceptRes = await app.request(`/driver/delivery-jobs/${jobId}/accept`, { method: 'POST', headers: { Authorization: `Bearer ${driverToken}` } }, env)
+    const acceptRes = await app.request(`/driver/delivery-jobs/${jobId}/accept`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${driverToken}`,
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+    }, env)
     expect(acceptRes.status).toBe(200)
     const [job] = await testDb.select().from(deliveryJobs).where(eq(deliveryJobs.id, jobId))
     expect(job!.status).toBe('ASSIGNED')
@@ -81,9 +95,16 @@ async function deliverableTask() {
     subtotalCents: 2000, deliveryFeeCents: 500, totalCents: 2500, status: 'READY', idempotencyKey: crypto.randomUUID(),
   }).returning()
   const [task] = await testDb.insert(fulfillmentTasks).values({ orderId: order!.id, storeId, customerId, fulfillment: 'DELIVERY', origin: 'ORIGINAL', status: 'ACTIVE', destAddressText: 'Rua Cliente' }).returning()
-  const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'ASSIGNED', target: 'GENERAL' }).returning()
+  const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'IN_ROUTE', target: 'GENERAL' }).returning()
   await testDb.insert(deliveryJobTasks).values({ jobId: job!.id, taskId: task!.id })
-  await testDb.insert(deliveryAssignments).values({ jobId: job!.id, driverUserId: driverId, status: 'ACTIVE', assignmentMode: 'GENERAL_POOL' })
+  const [assignment] = await testDb.insert(deliveryAssignments)
+    .values({ jobId: job!.id, driverUserId: driverId, status: 'ACTIVE', assignmentMode: 'GENERAL_POOL' })
+    .returning({ id: deliveryAssignments.id })
+  await testDb.insert(deliveryAssignmentTasks).values({
+    assignmentId: assignment!.id,
+    taskId: task!.id,
+    payCents: 500,
+  })
   return { taskId: task!.id, orderId: order!.id }
 }
 async function customerCode(orderId: string) {
@@ -96,7 +117,13 @@ describe('driver deliver route', () => {
     const { taskId, orderId } = await deliverableTask()
     const code = await customerCode(orderId)
     const res = await app.request(`/driver/fulfillment-tasks/${taskId}/deliver`, {
-      method: 'POST', headers: { Authorization: `Bearer ${driverToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${driverToken}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+      body: JSON.stringify({ code }),
     }, env)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ result: 'COMPLETED' })
@@ -107,7 +134,13 @@ describe('driver deliver route', () => {
   it('returns a generic 409 on a wrong code (no oracle)', async () => {
     const { taskId } = await deliverableTask()
     const res = await app.request(`/driver/fulfillment-tasks/${taskId}/deliver`, {
-      method: 'POST', headers: { Authorization: `Bearer ${driverToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ code: '000000' }),
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${driverToken}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+      body: JSON.stringify({ code: '000000' }),
     }, env)
     expect(res.status).toBe(409)
     const [task] = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId))

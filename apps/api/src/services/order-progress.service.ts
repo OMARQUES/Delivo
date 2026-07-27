@@ -1,6 +1,13 @@
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { fulfillmentIncidents, fulfillmentTaskItems, fulfillmentTasks, orders } from '../db/schema'
+import {
+  fulfillmentIncidents,
+  fulfillmentTaskItems,
+  fulfillmentTasks,
+  incidentItemClaims,
+  incidentRemedies,
+  orders,
+} from '../db/schema'
 import { deriveOrderProgress } from '@delivery/shared'
 import type { FulfillmentOutcome, FulfillmentTaskStatus, PublicOrderProgress } from '@delivery/shared'
 
@@ -98,6 +105,7 @@ export type CustomerIncidentCard = {
   openedAt: string
   resolvedAt: string | null
   outcome: string | null
+  customerMayContest: boolean
 }
 
 /** A frozen manifest line the customer can claim against, with its task-scoped id. */
@@ -129,6 +137,24 @@ export async function listCustomerFulfillmentIncidents(
     ))
     .orderBy(desc(fulfillmentIncidents.createdAt))
     .limit(50)
+  const contestable = rows.length === 0 ? [] : await db.select({
+    incidentId: incidentItemClaims.incidentId,
+    decision: incidentItemClaims.decision,
+    disputedAt: incidentItemClaims.disputedAt,
+    remedyStatus: fulfillmentTasks.status,
+    supersededAt: incidentRemedies.supersededAt,
+  }).from(incidentItemClaims)
+    .leftJoin(incidentRemedies, eq(incidentRemedies.incidentId, incidentItemClaims.incidentId))
+    .leftJoin(fulfillmentTasks, eq(incidentRemedies.remedyTaskId, fulfillmentTasks.id))
+    .where(inArray(incidentItemClaims.incidentId, rows.map((row) => row.id)))
+  const contestableIds = new Set(contestable.flatMap((row) =>
+    row.decision === 'START_CORRECTION'
+      && row.disputedAt === null
+      && row.supersededAt === null
+      && row.remedyStatus === 'READY'
+      ? [row.incidentId]
+      : [],
+  ))
 
   const tasks = await db
     .select({ id: fulfillmentTasks.id, claimWindowUntil: fulfillmentTasks.claimWindowUntil })
@@ -164,6 +190,7 @@ export async function listCustomerFulfillmentIncidents(
       openedAt: r.createdAt.toISOString(),
       resolvedAt: r.closedAt?.toISOString() ?? null,
       outcome: r.outcome,
+      customerMayContest: contestableIds.has(r.id),
     })),
     claimableTasks: openTasks.map((t) => ({
       taskId: t.id,

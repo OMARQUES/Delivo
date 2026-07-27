@@ -5,10 +5,12 @@ import {
   deliveryAssignments,
   deliveryJobTasks,
   deliveryJobs,
+  deliveryLocationProofs,
   fulfillmentAddressChangeTasks,
   fulfillmentIncidents,
   fulfillmentTasks,
   orders,
+  rescueTransfers,
   returnObligations,
   stores,
   users,
@@ -45,6 +47,7 @@ export type DriverActiveTaskCard = {
   taskId: string
   orderId: string
   jobId: string
+  jobStatus: string
   assignmentId: string
   status: FulfillmentTaskStatus
   origin: string
@@ -52,6 +55,7 @@ export type DriverActiveTaskCard = {
   pickupSource: 'STORE' | 'DRIVER'
   pickupMode: PickupConfirmationMode | null
   custodyHeld: boolean
+  arrivedDestination: boolean
   payCents: number
   paymentMethod: string
   totalCents: number
@@ -71,6 +75,12 @@ export type DriverActiveTaskCard = {
   destLng: number | null
   incident: DriverTaskIncident | null
   addressChange: DriverTaskAddressChange | null
+  rescue: {
+    transferId: string
+    status: string
+    pickupPoint: { lat: number; lng: number }
+    sourceUnavailableAfter: string | null
+  } | null
 }
 
 export type DriverReturnCard = {
@@ -87,6 +97,12 @@ export type DriverReturnCard = {
 export type DriverOperations = {
   active: DriverActiveTaskCard[]
   returns: DriverReturnCard[]
+  rescueSources: Array<{
+    transferId: string
+    status: string
+    taskCount: number
+    storeName: string
+  }>
 }
 
 /** One open incident + one pending address change per task, keyed for O(1) card enrichment. */
@@ -148,6 +164,7 @@ export async function listDriverActiveOperations(db: Db, driverUserId: string): 
       destLat: fulfillmentTasks.destLat,
       destLng: fulfillmentTasks.destLng,
       jobId: deliveryJobs.id,
+      jobStatus: deliveryJobs.status,
       pickupSource: deliveryJobs.pickupSource,
       jobCreatedAt: deliveryJobs.createdAt,
       routeSequence: deliveryJobTasks.routeSequence,
@@ -183,11 +200,51 @@ export async function listDriverActiveOperations(db: Db, driverUserId: string): 
     .orderBy(deliveryJobs.createdAt, deliveryJobTasks.routeSequence)
 
   const { incidents, addressChanges } = await loadTaskAnnotations(db, driverUserId, rows.map((r) => r.taskId))
+  const destinationTargetRefs = rows
+    .filter((row) => row.status === 'ACTIVE')
+    .map((row) => `TASK:${row.taskId}:ASSIGNMENT:${row.assignmentId}`)
+  const destinationArrivals = destinationTargetRefs.length === 0 ? [] : await db.select({
+    targetRef: deliveryLocationProofs.targetRef,
+  }).from(deliveryLocationProofs).where(and(
+    eq(deliveryLocationProofs.actorUserId, driverUserId),
+    eq(deliveryLocationProofs.purpose, 'CUSTOMER_ARRIVAL'),
+    eq(deliveryLocationProofs.accepted, true),
+    inArray(deliveryLocationProofs.targetRef, destinationTargetRefs),
+  ))
+  const arrivedDestinationRefs = new Set(destinationArrivals.flatMap((row) =>
+    row.targetRef ? [row.targetRef] : [],
+  ))
+  const rescueRows = rows.length === 0 ? [] : await db.select({
+    transferId: rescueTransfers.id,
+    jobId: rescueTransfers.successorJobId,
+    assignmentId: rescueTransfers.rescuerAssignmentId,
+    status: rescueTransfers.status,
+    sourceUnavailableAfter: rescueTransfers.sourceUnavailableAfter,
+    lat: deliveryLocationProofs.lat,
+    lng: deliveryLocationProofs.lng,
+  }).from(rescueTransfers)
+    .innerJoin(deliveryLocationProofs, eq(rescueTransfers.sourceLocationProofId, deliveryLocationProofs.id))
+    .where(and(
+      inArray(rescueTransfers.successorJobId, rows.map((row) => row.jobId)),
+      inArray(rescueTransfers.rescuerAssignmentId, rows.map((row) => row.assignmentId)),
+      inArray(rescueTransfers.status, ['ASSIGNED', 'ARRIVED']),
+    ))
+  const rescueByJob = new Map(rescueRows.flatMap((row) =>
+    row.lat == null || row.lng == null
+      ? []
+      : [[row.jobId, {
+        transferId: row.transferId,
+        status: row.status,
+        pickupPoint: { lat: row.lat, lng: row.lng },
+        sourceUnavailableAfter: row.sourceUnavailableAfter?.toISOString() ?? null,
+      }] as const],
+  ))
 
   const active: DriverActiveTaskCard[] = rows.map((r) => ({
     taskId: r.taskId,
     orderId: r.orderId,
     jobId: r.jobId,
+    jobStatus: r.jobStatus,
     assignmentId: r.assignmentId,
     status: r.status,
     origin: r.origin,
@@ -195,6 +252,9 @@ export async function listDriverActiveOperations(db: Db, driverUserId: string): 
     pickupSource: r.pickupSource,
     pickupMode: r.pickupMode,
     custodyHeld: r.status === 'ACTIVE',
+    arrivedDestination: arrivedDestinationRefs.has(
+      `TASK:${r.taskId}:ASSIGNMENT:${r.assignmentId}`,
+    ),
     payCents: r.payCents ?? 0,
     paymentMethod: r.paymentMethod,
     totalCents: r.totalCents,
@@ -214,6 +274,7 @@ export async function listDriverActiveOperations(db: Db, driverUserId: string): 
     destLng: r.destLng,
     incident: incidents.get(r.taskId) ?? null,
     addressChange: addressChanges.get(r.taskId) ?? null,
+    rescue: rescueByJob.get(r.jobId) ?? null,
   }))
 
   const returnRows = await db
@@ -243,5 +304,35 @@ export async function listDriverActiveOperations(db: Db, driverUserId: string): 
     totalPayCents: r.totalPayCents,
   }))
 
-  return { active, returns }
+  const sourceRows = await db.select({
+    transferId: rescueTransfers.id,
+    status: rescueTransfers.status,
+    successorJobId: rescueTransfers.successorJobId,
+    taskId: deliveryJobTasks.taskId,
+    storeName: stores.name,
+  }).from(rescueTransfers)
+    .innerJoin(deliveryJobs, eq(rescueTransfers.successorJobId, deliveryJobs.id))
+    .innerJoin(stores, eq(rescueTransfers.storeId, stores.id))
+    .leftJoin(deliveryJobTasks, and(
+      eq(deliveryJobTasks.jobId, rescueTransfers.successorJobId),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .where(and(
+      eq(rescueTransfers.sourceDriverUserId, driverUserId),
+      inArray(rescueTransfers.status, ['ASSIGNED', 'ARRIVED']),
+    ))
+    .orderBy(desc(rescueTransfers.createdAt))
+  const sourceByTransfer = new Map<string, DriverOperations['rescueSources'][number]>()
+  for (const row of sourceRows) {
+    const current = sourceByTransfer.get(row.transferId) ?? {
+      transferId: row.transferId,
+      status: row.status,
+      taskCount: 0,
+      storeName: row.storeName,
+    }
+    if (row.taskId) current.taskCount += 1
+    sourceByTransfer.set(row.transferId, current)
+  }
+
+  return { active, returns, rescueSources: [...sourceByTransfer.values()] }
 }

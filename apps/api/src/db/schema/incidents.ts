@@ -682,6 +682,8 @@ export const incidentRemedies = pgTable(
     remedyTaskId: uuid('remedy_task_id').notNull().references(() => fulfillmentTasks.id, { onDelete: 'restrict' }),
     replacedTaskId: uuid('replaced_task_id').references(() => fulfillmentTasks.id, { onDelete: 'set null' }),
     kind: incidentRemedyKind('kind').notNull(),
+    /** A cancelled pre-pickup remedy no longer participates in authoritative settlement. */
+    supersededAt: timestamp('superseded_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

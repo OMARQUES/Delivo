@@ -49,7 +49,13 @@ beforeEach(async () => {
   driverId = (await createVerifiedTestUser({ name: 'Duda', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })).id
 })
 
-function h() { return { Authorization: `Bearer ${storeToken}`, 'Content-Type': 'application/json' } }
+function h() {
+  return {
+    Authorization: `Bearer ${storeToken}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': crypto.randomUUID(),
+  }
+}
 
 async function task(status: 'READY' | 'ACTIVE', fulfillment: 'DELIVERY' | 'PICKUP' = 'DELIVERY') {
   const [order] = await testDb.insert(orders).values({
@@ -72,8 +78,41 @@ describe('store fulfillment routes', () => {
     const t = await task('READY')
     const res = await app.request('/store/me/fulfillment', { headers: h() }, env)
     expect(res.status).toBe(200)
-    const body = await res.json() as { tasks: { taskId: string; dispatchable: boolean }[] }
-    expect(body.tasks.find((x) => x.taskId === t.taskId)).toMatchObject({ dispatchable: true })
+    const body = await res.json() as {
+      tasks: {
+        taskId: string
+        dispatchable: boolean
+        orderStatus: string
+        cancelRequestedAt: string | null
+      }[]
+    }
+    expect(body.tasks.find((x) => x.taskId === t.taskId)).toMatchObject({
+      dispatchable: true,
+      orderStatus: 'READY',
+      cancelRequestedAt: null,
+    })
+  })
+
+  it('surfaces commercial cancellation requests on the same operational card', async () => {
+    const t = await task('READY')
+    const requestedAt = new Date()
+    await testDb.update(orders).set({
+      cancelRequestedAt: requestedAt,
+      cancelRequestNote: 'Cliente não precisa mais',
+    }).where(eq(orders.id, t.orderId))
+
+    const res = await app.request('/store/me/fulfillment', { headers: h() }, env)
+    const body = await res.json() as {
+      tasks: Array<{
+        taskId: string
+        cancelRequestedAt: string | null
+        cancelRequestNote: string | null
+      }>
+    }
+    expect(body.tasks.find((x) => x.taskId === t.taskId)).toMatchObject({
+      cancelRequestedAt: requestedAt.toISOString(),
+      cancelRequestNote: 'Cliente não precisa mais',
+    })
   })
 
   it('dispatches selected tasks as one offered job and withdraws it', async () => {
