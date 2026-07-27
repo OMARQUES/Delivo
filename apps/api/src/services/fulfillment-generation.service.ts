@@ -3,7 +3,11 @@ import {
   canTransitionDeliveryAssignment,
   canTransitionDeliveryJob,
   canTransitionFulfillmentTask,
+  canTransitionRescueTransfer,
   canTransitionReturnObligation,
+  calcDeliveryFee,
+  haversineKm,
+  RESCUE_PROXIMITY_MAX_M,
   resolveStoreClaimWindowMinutes,
 } from '@delivery/shared'
 import type {
@@ -32,8 +36,11 @@ import {
   fulfillmentTasks,
   orders,
   pickupHandoffChallenges,
+  rescueTransferChallenges,
+  rescueTransfers,
   returnObligations,
   stores,
+  storeDrivers,
   users,
 } from '../db/schema'
 import { resolveEffectivePickupMode } from '../security/handoff-crypto'
@@ -41,6 +48,7 @@ import { isUniqueViolation } from './auth.service'
 import {
   recordAssignmentTaskDeliveryLedger,
   recordOrderLedger,
+  recordRescueSourceUnavailableLedger,
   recordReturnObligationLedger,
 } from './finance.service'
 import {
@@ -57,6 +65,7 @@ import {
   evaluateLocationProof,
   persistLocationProof,
 } from './incident-location.service'
+import { closeFulfillmentIncident } from './fulfillment-incident.service'
 
 type GenerationTx = Db | DbTransaction
 
@@ -118,7 +127,21 @@ export async function lockTaskGeneration(
     .where(and(eq(deliveryJobTasks.taskId, taskId), isNull(deliveryJobTasks.endedAt)))
     .limit(1)
 
-  await lockOrders(tx, [candidate.orderId])
+  const candidateJobMembers = candidateMembership
+    ? await tx
+      .select({ taskId: deliveryJobTasks.taskId, orderId: fulfillmentTasks.orderId })
+      .from(deliveryJobTasks)
+      .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
+      .where(and(
+        eq(deliveryJobTasks.jobId, candidateMembership.jobId),
+        isNull(deliveryJobTasks.endedAt),
+      ))
+      .orderBy(asc(deliveryJobTasks.taskId))
+    : []
+  await lockOrders(tx, [
+    candidate.orderId,
+    ...candidateJobMembers.map((member) => member.orderId),
+  ])
   let job: typeof deliveryJobs.$inferSelect | null = null
   if (candidateMembership) {
     const [lockedJob] = await tx
@@ -129,6 +152,27 @@ export async function lockTaskGeneration(
       .limit(1)
     if (!lockedJob) retryAggregate('generation membership changed before job lock')
     job = lockedJob
+    const authoritativeJobMembers = await tx
+      .select({ taskId: deliveryJobTasks.taskId, orderId: fulfillmentTasks.orderId })
+      .from(deliveryJobTasks)
+      .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
+      .where(and(
+        eq(deliveryJobTasks.jobId, candidateMembership.jobId),
+        isNull(deliveryJobTasks.endedAt),
+      ))
+      .orderBy(asc(deliveryJobTasks.taskId))
+    if (
+      !sameIds(
+        candidateJobMembers.map((member) => member.taskId),
+        authoritativeJobMembers.map((member) => member.taskId),
+      )
+      || !sameIds(
+        [...new Set(candidateJobMembers.map((member) => member.orderId))].sort(),
+        [...new Set(authoritativeJobMembers.map((member) => member.orderId))].sort(),
+      )
+    ) {
+      retryAggregate('job membership changed while locking task')
+    }
   }
 
   const [task] = await tx
@@ -158,6 +202,51 @@ export async function lockTaskGeneration(
     assignment = lockedAssignment ?? null
   }
   return { task, job, assignment }
+}
+
+/**
+ * Pre-lock every order sharing an active job with this order. Commercial commands call this
+ * before taking payment/incident locks so a later task mutation preserves the global order.
+ */
+export async function lockOrderFulfillmentScope(
+  tx: GenerationTx,
+  orderId: string,
+): Promise<void> {
+  const candidateJobs = await tx.selectDistinct({
+    jobId: deliveryJobTasks.jobId,
+  }).from(fulfillmentTasks)
+    .innerJoin(deliveryJobTasks, and(
+      eq(deliveryJobTasks.taskId, fulfillmentTasks.id),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .where(eq(fulfillmentTasks.orderId, orderId))
+  const jobIds = candidateJobs.map((row) => row.jobId).sort()
+  const members = jobIds.length === 0
+    ? []
+    : await tx.select({
+      jobId: deliveryJobTasks.jobId,
+      taskId: deliveryJobTasks.taskId,
+      orderId: fulfillmentTasks.orderId,
+    }).from(deliveryJobTasks)
+      .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
+      .where(and(
+        inArray(deliveryJobTasks.jobId, jobIds),
+        isNull(deliveryJobTasks.endedAt),
+      ))
+      .orderBy(asc(deliveryJobTasks.jobId), asc(deliveryJobTasks.taskId))
+  await lockOrders(tx, [orderId, ...members.map((member) => member.orderId)])
+
+  const authoritativeJobs = await tx.selectDistinct({
+    jobId: deliveryJobTasks.jobId,
+  }).from(fulfillmentTasks)
+    .innerJoin(deliveryJobTasks, and(
+      eq(deliveryJobTasks.taskId, fulfillmentTasks.id),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .where(eq(fulfillmentTasks.orderId, orderId))
+  if (!sameIds(authoritativeJobs.map((row) => row.jobId).sort(), jobIds)) {
+    retryAggregate('order fulfillment scope changed while locking')
+  }
 }
 
 type LockedJobGeneration = {
@@ -264,11 +353,10 @@ export async function computeTaskPays(
   taskIds: readonly string[],
   mode: DriverAssignmentMode,
   perDeliveryCents: number | null,
-  rescue = false,
 ): Promise<{ taskId: string; payCents: number }[]> {
   if (taskIds.length === 0) return []
   if (mode === 'SHIFT') {
-    const pay = rescue ? 0 : perDeliveryCents ?? 0
+    const pay = perDeliveryCents ?? 0
     return taskIds.map((taskId) => ({ taskId, payCents: pay }))
   }
   const rows = await tx
@@ -279,8 +367,62 @@ export async function computeTaskPays(
   const byTask = new Map(rows.map((row) => [row.taskId, row.feeCents ?? 0]))
   return taskIds.map((taskId) => {
     const fee = byTask.get(taskId) ?? 0
-    return { taskId, payCents: rescue ? Math.round(fee / 2) : fee }
+    return { taskId, payCents: fee }
   })
+}
+
+async function computeRescueTaskPays(
+  tx: GenerationTx,
+  input: {
+    jobId: string
+    transfer: typeof rescueTransfers.$inferSelect
+    tasks: Array<typeof fulfillmentTasks.$inferSelect>
+    mode: DriverAssignmentMode
+    perDeliveryCents: number | null
+  },
+): Promise<{ taskId: string; payCents: number }[]> {
+  if (input.mode === 'SHIFT') {
+    return input.tasks.map((task) => ({
+      taskId: task.id,
+      payCents: input.perDeliveryCents ?? 0,
+    }))
+  }
+  const [source] = await tx
+    .select({ lat: deliveryLocationProofs.lat, lng: deliveryLocationProofs.lng })
+    .from(deliveryLocationProofs)
+    .where(eq(deliveryLocationProofs.id, input.transfer.sourceLocationProofId))
+    .limit(1)
+  if (!source || source.lat == null || source.lng == null) {
+    throw new FulfillmentGenerationError('Ponto de origem do resgate indisponível', 409)
+  }
+  const [store] = await tx.select().from(stores)
+    .where(eq(stores.id, input.transfer.storeId)).limit(1)
+  if (!store) throw new FulfillmentGenerationError('Loja não encontrada', 404)
+  const memberships = await tx
+    .select({ taskId: deliveryJobTasks.taskId, routeSequence: deliveryJobTasks.routeSequence })
+    .from(deliveryJobTasks)
+    .where(and(eq(deliveryJobTasks.jobId, input.jobId), isNull(deliveryJobTasks.endedAt)))
+    .orderBy(asc(deliveryJobTasks.routeSequence))
+  const byId = new Map(input.tasks.map((task) => [task.id, task]))
+  let origin = { lat: source.lat, lng: source.lng }
+  const pays: { taskId: string; payCents: number }[] = []
+  for (const membership of memberships) {
+    const task = byId.get(membership.taskId)
+    if (!task || task.destLat == null || task.destLng == null) {
+      throw new FulfillmentGenerationError('Rota de resgate sem destino geográfico', 409)
+    }
+    const destination = { lat: task.destLat, lng: task.destLng }
+    const distanceKm = haversineKm(origin, destination)
+    // Serviceability bounds control Customer ordering, not compensation for an already
+    // accepted operational recovery route.
+    const payCents = calcDeliveryFee({ ...store, deliveryMaxKm: null }, distanceKm)
+    if (payCents == null) {
+      throw new FulfillmentGenerationError('Política de remuneração da loja não configurada', 409)
+    }
+    pays.push({ taskId: task.id, payCents })
+    origin = destination
+  }
+  return pays
 }
 
 export async function resolveEffectivePickupModeForStore(
@@ -492,13 +634,53 @@ export async function acceptJobGeneration(
   const eligibility = resolveDriverEligibility(input.driverUserId, generation.job, activeShift)
   if (!eligibility.eligible) throw new FulfillmentGenerationError('Job indisponível para você', 409)
   const taskIds = generation.tasks.map((task) => task.id)
-  const taskPays = await computeTaskPays(
-    tx,
-    taskIds,
-    eligibility.mode,
-    activeShift?.perDeliveryCents ?? null,
-    generation.job.pickupSource === 'DRIVER',
-  )
+  let rescueTransfer: typeof rescueTransfers.$inferSelect | null = null
+  if (generation.job.pickupSource === 'DRIVER') {
+    const [candidateTransfer] = await tx.select().from(rescueTransfers)
+      .where(and(
+        eq(rescueTransfers.successorJobId, generation.job.id),
+        eq(rescueTransfers.status, 'OPEN'),
+      ))
+      .limit(1)
+    if (!candidateTransfer) {
+      throw new FulfillmentGenerationError('Transferência de resgate indisponível', 409)
+    }
+    const [sourceAssignment] = await tx.select({ status: deliveryAssignments.status })
+      .from(deliveryAssignments)
+      .where(eq(deliveryAssignments.id, candidateTransfer.sourceAssignmentId))
+      .for('update')
+      .limit(1)
+    if (sourceAssignment?.status !== 'ACTIVE') {
+      throw new FulfillmentGenerationError('A custódia de origem não está mais ativa', 409)
+    }
+    const [transfer] = await tx.select().from(rescueTransfers)
+      .where(eq(rescueTransfers.id, candidateTransfer.id))
+      .for('update')
+      .limit(1)
+    if (
+      !transfer
+      || transfer.successorJobId !== generation.job.id
+      || transfer.sourceAssignmentId !== candidateTransfer.sourceAssignmentId
+      || transfer.status !== 'OPEN'
+    ) {
+      retryAggregate('rescue transfer changed while accepting')
+    }
+    rescueTransfer = transfer
+  }
+  const taskPays = rescueTransfer
+    ? await computeRescueTaskPays(tx, {
+      jobId: generation.job.id,
+      transfer: rescueTransfer,
+      tasks: generation.tasks,
+      mode: eligibility.mode,
+      perDeliveryCents: activeShift?.perDeliveryCents ?? null,
+    })
+    : await computeTaskPays(
+      tx,
+      taskIds,
+      eligibility.mode,
+      activeShift?.perDeliveryCents ?? null,
+    )
   const pickupMode = await resolveEffectivePickupModeForStore(
     tx,
     generation.job.storeId,
@@ -530,6 +712,19 @@ export async function acceptJobGeneration(
         driverUserId: input.driverUserId,
         now: input.now,
       })
+    }
+    if (rescueTransfer) {
+      if (!canTransitionRescueTransfer(rescueTransfer.status, 'ASSIGNED')) {
+        throw new FulfillmentGenerationError('Transferência de resgate mudou durante o aceite', 409)
+      }
+      const linked = await tx.update(rescueTransfers).set({
+        status: 'ASSIGNED',
+        rescuerAssignmentId: assignmentId,
+      }).where(and(
+        eq(rescueTransfers.id, rescueTransfer.id),
+        eq(rescueTransfers.status, 'OPEN'),
+      )).returning({ id: rescueTransfers.id })
+      if (linked.length !== 1) retryAggregate('rescue transfer changed while accepting')
     }
     return { jobId: input.jobId, assignmentId }
   } catch (error) {
@@ -824,6 +1019,796 @@ export async function placeTaskAwaitingResolution(
     actorUserId: input.actor.userId,
     code: 'AWAITING_RESOLUTION',
   })
+}
+
+type LockedRescueGeneration = {
+  transfer: typeof rescueTransfers.$inferSelect
+  interruptedJob: typeof deliveryJobs.$inferSelect
+  successorJob: typeof deliveryJobs.$inferSelect
+  sourceAssignment: typeof deliveryAssignments.$inferSelect
+  rescuerAssignment: typeof deliveryAssignments.$inferSelect | null
+  tasks: Array<typeof fulfillmentTasks.$inferSelect>
+}
+
+async function lockRescueGeneration(
+  tx: GenerationTx,
+  transferId: string,
+): Promise<LockedRescueGeneration> {
+  const [candidate] = await tx.select().from(rescueTransfers)
+    .where(eq(rescueTransfers.id, transferId)).limit(1)
+  if (!candidate) throw new FulfillmentGenerationError('Transferência de resgate não encontrada', 404)
+  const taskCandidates = await tx
+    .select({ taskId: deliveryJobTasks.taskId, orderId: fulfillmentTasks.orderId })
+    .from(deliveryJobTasks)
+    .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
+    .where(and(
+      eq(deliveryJobTasks.jobId, candidate.successorJobId),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .orderBy(asc(deliveryJobTasks.taskId))
+  await lockOrders(tx, taskCandidates.map((row) => row.orderId))
+
+  const jobIds = [candidate.interruptedJobId, candidate.successorJobId].sort()
+  const jobs = await tx.select().from(deliveryJobs)
+    .where(inArray(deliveryJobs.id, jobIds)).orderBy(asc(deliveryJobs.id)).for('update')
+  const byJob = new Map(jobs.map((job) => [job.id, job]))
+  const interruptedJob = byJob.get(candidate.interruptedJobId)
+  const successorJob = byJob.get(candidate.successorJobId)
+  if (!interruptedJob || !successorJob) retryAggregate('rescue job set changed while locking')
+
+  const taskIds = taskCandidates.map((row) => row.taskId)
+  const tasks = taskIds.length === 0 ? [] : await tx.select().from(fulfillmentTasks)
+    .where(inArray(fulfillmentTasks.id, taskIds)).orderBy(asc(fulfillmentTasks.id)).for('update')
+  if (!sameIds(tasks.map((task) => task.id), taskIds)) {
+    retryAggregate('rescue task set changed while locking')
+  }
+
+  const assignmentIds = [
+    candidate.sourceAssignmentId,
+    ...(candidate.rescuerAssignmentId ? [candidate.rescuerAssignmentId] : []),
+  ].sort()
+  const assignments = await tx.select().from(deliveryAssignments)
+    .where(inArray(deliveryAssignments.id, assignmentIds))
+    .orderBy(asc(deliveryAssignments.id))
+    .for('update')
+  const byAssignment = new Map(assignments.map((assignment) => [assignment.id, assignment]))
+  const sourceAssignment = byAssignment.get(candidate.sourceAssignmentId)
+  const rescuerAssignment = candidate.rescuerAssignmentId
+    ? byAssignment.get(candidate.rescuerAssignmentId) ?? null
+    : null
+  if (!sourceAssignment || (candidate.rescuerAssignmentId && !rescuerAssignment)) {
+    retryAggregate('rescue assignment set changed while locking')
+  }
+
+  const [transfer] = await tx.select().from(rescueTransfers)
+    .where(eq(rescueTransfers.id, transferId)).for('update')
+  if (
+    !transfer
+    || transfer.interruptedJobId !== candidate.interruptedJobId
+    || transfer.successorJobId !== candidate.successorJobId
+    || transfer.sourceAssignmentId !== candidate.sourceAssignmentId
+    || transfer.rescuerAssignmentId !== candidate.rescuerAssignmentId
+  ) {
+    retryAggregate('rescue transfer changed while locking')
+  }
+  return {
+    transfer,
+    interruptedJob,
+    successorJob,
+    sourceAssignment,
+    rescuerAssignment,
+    tasks,
+  }
+}
+
+export async function createRescueTransferGeneration(
+  tx: GenerationTx,
+  input: {
+    incidentId: string
+    interruptedJobId: string
+    actor: { kind: 'USER'; role: 'DRIVER'; userId: string }
+    location: LocationSample
+    requestKey: string
+    now: Date
+    enforced: boolean
+  },
+): Promise<{ transferId: string; successorJobId: string }> {
+  const generation = await lockJobGeneration(tx, input.interruptedJobId)
+  if (
+    generation.job.status !== 'IN_ROUTE'
+    || !generation.assignment
+    || generation.assignment.driverUserId !== input.actor.userId
+    || generation.tasks.length === 0
+    || generation.tasks.some((task) => task.status !== 'ACTIVE')
+  ) {
+    throw new FulfillmentGenerationError('Geração não pode iniciar resgate', 409)
+  }
+  const businessKey = `rescue:${input.incidentId}:${generation.assignment.id}`
+  const [replay] = await tx.select().from(rescueTransfers)
+    .where(eq(rescueTransfers.businessKey, businessKey)).limit(1)
+  if (replay) return { transferId: replay.id, successorJobId: replay.successorJobId }
+
+  const evaluation = evaluateLocationProof({
+    sample: input.location,
+    target: null,
+    allowTargetless: true,
+    now: input.now,
+    enforced: input.enforced,
+  })
+  assertProofAccepted(evaluation, input.enforced)
+  const sourceProof = await persistLocationProof(tx as DbTransaction, {
+    purpose: 'RESCUE_OPEN',
+    actorUserId: input.actor.userId,
+    orderId: generation.tasks[0]!.orderId,
+    sample: input.location,
+    target: null,
+    targetRef: `SOURCE_ASSIGNMENT:${generation.assignment.id}`,
+    requestKey: input.requestKey,
+    evaluation,
+  })
+
+  const memberships = await tx.select({
+    taskId: deliveryJobTasks.taskId,
+    routeSequence: deliveryJobTasks.routeSequence,
+  }).from(deliveryJobTasks).where(and(
+    eq(deliveryJobTasks.jobId, generation.job.id),
+    isNull(deliveryJobTasks.endedAt),
+  )).orderBy(asc(deliveryJobTasks.routeSequence))
+  const ended = await tx.update(deliveryJobTasks).set({ endedAt: input.now }).where(and(
+    eq(deliveryJobTasks.jobId, generation.job.id),
+    isNull(deliveryJobTasks.endedAt),
+  )).returning({ id: deliveryJobTasks.id })
+  if (ended.length !== memberships.length) retryAggregate('source membership changed while creating rescue')
+  const failed = await tx.update(deliveryJobs).set({
+    status: 'FAILED',
+    closedAt: input.now,
+  }).where(and(
+    eq(deliveryJobs.id, generation.job.id),
+    eq(deliveryJobs.status, 'IN_ROUTE'),
+  )).returning({ id: deliveryJobs.id })
+  if (failed.length !== 1) retryAggregate('source job changed while creating rescue')
+
+  const [successor] = await tx.insert(deliveryJobs).values({
+    storeId: generation.job.storeId,
+    status: 'OFFERED',
+    pickupSource: 'DRIVER',
+    sourceDriverUserId: generation.assignment.driverUserId,
+    predecessorJobId: generation.job.id,
+    target: 'GENERAL',
+  }).returning({ id: deliveryJobs.id })
+  if (!successor) throw new Error('rescue successor job was not created')
+  await tx.insert(deliveryJobTasks).values(memberships.map((membership) => ({
+    jobId: successor.id,
+    taskId: membership.taskId,
+    routeSequence: membership.routeSequence,
+  })))
+  const [transfer] = await tx.insert(rescueTransfers).values({
+    incidentId: input.incidentId,
+    storeId: generation.job.storeId,
+    interruptedJobId: generation.job.id,
+    sourceAssignmentId: generation.assignment.id,
+    sourceDriverUserId: generation.assignment.driverUserId,
+    successorJobId: successor.id,
+    sourceLocationProofId: sourceProof.id,
+    status: 'OPEN',
+    businessKey,
+  }).returning({ id: rescueTransfers.id })
+  if (!transfer) throw new Error('rescue transfer was not created')
+  for (const task of generation.tasks) {
+    await tx.insert(fulfillmentEvents).values({
+      orderId: task.orderId,
+      taskId: task.id,
+      jobId: successor.id,
+      assignmentId: generation.assignment.id,
+      actorRole: 'DRIVER',
+      actorUserId: input.actor.userId,
+      code: 'RESCUE_REQUESTED',
+    })
+  }
+  return { transferId: transfer.id, successorJobId: successor.id }
+}
+
+export async function retargetRescueTransferGeneration(
+  tx: GenerationTx,
+  input: {
+    transferId: string
+    actor: { kind: 'USER'; role: 'STORE'; userId: string; storeId: string }
+    target: DriverRequestTarget
+    requestedDriverId: string | null
+  },
+): Promise<void> {
+  const generation = await lockRescueGeneration(tx, input.transferId)
+  if (
+    generation.transfer.storeId !== input.actor.storeId
+    || generation.successorJob.storeId !== input.actor.storeId
+  ) {
+    throw new FulfillmentGenerationError('Resgate não encontrado', 404)
+  }
+  if (
+    generation.transfer.status !== 'OPEN'
+    || generation.rescuerAssignment
+    || generation.successorJob.status !== 'OFFERED'
+  ) {
+    throw new FulfillmentGenerationError('O direcionamento só pode mudar antes do aceite', 409)
+  }
+  if ((input.target === 'SPECIFIC') !== Boolean(input.requestedDriverId)) {
+    throw new FulfillmentGenerationError('Entregador específico inválido', 400)
+  }
+  if (input.target === 'SPECIFIC') {
+    const [link] = await tx.select({ id: storeDrivers.id }).from(storeDrivers).where(and(
+      eq(storeDrivers.storeId, input.actor.storeId),
+      eq(storeDrivers.driverUserId, input.requestedDriverId!),
+      eq(storeDrivers.status, 'CONFIRMED'),
+    )).limit(1)
+    if (!link) throw new FulfillmentGenerationError('Entregador não vinculado à loja', 409)
+  }
+  const updated = await tx.update(deliveryJobs).set({
+    target: input.target,
+    requestedDriverId: input.target === 'SPECIFIC' ? input.requestedDriverId : null,
+  }).where(and(
+    eq(deliveryJobs.id, generation.successorJob.id),
+    eq(deliveryJobs.status, 'OFFERED'),
+    eq(deliveryJobs.storeId, input.actor.storeId),
+  )).returning({ id: deliveryJobs.id })
+  if (updated.length !== 1) retryAggregate('rescue job changed while retargeting')
+}
+
+export async function arriveRescueTransferSource(
+  tx: GenerationTx,
+  input: {
+    transferId: string
+    actor: { kind: 'USER'; role: 'DRIVER'; userId: string }
+    location: LocationSample
+    requestKey: string
+    now: Date
+    appEnv: AppEnv
+    enforced: boolean
+  },
+): Promise<{ proofId: string; sourceUnavailableAfter: Date }> {
+  const generation = await lockRescueGeneration(tx, input.transferId)
+  if (
+    generation.transfer.status !== 'ASSIGNED'
+    || !generation.rescuerAssignment
+    || generation.rescuerAssignment.driverUserId !== input.actor.userId
+    || generation.rescuerAssignment.status !== 'ACTIVE'
+    || generation.successorJob.status !== 'ASSIGNED'
+  ) {
+    throw new FulfillmentGenerationError('Resgate não encontrado', 404)
+  }
+  const [source] = await tx.select({
+    lat: deliveryLocationProofs.lat,
+    lng: deliveryLocationProofs.lng,
+  }).from(deliveryLocationProofs)
+    .where(eq(deliveryLocationProofs.id, generation.transfer.sourceLocationProofId))
+    .limit(1)
+  if (!source || source.lat == null || source.lng == null) {
+    throw new FulfillmentGenerationError('Ponto de resgate indisponível', 409)
+  }
+  const target = { lat: source.lat, lng: source.lng }
+  const evaluation = evaluateLocationProof({
+    sample: input.location,
+    target,
+    now: input.now,
+    enforced: input.enforced,
+    maxDistanceM: RESCUE_PROXIMITY_MAX_M,
+  })
+  assertProofAccepted(evaluation, input.enforced)
+  const proof = await persistLocationProof(tx as DbTransaction, {
+    purpose: 'RESCUE_PICKUP_ARRIVAL',
+    actorUserId: input.actor.userId,
+    orderId: generation.tasks[0]?.orderId ?? null,
+    sample: input.location,
+    target,
+    targetRef: `RESCUE_TRANSFER:${generation.transfer.id}:ASSIGNMENT:${generation.rescuerAssignment.id}`,
+    requestKey: input.requestKey,
+    evaluation,
+  })
+  const waitMinutes = resolveIncidentSettings(
+    await getPlatformSettings(tx),
+    input.appEnv,
+  ).rescueSourceWaitMinutes
+  const sourceUnavailableAfter = new Date(input.now.getTime() + waitMinutes * 60_000)
+  const movedJob = await tx.update(deliveryJobs).set({ status: 'AT_PICKUP' }).where(and(
+    eq(deliveryJobs.id, generation.successorJob.id),
+    eq(deliveryJobs.status, 'ASSIGNED'),
+  )).returning({ id: deliveryJobs.id })
+  if (movedJob.length !== 1) retryAggregate('rescue job changed while arriving')
+  const movedTransfer = await tx.update(rescueTransfers).set({
+    status: 'ARRIVED',
+    arrivalLocationProofId: proof.id,
+    arrivedAt: input.now,
+    sourceUnavailableAfter,
+  }).where(and(
+    eq(rescueTransfers.id, generation.transfer.id),
+    eq(rescueTransfers.status, 'ASSIGNED'),
+  )).returning({ id: rescueTransfers.id })
+  if (movedTransfer.length !== 1) retryAggregate('rescue transfer changed while arriving')
+  return { proofId: proof.id, sourceUnavailableAfter }
+}
+
+function rescueProofRetentionAt(now: Date): Date {
+  return new Date(now.getTime() + 90 * 24 * 60 * 60_000)
+}
+
+async function closeRescueLocationProofs(
+  tx: GenerationTx,
+  transfer: typeof rescueTransfers.$inferSelect,
+  now: Date,
+  additionalProofIds: readonly string[] = [],
+): Promise<void> {
+  const ids = [
+    transfer.sourceLocationProofId,
+    ...(transfer.arrivalLocationProofId ? [transfer.arrivalLocationProofId] : []),
+    ...additionalProofIds,
+  ]
+  await tx.update(deliveryLocationProofs).set({
+    closedAt: now,
+    purgeAfterAt: rescueProofRetentionAt(now),
+  }).where(inArray(deliveryLocationProofs.id, ids))
+}
+
+export async function transferTasksToSuccessor(
+  tx: GenerationTx,
+  input: {
+    transferId: string
+    actor: { kind: 'USER'; role: 'DRIVER'; userId: string }
+    location: LocationSample
+    requestKey: string
+    proof: { kind: 'CODE' | 'QR'; challengeId: string }
+    now: Date
+    enforced: boolean
+  },
+): Promise<{ transferred: number }> {
+  const generation = await lockRescueGeneration(tx, input.transferId)
+  if (
+    generation.transfer.status !== 'ARRIVED'
+    || !generation.rescuerAssignment
+    || generation.rescuerAssignment.driverUserId !== input.actor.userId
+    || generation.rescuerAssignment.status !== 'ACTIVE'
+    || generation.sourceAssignment.status !== 'ACTIVE'
+    || generation.successorJob.status !== 'AT_PICKUP'
+  ) {
+    throw new FulfillmentGenerationError('Transferência de resgate indisponível', 409)
+  }
+  const [source] = await tx.select({
+    lat: deliveryLocationProofs.lat,
+    lng: deliveryLocationProofs.lng,
+  }).from(deliveryLocationProofs)
+    .where(eq(deliveryLocationProofs.id, generation.transfer.sourceLocationProofId))
+    .limit(1)
+  if (!source || source.lat == null || source.lng == null) {
+    throw new FulfillmentGenerationError('Ponto de resgate indisponível', 409)
+  }
+  const target = { lat: source.lat, lng: source.lng }
+  const evaluation = evaluateLocationProof({
+    sample: input.location,
+    target,
+    now: input.now,
+    enforced: input.enforced,
+    maxDistanceM: RESCUE_PROXIMITY_MAX_M,
+  })
+  assertProofAccepted(evaluation, input.enforced)
+  const completionProof = await persistLocationProof(tx as DbTransaction, {
+    purpose: 'RESCUE_TRANSFER',
+    actorUserId: input.actor.userId,
+    orderId: generation.tasks[0]?.orderId ?? null,
+    sample: input.location,
+    target,
+    targetRef: `RESCUE_TRANSFER:${generation.transfer.id}:ASSIGNMENT:${generation.rescuerAssignment.id}`,
+    requestKey: input.requestKey,
+    evaluation,
+  })
+
+  const [challenge] = await tx.select().from(rescueTransferChallenges)
+    .where(eq(rescueTransferChallenges.id, input.proof.challengeId))
+    .for('update')
+    .limit(1)
+  if (
+    !challenge
+    || challenge.transferId !== generation.transfer.id
+    || challenge.sourceAssignmentId !== generation.sourceAssignment.id
+    || challenge.consumedAt
+    || challenge.attemptCount >= 5
+    || input.now.getTime() >= challenge.expiresAt.getTime()
+  ) {
+    throw new FulfillmentGenerationError('Comprovante de resgate inválido ou expirado', 409)
+  }
+  if (generation.tasks.length === 0 || generation.tasks.some((task) => task.status !== 'ACTIVE')) {
+    throw new FulfillmentGenerationError('Carga do resgate mudou — recarregue', 409)
+  }
+  for (const task of generation.tasks) {
+    await tx.insert(custodyHandoffs).values({
+      taskId: task.id,
+      jobId: generation.successorJob.id,
+      assignmentId: generation.rescuerAssignment.id,
+      policy: 'DRIVER_TO_DRIVER',
+      fromUserId: generation.sourceAssignment.driverUserId,
+      toUserId: generation.rescuerAssignment.driverUserId,
+      requestKey: `${input.requestKey}:${task.id}`,
+      occurredAt: input.now,
+    })
+  }
+  await closeAssignmentGeneration(tx, {
+    assignmentId: generation.sourceAssignment.id,
+    toStatus: 'TRANSFERRED',
+    closeReasonCode: 'RESCUE_TRANSFER',
+    now: input.now,
+  })
+  const movedJob = await tx.update(deliveryJobs).set({ status: 'IN_ROUTE' }).where(and(
+    eq(deliveryJobs.id, generation.successorJob.id),
+    eq(deliveryJobs.status, 'AT_PICKUP'),
+  )).returning({ id: deliveryJobs.id })
+  if (movedJob.length !== 1) retryAggregate('rescue job changed while transferring')
+  const movedTransfer = await tx.update(rescueTransfers).set({
+    status: 'COMPLETED',
+    completedAt: input.now,
+  }).where(and(
+    eq(rescueTransfers.id, generation.transfer.id),
+    eq(rescueTransfers.status, 'ARRIVED'),
+  )).returning({ id: rescueTransfers.id })
+  if (movedTransfer.length !== 1) retryAggregate('rescue transfer changed while completing')
+  await tx.update(rescueTransferChallenges).set({ consumedAt: input.now }).where(and(
+    eq(rescueTransferChallenges.transferId, generation.transfer.id),
+    isNull(rescueTransferChallenges.consumedAt),
+  ))
+  await revokeAssignmentConversations(
+    tx as DbTransaction,
+    generation.sourceAssignment.id,
+    'RESCUE_TRANSFER',
+    input.now,
+  )
+  await closeRescueLocationProofs(tx, {
+    ...generation.transfer,
+    arrivalLocationProofId: generation.transfer.arrivalLocationProofId,
+  }, input.now, [completionProof.id])
+  await closeFulfillmentIncident(tx as DbTransaction, generation.transfer.incidentId, {
+    outcome: 'RESCUED',
+    now: input.now,
+  })
+  return { transferred: generation.tasks.length }
+}
+
+async function openSourceReturnsAfterFailedRescue(
+  tx: GenerationTx,
+  generation: LockedRescueGeneration,
+  now: Date,
+): Promise<void> {
+  const assignment = generation.sourceAssignment
+  if (!assignment.assignmentMode || assignment.status !== 'ACTIVE') {
+    throw new FulfillmentGenerationError('Custódia de origem do resgate não está ativa', 409)
+  }
+  const assignmentTasks = await tx.select({
+    taskId: deliveryAssignmentTasks.taskId,
+  }).from(deliveryAssignmentTasks).where(eq(
+    deliveryAssignmentTasks.assignmentId,
+    assignment.id,
+  ))
+  const assignmentTaskIds = new Set(assignmentTasks.map((row) => row.taskId))
+  if (generation.tasks.some((task) => !assignmentTaskIds.has(task.id))) {
+    throw new FulfillmentGenerationError('Manifesto de custódia da origem mudou', 409)
+  }
+
+  for (const task of generation.tasks) {
+    const businessKey = `return:${task.id}:${assignment.id}`
+    const [obligation] = await tx.insert(returnObligations).values({
+      taskId: task.id,
+      orderId: task.orderId,
+      storeId: task.storeId,
+      driverUserId: assignment.driverUserId,
+      assignmentId: assignment.id,
+      status: 'OPEN',
+      reason: 'DRIVER_INTERRUPTED',
+      postReturnTaskStatus: 'READY',
+      compensationPolicy: 'ZERO',
+      compensationMode: assignment.assignmentMode,
+      basePayCents: 0,
+      bonusPercent: 0,
+      bonusCents: 0,
+      totalPayCents: 0,
+      damageWaiverAllowed: false,
+      businessKey,
+    }).onConflictDoNothing().returning({ id: returnObligations.id })
+    if (!obligation) {
+      const [existing] = await tx.select({
+        assignmentId: returnObligations.assignmentId,
+        reason: returnObligations.reason,
+      }).from(returnObligations).where(eq(returnObligations.businessKey, businessKey)).limit(1)
+      if (
+        !existing
+        || existing.assignmentId !== assignment.id
+        || existing.reason !== 'DRIVER_INTERRUPTED'
+      ) {
+        throw new FulfillmentGenerationError('A devolução da origem conflita com outra intenção', 409)
+      }
+    }
+    const moved = await tx.update(fulfillmentTasks).set({
+      status: 'AWAITING_RETURN',
+    }).where(and(
+      eq(fulfillmentTasks.id, task.id),
+      eq(fulfillmentTasks.status, 'ACTIVE'),
+    )).returning({ id: fulfillmentTasks.id })
+    if (moved.length !== 1) retryAggregate('task changed while opening failed-rescue return')
+    await syncOrderStatusFromTasks(tx as DbTransaction, task.orderId)
+    await tx.insert(fulfillmentEvents).values({
+      orderId: task.orderId,
+      taskId: task.id,
+      jobId: generation.interruptedJob.id,
+      assignmentId: assignment.id,
+      actorRole: 'SYSTEM',
+      code: 'RESCUE_SOURCE_RETURN_OPENED',
+    })
+  }
+  await closeAssignmentGeneration(tx, {
+    assignmentId: assignment.id,
+    toStatus: 'FAILED',
+    closeReasonCode: 'RESCUE_SOURCE_UNAVAILABLE',
+    now,
+  })
+}
+
+export async function openRescueSourceTaskReturn(
+  tx: GenerationTx,
+  input: {
+    transferId: string
+    taskId: string
+    reason: 'ORDER_CANCELLED' | 'CARGO_DAMAGED'
+    damageWaiverAllowed?: boolean
+    now: Date
+  },
+): Promise<{ obligationId: string; sourceDriverUserId: string; transferCancelled: boolean }> {
+  const generation = await lockRescueGeneration(tx, input.transferId)
+  if (
+    !['OPEN', 'ASSIGNED', 'ARRIVED'].includes(generation.transfer.status)
+    || generation.sourceAssignment.status !== 'ACTIVE'
+  ) {
+    retryAggregate('rescue custody changed while opening task return')
+  }
+  const task = generation.tasks.find((candidate) => candidate.id === input.taskId)
+  if (!task || task.status !== 'ACTIVE' || !generation.sourceAssignment.assignmentMode) {
+    throw new FulfillmentGenerationError('Task não pertence à custódia de origem do resgate', 409)
+  }
+  const damageWaiverAllowed = input.damageWaiverAllowed ?? false
+  if (damageWaiverAllowed !== (input.reason === 'CARGO_DAMAGED')) {
+    throw new FulfillmentGenerationError('Política de dispensa da devolução inválida', 409)
+  }
+  const [sourcePay] = await tx.select({
+    payCents: deliveryAssignmentTasks.payCents,
+  }).from(deliveryAssignmentTasks).where(and(
+    eq(deliveryAssignmentTasks.assignmentId, generation.sourceAssignment.id),
+    eq(deliveryAssignmentTasks.taskId, task.id),
+  )).limit(1)
+  if (!sourcePay) throw new FulfillmentGenerationError('Remuneração da custódia não foi congelada', 409)
+
+  const disposition = resolveTaskReturnDisposition(input.reason)
+  const zero = disposition.compensationPolicy === 'ZERO'
+  const basePayCents = zero ? 0 : Math.max(0, sourcePay.payCents)
+  const settings = await getPlatformSettings(tx)
+  const bonusPercent = !zero && generation.sourceAssignment.assignmentMode === 'GENERAL_POOL'
+    ? settings.returnRouteBonusPercent
+    : 0
+  const bonusCents = Math.round((basePayCents * bonusPercent) / 100)
+  const businessKey = `return:${task.id}:${generation.sourceAssignment.id}`
+  const [obligation] = await tx.insert(returnObligations).values({
+    taskId: task.id,
+    orderId: task.orderId,
+    storeId: task.storeId,
+    driverUserId: generation.sourceAssignment.driverUserId,
+    assignmentId: generation.sourceAssignment.id,
+    status: 'OPEN',
+    reason: input.reason,
+    postReturnTaskStatus: disposition.postReturnTaskStatus,
+    compensationPolicy: disposition.compensationPolicy,
+    compensationMode: generation.sourceAssignment.assignmentMode,
+    basePayCents,
+    bonusPercent,
+    bonusCents,
+    totalPayCents: basePayCents + bonusCents,
+    damageWaiverAllowed,
+    businessKey,
+  }).returning({ id: returnObligations.id })
+  if (!obligation) throw new Error('rescue source return was not created')
+
+  const moved = await tx.update(fulfillmentTasks).set({
+    status: 'AWAITING_RETURN',
+  }).where(and(
+    eq(fulfillmentTasks.id, task.id),
+    eq(fulfillmentTasks.status, 'ACTIVE'),
+  )).returning({ id: fulfillmentTasks.id })
+  if (moved.length !== 1) retryAggregate('rescue task changed while opening return')
+  const ended = await tx.update(deliveryJobTasks).set({
+    endedAt: input.now,
+  }).where(and(
+    eq(deliveryJobTasks.jobId, generation.successorJob.id),
+    eq(deliveryJobTasks.taskId, task.id),
+    isNull(deliveryJobTasks.endedAt),
+  )).returning({ id: deliveryJobTasks.id })
+  if (ended.length !== 1) retryAggregate('rescue membership changed while opening return')
+
+  const remainingTasks = generation.tasks.filter((candidate) => candidate.id !== task.id)
+  if (generation.rescuerAssignment) {
+    if (!generation.rescuerAssignment.assignmentMode) {
+      throw new FulfillmentGenerationError('Modo do resgate não foi congelado', 409)
+    }
+    const removedPay = await tx.update(deliveryAssignmentTasks).set({
+      payCents: 0,
+    }).where(and(
+      eq(deliveryAssignmentTasks.assignmentId, generation.rescuerAssignment.id),
+      eq(deliveryAssignmentTasks.taskId, task.id),
+    )).returning({ id: deliveryAssignmentTasks.id })
+    if (removedPay.length !== 1) retryAggregate('rescue pay manifest changed while removing task')
+    if (remainingTasks.length > 0) {
+      const [frozenShiftPay] = await tx.select({
+        payCents: deliveryAssignmentTasks.payCents,
+      }).from(deliveryAssignmentTasks).where(and(
+        eq(deliveryAssignmentTasks.assignmentId, generation.rescuerAssignment.id),
+        eq(deliveryAssignmentTasks.taskId, remainingTasks[0]!.id),
+      )).limit(1)
+      const pays = await computeRescueTaskPays(tx, {
+        jobId: generation.successorJob.id,
+        transfer: generation.transfer,
+        tasks: remainingTasks,
+        mode: generation.rescuerAssignment.assignmentMode,
+        perDeliveryCents: frozenShiftPay?.payCents ?? 0,
+      })
+      for (const pay of pays) {
+        const updated = await tx.update(deliveryAssignmentTasks).set({
+          payCents: pay.payCents,
+        }).where(and(
+          eq(deliveryAssignmentTasks.assignmentId, generation.rescuerAssignment.id),
+          eq(deliveryAssignmentTasks.taskId, pay.taskId),
+        )).returning({ id: deliveryAssignmentTasks.id })
+        if (updated.length !== 1) retryAggregate('rescue route pay changed while recalculating')
+      }
+    }
+  }
+
+  let transferCancelled = false
+  if (remainingTasks.length === 0) {
+    if (!canTransitionDeliveryJob(generation.successorJob.status, 'CANCELLED')) {
+      throw new FulfillmentGenerationError('Job de resgate não pode ser cancelado', 409)
+    }
+    const jobCancelled = await tx.update(deliveryJobs).set({
+      status: 'CANCELLED',
+      closedAt: input.now,
+    }).where(and(
+      eq(deliveryJobs.id, generation.successorJob.id),
+      eq(deliveryJobs.status, generation.successorJob.status),
+    )).returning({ id: deliveryJobs.id })
+    if (jobCancelled.length !== 1) retryAggregate('rescue job changed while cancelling empty transfer')
+    if (generation.rescuerAssignment) {
+      await closeAssignmentGeneration(tx, {
+        assignmentId: generation.rescuerAssignment.id,
+        toStatus: 'CANCELLED',
+        closeReasonCode: input.reason,
+        now: input.now,
+      })
+    }
+    const transferClosed = await tx.update(rescueTransfers).set({
+      status: 'CANCELLED',
+    }).where(and(
+      eq(rescueTransfers.id, generation.transfer.id),
+      eq(rescueTransfers.status, generation.transfer.status),
+    )).returning({ id: rescueTransfers.id })
+    if (transferClosed.length !== 1) retryAggregate('rescue transfer changed while cancelling empty transfer')
+    await tx.update(rescueTransferChallenges).set({
+      consumedAt: input.now,
+    }).where(and(
+      eq(rescueTransferChallenges.transferId, generation.transfer.id),
+      isNull(rescueTransferChallenges.consumedAt),
+    ))
+    await closeRescueLocationProofs(tx, generation.transfer, input.now)
+    await closeAssignmentGeneration(tx, {
+      assignmentId: generation.sourceAssignment.id,
+      toStatus: 'FAILED',
+      closeReasonCode: input.reason,
+      now: input.now,
+    })
+    transferCancelled = true
+  }
+
+  await syncOrderStatusFromTasks(tx as DbTransaction, task.orderId)
+  await tx.insert(fulfillmentEvents).values({
+    orderId: task.orderId,
+    taskId: task.id,
+    jobId: generation.successorJob.id,
+    assignmentId: generation.sourceAssignment.id,
+    actorRole: 'SYSTEM',
+    code: input.reason === 'CARGO_DAMAGED'
+      ? 'RESCUE_DAMAGED_TASK_REMOVED'
+      : 'RESCUE_CANCELLED_TASK_REMOVED',
+  })
+  return {
+    obligationId: obligation.id,
+    sourceDriverUserId: generation.sourceAssignment.driverUserId,
+    transferCancelled,
+  }
+}
+
+export async function failRescueSourceUnavailable(
+  tx: GenerationTx,
+  input: {
+    transferId: string
+    actor: { kind: 'USER'; role: 'DRIVER'; userId: string }
+    now: Date
+  },
+): Promise<void> {
+  const generation = await lockRescueGeneration(tx, input.transferId)
+  if (
+    generation.transfer.status !== 'ARRIVED'
+    || !generation.transfer.sourceUnavailableAfter
+    || !generation.rescuerAssignment
+    || generation.rescuerAssignment.driverUserId !== input.actor.userId
+  ) {
+    throw new FulfillmentGenerationError('Resgate não encontrado', 404)
+  }
+  if (input.now.getTime() < generation.transfer.sourceUnavailableAfter.getTime()) {
+    throw new FulfillmentGenerationError('Janela de espera na origem ainda não expirou', 409)
+  }
+  const payRows = await tx.select({
+    taskId: deliveryAssignmentTasks.taskId,
+    payCents: deliveryAssignmentTasks.payCents,
+  }).from(deliveryAssignmentTasks).where(and(
+    eq(deliveryAssignmentTasks.assignmentId, generation.rescuerAssignment.id),
+    inArray(deliveryAssignmentTasks.taskId, generation.tasks.map((task) => task.id)),
+  ))
+  const taskById = new Map(generation.tasks.map((task) => [task.id, task]))
+  if (payRows.length !== generation.tasks.length || !generation.rescuerAssignment.assignmentMode) {
+    throw new FulfillmentGenerationError('Remuneração do resgate não foi congelada', 409)
+  }
+  const ended = await tx.update(deliveryJobTasks).set({ endedAt: input.now }).where(and(
+    eq(deliveryJobTasks.jobId, generation.successorJob.id),
+    isNull(deliveryJobTasks.endedAt),
+  )).returning({ id: deliveryJobTasks.id })
+  if (ended.length !== generation.tasks.length) retryAggregate('rescue membership changed while failing source')
+  await closeAssignmentGeneration(tx, {
+    assignmentId: generation.rescuerAssignment.id,
+    toStatus: 'FAILED',
+    closeReasonCode: 'RESCUE_SOURCE_UNAVAILABLE',
+    now: input.now,
+  })
+  const failedJob = await tx.update(deliveryJobs).set({
+    status: 'FAILED',
+    closedAt: input.now,
+  }).where(and(
+    eq(deliveryJobs.id, generation.successorJob.id),
+    eq(deliveryJobs.status, 'AT_PICKUP'),
+  )).returning({ id: deliveryJobs.id })
+  if (failedJob.length !== 1) retryAggregate('rescue job changed while failing source')
+  const failedTransfer = await tx.update(rescueTransfers).set({
+    status: 'SOURCE_UNAVAILABLE',
+  }).where(and(
+    eq(rescueTransfers.id, generation.transfer.id),
+    eq(rescueTransfers.status, 'ARRIVED'),
+  )).returning({ id: rescueTransfers.id })
+  if (failedTransfer.length !== 1) retryAggregate('rescue transfer changed while failing source')
+  await openSourceReturnsAfterFailedRescue(tx, generation, input.now)
+  await recordRescueSourceUnavailableLedger(tx as DbTransaction, {
+    transferId: generation.transfer.id,
+    assignments: payRows.map((pay) => {
+      const task = taskById.get(pay.taskId)
+      if (!task) throw new FulfillmentGenerationError('Manifesto do resgate mudou', 409)
+      return {
+        orderId: task.orderId,
+        taskId: task.id,
+        storeId: task.storeId,
+        driverUserId: generation.rescuerAssignment!.driverUserId,
+        assignmentId: generation.rescuerAssignment!.id,
+        mode: generation.rescuerAssignment!.assignmentMode!,
+        payCents: pay.payCents,
+      }
+    }),
+  })
+  await tx.update(rescueTransferChallenges).set({ consumedAt: input.now }).where(and(
+    eq(rescueTransferChallenges.transferId, generation.transfer.id),
+    isNull(rescueTransferChallenges.consumedAt),
+  ))
+  await revokeAssignmentConversations(
+    tx as DbTransaction,
+    generation.rescuerAssignment.id,
+    'RESCUE_SOURCE_UNAVAILABLE',
+    input.now,
+  )
+  await closeRescueLocationProofs(tx, generation.transfer, input.now)
 }
 
 function storeArrivalTargetRef(jobId: string, assignmentId: string): string {
@@ -1141,6 +2126,7 @@ async function settleDeliveredMembership(
     taskId: input.task.id,
     mode: input.assignment.assignmentMode,
     payCents: pay.payCents,
+    rescue: input.job.pickupSource === 'DRIVER',
   })
 
   const [remaining] = await tx
@@ -1596,6 +2582,34 @@ export async function cancelTaskGeneration(
   tx: GenerationTx,
   input: { taskId: string; now: Date },
 ): Promise<CancelTaskGenerationResult> {
+  const [rescueCandidate] = await tx.select({
+    transferId: rescueTransfers.id,
+  }).from(deliveryJobTasks)
+    .innerJoin(rescueTransfers, eq(
+      rescueTransfers.successorJobId,
+      deliveryJobTasks.jobId,
+    ))
+    .where(and(
+      eq(deliveryJobTasks.taskId, input.taskId),
+      isNull(deliveryJobTasks.endedAt),
+      inArray(rescueTransfers.status, ['OPEN', 'ASSIGNED', 'ARRIVED']),
+    ))
+    .limit(1)
+  if (rescueCandidate) {
+    const rescueReturn = await openRescueSourceTaskReturn(tx, {
+      transferId: rescueCandidate.transferId,
+      taskId: input.taskId,
+      reason: 'ORDER_CANCELLED',
+      now: input.now,
+    })
+    return {
+      cancelled: false,
+      returnRequired: true,
+      driverUserId: rescueReturn.sourceDriverUserId,
+      jobCancelled: rescueReturn.transferCancelled,
+    }
+  }
+
   const generation = await lockTaskGeneration(tx, input.taskId)
   const { task, job, assignment } = generation
   if (task.status === 'DELIVERED' || task.status === 'FAILED' || task.status === 'CANCELLED') {
@@ -1854,6 +2868,26 @@ export async function confirmTaskReturn(
     input.now,
   )
   await syncOrderStatusFromTasks(tx as DbTransaction, generation.task.orderId)
+  const [failedRescue] = await tx.select({
+    incidentId: rescueTransfers.incidentId,
+  }).from(rescueTransfers).where(and(
+    eq(rescueTransfers.sourceAssignmentId, generation.assignment.id),
+    inArray(rescueTransfers.status, ['SOURCE_UNAVAILABLE', 'CANCELLED']),
+  )).limit(1)
+  if (failedRescue) {
+    const [remainingSourceReturn] = await tx.select({
+      id: returnObligations.id,
+    }).from(returnObligations).where(and(
+      eq(returnObligations.assignmentId, generation.assignment.id),
+      isNull(returnObligations.closedAt),
+    )).limit(1)
+    if (!remainingSourceReturn) {
+      await closeFulfillmentIncident(tx as DbTransaction, failedRescue.incidentId, {
+        outcome: 'RETURNED',
+        now: input.now,
+      })
+    }
+  }
   await tx.insert(fulfillmentEvents).values({
     orderId: generation.task.orderId,
     taskId: generation.task.id,

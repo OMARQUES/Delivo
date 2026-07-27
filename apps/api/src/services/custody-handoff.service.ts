@@ -238,6 +238,7 @@ type JobPickupContext = {
   jobId: string
   storeId: string
   jobStatus: DeliveryJobStatus
+  pickupSource: 'STORE' | 'DRIVER'
   assignmentId: string
   driverUserId: string
   mode: PickupConfirmationMode
@@ -246,7 +247,12 @@ type JobPickupContext = {
 /** Load the job + its active assignment (the pickup generation). Optionally row-locked. */
 async function loadJobPickupContext(tx: DbTransaction, jobId: string, forUpdate: boolean): Promise<JobPickupContext> {
   const jobQuery = tx
-    .select({ id: deliveryJobs.id, storeId: deliveryJobs.storeId, status: deliveryJobs.status })
+    .select({
+      id: deliveryJobs.id,
+      storeId: deliveryJobs.storeId,
+      status: deliveryJobs.status,
+      pickupSource: deliveryJobs.pickupSource,
+    })
     .from(deliveryJobs)
     .where(eq(deliveryJobs.id, jobId))
     .limit(1)
@@ -267,6 +273,7 @@ async function loadJobPickupContext(tx: DbTransaction, jobId: string, forUpdate:
     jobId,
     storeId: job.storeId,
     jobStatus: job.status,
+    pickupSource: job.pickupSource,
     assignmentId: assignment.id,
     driverUserId: assignment.driverUserId,
     mode: assignment.mode,
@@ -321,6 +328,9 @@ export async function getJobPickupProof(
     const ctx = await loadJobPickupContext(tx, jobId, true)
     if (viewer.role === 'STORE' ? ctx.storeId !== viewer.storeId : ctx.driverUserId !== viewer.driverUserId) {
       throw new CustodyHandoffError('Coleta não encontrada', 404)
+    }
+    if (ctx.pickupSource !== 'STORE') {
+      throw new CustodyHandoffError('Este job exige transferência de custódia na origem', 409)
     }
     if (!COLLECTIBLE_JOB.includes(ctx.jobStatus)) throw new CustodyHandoffError('Coleta indisponível para este job', 409)
     const pin = await derivePickupPin(secret, { resourceType: 'JOB', resourceId: jobId, assignmentGeneration: ctx.assignmentId })

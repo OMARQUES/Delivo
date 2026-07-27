@@ -160,6 +160,7 @@ describe('incident timings', () => {
     const resolved = resolveIncidentTimings({ driverNoShowMinutes: 7, deliveryContactMinutes: null }, 'production')
     expect(resolved.driverNoShowMinutes).toBe(7)
     expect(resolved.deliveryContactMinutes).toBe(10)
+    expect(resolved.rescueSourceWaitMinutes).toBe(10)
   })
 
   it('has coherent inclusive ranges', () => {

@@ -47,6 +47,12 @@ export type OpenFulfillmentIncidentResult = {
   replayed: boolean
 }
 
+function incidentPushAudiences(
+  visibility: IncidentVisibility,
+): readonly ('CUSTOMER' | 'STORE')[] {
+  return visibility === 'CUSTOMER' ? ['CUSTOMER', 'STORE'] : ['STORE']
+}
+
 /**
  * Open an incident. The caller must already hold the order lock. Idempotent: an exact retry
  * (same conflict key, requestKey, actor, openCode) returns the existing incident; a genuine
@@ -87,7 +93,9 @@ export async function openFulfillmentIncident(
       })
       await enqueueOrderPushEvent(sp, {
         kind: 'INCIDENT_UPDATED', occurrenceId: created.id, orderId: input.orderId,
-        audiences: ['CUSTOMER', 'STORE', 'DRIVER'], actorUserId: input.originUserId, reasonCode: openCode,
+        audiences: incidentPushAudiences(created.visibility),
+        actorUserId: input.originUserId,
+        reasonCode: openCode,
       })
       return created
     })
@@ -174,9 +182,9 @@ export async function transitionFulfillmentIncident(tx: DbTransaction, incidentI
 export async function closeFulfillmentIncident(
   tx: DbTransaction,
   incidentId: string,
-  input: { outcome: IncidentOutcome; publicReasonCode?: string | null },
+  input: { outcome: IncidentOutcome; publicReasonCode?: string | null; now?: Date },
 ) {
-  const closedAt = new Date()
+  const closedAt = input.now ?? new Date()
   const [row] = await tx.update(fulfillmentIncidents)
     .set({
       state: 'RESOLVED',
@@ -191,7 +199,8 @@ export async function closeFulfillmentIncident(
   if (!row) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Incidente não está mais ativo')
   await enqueueOrderPushEvent(tx, {
     kind: 'INCIDENT_UPDATED', occurrenceId: `${incidentId}:${closedAt.toISOString()}`, orderId: row.orderId,
-    audiences: ['CUSTOMER', 'STORE', 'DRIVER'], reasonCode: `OUTCOME_${row.outcome}`,
+    audiences: incidentPushAudiences(row.visibility),
+    reasonCode: `OUTCOME_${row.outcome}`,
   })
   return row
 }

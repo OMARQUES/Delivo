@@ -6,7 +6,9 @@ import {
   deliveryJobRefusals,
   deliveryJobTasks,
   deliveryJobs,
+  deliveryLocationProofs,
   fulfillmentTasks,
+  rescueTransfers,
   stores,
 } from '../db/schema'
 import { loadActiveShift } from './delivery-assignment.service'
@@ -42,6 +44,8 @@ export type DriverJobCard = {
   target: string
   tasks: DriverJobTaskCard[]
   payCents: number | null
+  /** Exact rescue source is disclosed only after this Driver accepted the job. */
+  pickupPoint: { lat: number; lng: number } | null
 }
 
 async function taskCardsByJob(db: Db, jobIds: string[], revealDestination: boolean): Promise<Map<string, DriverJobTaskCard[]>> {
@@ -96,7 +100,16 @@ export async function listDriverJobOpportunities(db: Db, driverUserId: string): 
 
   // Opportunities are pre-accept: withhold the destination.
   const cards = await taskCardsByJob(db, rows.map((r) => r.id), false)
-  return rows.map((r) => ({ id: r.id, status: r.status, pickupSource: r.pickupSource, storeName: r.storeName, target: r.target, tasks: cards.get(r.id) ?? [], payCents: null }))
+  return rows.map((r) => ({
+    id: r.id,
+    status: r.status,
+    pickupSource: r.pickupSource,
+    storeName: r.storeName,
+    target: r.target,
+    tasks: cards.get(r.id) ?? [],
+    payCents: null,
+    pickupPoint: null,
+  }))
 }
 
 /** Jobs the Driver currently holds an active assignment for, with frozen pay. */
@@ -125,9 +138,28 @@ export async function listDriverActiveJobs(db: Db, driverUserId: string): Promis
     : []
   const payByAssignment = new Map<string, number>()
   for (const p of pays) payByAssignment.set(p.assignmentId, (payByAssignment.get(p.assignmentId) ?? 0) + p.payCents)
+  const rescueJobIds = rows.filter((row) => row.pickupSource === 'DRIVER').map((row) => row.id)
+  const pickupPoints = rescueJobIds.length > 0
+    ? await db.select({
+      jobId: rescueTransfers.successorJobId,
+      lat: deliveryLocationProofs.lat,
+      lng: deliveryLocationProofs.lng,
+    }).from(rescueTransfers)
+      .innerJoin(deliveryLocationProofs, eq(
+        rescueTransfers.sourceLocationProofId,
+        deliveryLocationProofs.id,
+      ))
+      .where(inArray(rescueTransfers.successorJobId, rescueJobIds))
+    : []
+  const pickupPointByJob = new Map(pickupPoints.flatMap((point) =>
+    point.lat == null || point.lng == null
+      ? []
+      : [[point.jobId, { lat: point.lat, lng: point.lng }] as const],
+  ))
 
   return rows.map((r) => ({
     id: r.id, status: r.status, pickupSource: r.pickupSource, storeName: r.storeName, target: r.target,
     tasks: cards.get(r.id) ?? [], payCents: payByAssignment.get(r.assignmentId) ?? 0,
+    pickupPoint: pickupPointByJob.get(r.id) ?? null,
   }))
 }

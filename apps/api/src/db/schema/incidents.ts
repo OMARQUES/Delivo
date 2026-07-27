@@ -1,5 +1,5 @@
 import {
-  boolean, check, doublePrecision, index, integer, pgEnum, pgTable, real, text,
+  boolean, check, doublePrecision, foreignKey, index, integer, pgEnum, pgTable, real, text,
   timestamp, uniqueIndex, uuid,
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
@@ -20,6 +20,7 @@ import {
   LOCATION_PROOF_PURPOSES,
   RECOVERY_MODES,
   RECOVERY_PICKUP_MODES,
+  RESCUE_TRANSFER_STATUSES,
   ROUTE_CHANGE_PROPOSAL_STATUSES,
   STORE_CLAIM_DECISIONS,
 } from '@delivery/shared'
@@ -53,6 +54,7 @@ export const incidentEvidenceAuditAction = pgEnum('incident_evidence_audit_actio
 export const incidentEvidenceAuditResult = pgEnum('incident_evidence_audit_result', [
   'SERVED', 'DENIED', 'NOT_FOUND', 'READ_FAILED', 'DELETED', 'DELETE_FAILED',
 ])
+export const rescueTransferStatus = pgEnum('rescue_transfer_status', RESCUE_TRANSFER_STATUSES)
 
 // ---------------------------------------------------------------------------
 // order_incidents — one active lifecycle per commercial order
@@ -227,26 +229,6 @@ export const incidentFulfillmentRunRefusals = pgTable(
   (t) => [
     uniqueIndex('incident_fulfillment_run_refusals_driver_unique').on(t.runId, t.driverUserId),
     uniqueIndex('incident_fulfillment_run_refusals_request_unique').on(t.runId, t.requestKey),
-  ],
-)
-
-/** One-time source-to-rescuer transfer challenge. Token/PIN never persisted. */
-export const rescueTransferChallenges = pgTable(
-  'rescue_transfer_challenges',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    runId: uuid('run_id').notNull().references(() => incidentFulfillmentRuns.id, { onDelete: 'cascade' }),
-    custodyGeneration: uuid('custody_generation').notNull(),
-    requestKey: text('request_key').notNull(),
-    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-    consumedAt: timestamp('consumed_at', { withTimezone: true }),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [
-    uniqueIndex('rescue_transfer_challenge_active_unique').on(t.runId, t.custodyGeneration)
-      .where(sql`${t.consumedAt} is null`),
-    uniqueIndex('rescue_transfer_challenge_request_unique').on(t.runId, t.requestKey),
-    index('rescue_transfer_challenge_expiry_idx').on(t.expiresAt),
   ],
 )
 
@@ -709,5 +691,119 @@ export const incidentAssignmentInterruptions = pgTable(
   (t) => [
     uniqueIndex('incident_assignment_interruptions_incident_unique').on(t.incidentId),
     index('incident_assignment_interruptions_assignment_idx').on(t.assignmentId),
+  ],
+)
+
+// ---------------------------------------------------------------------------
+// rescue_transfers — specialized Driver-to-Driver custody acquisition.
+// Exact source/arrival coordinates remain only in delivery_location_proofs.
+// ---------------------------------------------------------------------------
+
+export const rescueTransfers = pgTable(
+  'rescue_transfers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    incidentId: uuid('incident_id').notNull().references(() => fulfillmentIncidents.id, { onDelete: 'restrict' }),
+    storeId: uuid('store_id').notNull().references(() => stores.id, { onDelete: 'restrict' }),
+    interruptedJobId: uuid('interrupted_job_id').notNull(),
+    sourceAssignmentId: uuid('source_assignment_id').notNull(),
+    sourceDriverUserId: uuid('source_driver_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    successorJobId: uuid('successor_job_id').notNull(),
+    rescuerAssignmentId: uuid('rescuer_assignment_id'),
+    sourceLocationProofId: uuid('source_location_proof_id').notNull()
+      .references(() => deliveryLocationProofs.id, { onDelete: 'restrict' }),
+    arrivalLocationProofId: uuid('arrival_location_proof_id')
+      .references(() => deliveryLocationProofs.id, { onDelete: 'restrict' }),
+    status: rescueTransferStatus('status').notNull().default('OPEN'),
+    sourceUnavailableAfter: timestamp('source_unavailable_after', { withTimezone: true }),
+    businessKey: text('business_key').notNull(),
+    arrivedAt: timestamp('arrived_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.interruptedJobId, t.storeId],
+      foreignColumns: [deliveryJobs.id, deliveryJobs.storeId],
+      name: 'rescue_transfers_interrupted_job_store_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.successorJobId, t.storeId],
+      foreignColumns: [deliveryJobs.id, deliveryJobs.storeId],
+      name: 'rescue_transfers_successor_job_store_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.sourceAssignmentId, t.sourceDriverUserId],
+      foreignColumns: [deliveryAssignments.id, deliveryAssignments.driverUserId],
+      name: 'rescue_transfers_source_assignment_driver_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.rescuerAssignmentId, t.successorJobId],
+      foreignColumns: [deliveryAssignments.id, deliveryAssignments.jobId],
+      name: 'rescue_transfers_rescuer_assignment_job_fk',
+    }).onDelete('restrict'),
+    uniqueIndex('rescue_transfers_business_key_unique').on(t.businessKey),
+    uniqueIndex('rescue_transfers_successor_job_unique').on(t.successorJobId),
+    uniqueIndex('rescue_transfers_active_source_unique').on(t.sourceAssignmentId)
+      .where(sql`${t.status} in ('OPEN', 'ASSIGNED', 'ARRIVED')`),
+    index('rescue_transfers_incident_idx').on(t.incidentId, t.createdAt),
+    index('rescue_transfers_store_status_idx').on(t.storeId, t.status),
+    index('rescue_transfers_rescuer_idx').on(t.rescuerAssignmentId)
+      .where(sql`${t.rescuerAssignmentId} is not null`),
+    check(
+      'rescue_transfers_rescuer_state_coherent',
+      sql`(${t.status} = 'OPEN' and ${t.rescuerAssignmentId} is null)
+        or (${t.status} in ('ASSIGNED', 'ARRIVED', 'COMPLETED', 'SOURCE_UNAVAILABLE') and ${t.rescuerAssignmentId} is not null)
+        or ${t.status} = 'CANCELLED'`,
+    ),
+    check(
+      'rescue_transfers_arrival_coherent',
+      sql`(${t.status} in ('ARRIVED', 'COMPLETED', 'SOURCE_UNAVAILABLE')
+          and ${t.arrivalLocationProofId} is not null
+          and ${t.arrivedAt} is not null
+          and ${t.sourceUnavailableAfter} is not null)
+        or (${t.status} in ('OPEN', 'ASSIGNED')
+          and ${t.arrivalLocationProofId} is null
+          and ${t.arrivedAt} is null
+          and ${t.sourceUnavailableAfter} is null)
+        or (${t.status} = 'CANCELLED'
+          and ((${t.arrivalLocationProofId} is null
+              and ${t.arrivedAt} is null
+              and ${t.sourceUnavailableAfter} is null)
+            or (${t.arrivalLocationProofId} is not null
+              and ${t.arrivedAt} is not null
+              and ${t.sourceUnavailableAfter} is not null)))`,
+    ),
+    check(
+      'rescue_transfers_completed_coherent',
+      sql`(${t.status} = 'COMPLETED') = (${t.completedAt} is not null)`,
+    ),
+  ],
+)
+
+/** One-time source-to-rescuer challenge. Token/code is derived and never persisted. */
+export const rescueTransferChallenges = pgTable(
+  'rescue_transfer_challenges',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    transferId: uuid('transfer_id').notNull().references(() => rescueTransfers.id, { onDelete: 'cascade' }),
+    sourceAssignmentId: uuid('source_assignment_id').notNull()
+      .references(() => deliveryAssignments.id, { onDelete: 'restrict' }),
+    requestKey: text('request_key').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('rescue_transfer_challenge_active_unique').on(t.transferId, t.sourceAssignmentId)
+      .where(sql`${t.consumedAt} is null`),
+    uniqueIndex('rescue_transfer_challenge_request_unique').on(t.transferId, t.requestKey),
+    index('rescue_transfer_challenge_expiry_idx').on(t.expiresAt),
+    check(
+      'rescue_transfer_challenge_attempt_count_valid',
+      sql`${t.attemptCount} >= 0 and ${t.attemptCount} <= 5`,
+    ),
   ],
 )

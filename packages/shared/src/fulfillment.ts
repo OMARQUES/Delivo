@@ -84,6 +84,17 @@ export type ReturnObligationStatus = (typeof RETURN_OBLIGATION_STATUSES)[number]
 export const WORKFLOW_DEADLINE_STATUSES = ['PENDING', 'DONE', 'CANCELLED'] as const
 export type WorkflowDeadlineStatus = (typeof WORKFLOW_DEADLINE_STATUSES)[number]
 
+/** Specialized acquisition of custody from an interrupted Driver before normal delivery. */
+export const RESCUE_TRANSFER_STATUSES = [
+  'OPEN',
+  'ASSIGNED',
+  'ARRIVED',
+  'COMPLETED',
+  'SOURCE_UNAVAILABLE',
+  'CANCELLED',
+] as const
+export type RescueTransferStatus = (typeof RESCUE_TRANSFER_STATUSES)[number]
+
 // ---------------------------------------------------------------------------
 // State machines
 // ---------------------------------------------------------------------------
@@ -163,11 +174,21 @@ const WORKFLOW_DEADLINE_TRANSITIONS: Record<WorkflowDeadlineStatus, readonly Wor
   CANCELLED: [],
 }
 
+const RESCUE_TRANSFER_TRANSITIONS: Record<RescueTransferStatus, readonly RescueTransferStatus[]> = {
+  OPEN: ['ASSIGNED', 'CANCELLED'],
+  ASSIGNED: ['ARRIVED', 'CANCELLED'],
+  ARRIVED: ['COMPLETED', 'SOURCE_UNAVAILABLE', 'CANCELLED'],
+  COMPLETED: [],
+  SOURCE_UNAVAILABLE: [],
+  CANCELLED: [],
+}
+
 const fulfillmentTaskMachine = makeStateMachine(FULFILLMENT_TASK_TRANSITIONS)
 const deliveryJobMachine = makeStateMachine(DELIVERY_JOB_TRANSITIONS)
 const deliveryAssignmentMachine = makeStateMachine(DELIVERY_ASSIGNMENT_TRANSITIONS)
 const returnObligationMachine = makeStateMachine(RETURN_OBLIGATION_TRANSITIONS)
 const workflowDeadlineMachine = makeStateMachine(WORKFLOW_DEADLINE_TRANSITIONS)
+const rescueTransferMachine = makeStateMachine(RESCUE_TRANSFER_TRANSITIONS)
 
 export const canTransitionFulfillmentTask = fulfillmentTaskMachine.canTransition
 export const isTerminalFulfillmentTask = fulfillmentTaskMachine.isTerminal
@@ -179,6 +200,8 @@ export const canTransitionReturnObligation = returnObligationMachine.canTransiti
 export const isTerminalReturnObligation = returnObligationMachine.isTerminal
 export const canTransitionWorkflowDeadline = workflowDeadlineMachine.canTransition
 export const isTerminalWorkflowDeadline = workflowDeadlineMachine.isTerminal
+export const canTransitionRescueTransfer = rescueTransferMachine.canTransition
+export const isTerminalRescueTransfer = rescueTransferMachine.isTerminal
 
 // ---------------------------------------------------------------------------
 // Predicates
@@ -201,3 +224,4 @@ export const FulfillmentTaskOriginSchema = z.enum(FULFILLMENT_TASK_ORIGINS)
 export const CustodyHandoffPolicySchema = z.enum(CUSTODY_HANDOFF_POLICIES)
 export const ReturnObligationStatusSchema = z.enum(RETURN_OBLIGATION_STATUSES)
 export const WorkflowDeadlineStatusSchema = z.enum(WORKFLOW_DEADLINE_STATUSES)
+export const RescueTransferStatusSchema = z.enum(RESCUE_TRANSFER_STATUSES)

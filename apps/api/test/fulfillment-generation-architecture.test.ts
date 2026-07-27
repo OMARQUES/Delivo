@@ -11,6 +11,7 @@ const migratedFacades = [
   'fulfillment-arrival.service.ts',
   'fulfillment-delivery-attempt.service.ts',
   'assignment-interruption.service.ts',
+  'rescue.service.ts',
 ]
 const coreTables = [
   'fulfillmentTasks',

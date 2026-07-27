@@ -4,9 +4,12 @@ import { HTTPException } from 'hono/http-exception'
 import { AvailabilitySchema, StartShiftSchema } from '@delivery/shared/schemas'
 import {
   CustomerArrivalSchema,
+  CannotContinueSchema,
   HandoffCodeSubmitSchema,
   PickupQrScanSchema,
   StoreArrivalSchema,
+  RescueArriveSchema,
+  RescueDecisionSchema,
   resolveGeofenceEnforcement,
 } from '@delivery/shared'
 import { createRouter } from '../app-factory'
@@ -23,7 +26,12 @@ import { failDeliveryAttempt, reportDeliveryAttempt, reportUnsafeDelivery, resum
 import { reportDriverCannotContinue } from '../services/assignment-interruption.service'
 import { driverDeclareReturn } from '../services/return-obligation.service'
 import { FulfillmentGenerationError } from '../services/fulfillment-generation.service'
-import { rescueSourceUnavailable, transferSourceCustody } from '../services/rescue.service'
+import {
+  arriveAtRescueJobSource,
+  completeRescueTransfer,
+  getRescueTransferProof,
+  rescueSourceUnavailable,
+} from '../services/rescue.service'
 import { reportTaskCargoDamage } from '../services/cargo-damage.service'
 import { AddressChangeError, driverDecideAddressChange } from '../services/fulfillment-address-change.service'
 import { arriveAtStore, arriveAtTaskDestination } from '../services/fulfillment-arrival.service'
@@ -101,6 +109,11 @@ async function protectPickupProof(c: Context<AppContext>): Promise<void> {
   await consumeAll(c, [POLICIES.handoffPickupIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
 }
 
+async function protectRescueProofSubmission(c: Context<AppContext>): Promise<void> {
+  await consumeAll(c, [POLICIES.handoffCodeSubmitPrincipalMinute], c.get('auth')!.sub)
+  await consumeAll(c, [POLICIES.handoffCodeSubmitIpMinute], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
+}
+
 const Out = z.object({}).passthrough()
 const IdParam = z.object({ id: z.uuid() })
 const ShiftProposalParam = z.object({ id: z.uuid(), proposalId: z.uuid() })
@@ -139,7 +152,20 @@ const AttemptBody = z.object({
   requestId: z.string().min(8).max(200),
 }).strict()
 const UnsafeBody = z.object({ note: z.string().min(1).max(1000), requestId: z.string().min(8).max(200) })
-const CannotContinueBody = z.object({ recoveryMode: z.enum(['STORE_RETURN', 'RESCUE']).optional(), requestId: z.string().min(8).max(200) })
+const RescueCompleteBody = z.discriminatedUnion('method', [
+  z.object({
+    method: z.literal('QR'),
+    token: z.string().min(1).max(512),
+    location: CustomerArrivalSchema.shape.location,
+    requestId: z.string().min(8).max(200),
+  }).strict(),
+  z.object({
+    method: z.literal('CODE'),
+    code: z.string().regex(/^\d{6}$/),
+    location: CustomerArrivalSchema.shape.location,
+    requestId: z.string().min(8).max(200),
+  }).strict(),
+])
 
 driverRoutes.openapi(createRoute({
   method: 'post', path: '/driver/delivery-jobs/{id}/arrive-store',
@@ -244,9 +270,20 @@ driverRoutes.openapi(createRoute({
 }), async (c) => { const b = c.req.valid('json'); return c.json(await reportUnsafeDelivery(c.get('db'), { taskId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, note: b.note, requestKey: b.requestId, now: new Date() }).catch(rethrow), 200) })
 
 driverRoutes.openapi(createRoute({
-  method: 'post', path: '/driver/delivery-jobs/{id}/cannot-continue', request: { params: IdParam, body: { content: { 'application/json': { schema: CannotContinueBody } } } },
+  method: 'post', path: '/driver/delivery-jobs/{id}/cannot-continue', request: { params: IdParam, body: { content: { 'application/json': { schema: CannotContinueSchema } } } },
   responses: { 200: { description: 'Interrupção registrada', content: { 'application/json': { schema: Out } } } },
-}), async (c) => { const b = c.req.valid('json'); return c.json(await reportDriverCannotContinue(c.get('db'), { jobId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, recoveryMode: b.recoveryMode, requestKey: b.requestId, now: new Date() }).catch(rethrow), 200) })
+}), async (c) => {
+  const b = c.req.valid('json')
+  return c.json(await reportDriverCannotContinue(c.get('db'), {
+    jobId: c.req.valid('param').id,
+    driverUserId: c.get('auth')!.sub,
+    recoveryMode: b.recoveryMode,
+    location: b.location,
+    requestKey: b.requestId,
+    now: new Date(),
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+  }).catch(rethrow), 200)
+})
 
 driverRoutes.openapi(createRoute({
   method: 'post', path: '/driver/return-obligations/{id}/declare', request: { params: IdParam },
@@ -254,14 +291,73 @@ driverRoutes.openapi(createRoute({
 }), async (c) => { await driverDeclareReturn(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, new Date()).catch(rethrow); return c.json({ declared: true }, 200) })
 
 driverRoutes.openapi(createRoute({
-  method: 'post', path: '/driver/delivery-jobs/{id}/transfer', request: { params: IdParam },
-  responses: { 200: { description: 'Custódia transferida (resgate)', content: { 'application/json': { schema: Out } } } },
-}), async (c) => c.json(await transferSourceCustody(c.get('db'), { rescueJobId: c.req.valid('param').id, rescuerUserId: c.get('auth')!.sub, now: new Date() }).catch(rethrow), 200))
+  method: 'post', path: '/driver/delivery-jobs/{id}/arrive-source',
+  request: { params: IdParam, body: { content: { 'application/json': { schema: RescueArriveSchema } } } },
+  responses: { 200: { description: 'Chegada à origem do resgate', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  const b = c.req.valid('json')
+  return c.json(await arriveAtRescueJobSource(c.get('db'), {
+    rescueJobId: c.req.valid('param').id,
+    rescuerUserId: c.get('auth')!.sub,
+    location: b.location,
+    requestKey: b.requestId,
+    now: new Date(),
+    appEnv: c.env.APP_ENV,
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+  }).catch(rethrow), 200)
+})
 
 driverRoutes.openapi(createRoute({
-  method: 'post', path: '/driver/delivery-jobs/{id}/source-unavailable', request: { params: IdParam },
+  method: 'post', path: '/driver/rescue-transfers/{id}/proof',
+  request: { params: IdParam, body: { content: { 'application/json': { schema: RescueDecisionSchema } } } },
+  responses: { 200: { description: 'Comprovante da origem do resgate', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  await protectPickupProof(c)
+  const secret = resolveHandoffSecret(c)
+  return c.json(await getRescueTransferProof(c.get('db'), {
+    transferId: c.req.valid('param').id,
+    sourceDriverUserId: c.get('auth')!.sub,
+    secret,
+    requestKey: c.req.valid('json').requestId,
+    now: new Date(),
+  }).catch(rethrow), 200)
+})
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/rescue-transfers/{id}/complete',
+  request: { params: IdParam, body: { content: { 'application/json': { schema: RescueCompleteBody } } } },
+  responses: { 200: { description: 'Custódia transferida no resgate', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  await protectRescueProofSubmission(c)
+  const b = c.req.valid('json')
+  const secret = resolveHandoffSecret(c)
+  const common = {
+    transferId: c.req.valid('param').id,
+    rescuerUserId: c.get('auth')!.sub,
+    location: b.location,
+    requestKey: b.requestId,
+    now: new Date(),
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+    secret,
+  }
+  const result = b.method === 'QR'
+    ? completeRescueTransfer(c.get('db'), { ...common, proof: { kind: 'QR', token: b.token } })
+    : completeRescueTransfer(c.get('db'), { ...common, proof: { kind: 'CODE', code: b.code } })
+  return c.json(await result.catch(rethrow), 200)
+})
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/rescue-transfers/{id}/source-unavailable',
+  request: { params: IdParam, body: { content: { 'application/json': { schema: RescueDecisionSchema } } } },
   responses: { 200: { description: 'Fonte indisponível para resgate', content: { 'application/json': { schema: Out } } } },
-}), async (c) => { await rescueSourceUnavailable(c.get('db'), { rescueJobId: c.req.valid('param').id, rescuerUserId: c.get('auth')!.sub, now: new Date() }).catch(rethrow); return c.json({ recorded: true }, 200) })
+}), async (c) => {
+  await rescueSourceUnavailable(c.get('db'), {
+    transferId: c.req.valid('param').id,
+    rescuerUserId: c.get('auth')!.sub,
+    now: new Date(),
+  }).catch(rethrow)
+  return c.json({ recorded: true }, 200)
+})
 
 // Unified active-work read: task-centric operations + open return obligations for the Driver.
 driverRoutes.openapi(createRoute({

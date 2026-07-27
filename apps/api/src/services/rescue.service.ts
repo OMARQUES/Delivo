@@ -1,109 +1,265 @@
-import { and, eq, isNull } from 'drizzle-orm'
-import type { DriverRequestTarget } from '@delivery/shared'
-import type { Db, DbTransaction } from '../db/client'
-import { custodyHandoffs, deliveryJobTasks, deliveryJobs } from '../db/schema'
-import { JobError, createDeliveryJob } from './delivery-job.service'
-import { closeAssignment, deliveryAssignmentsActiveForJob } from './delivery-assignment.service'
+import { and, eq, gt, isNull, sql } from 'drizzle-orm'
+import type { AppEnv, LocationSample } from '@delivery/shared'
+import type { Db } from '../db/client'
+import {
+  rescueTransferChallenges,
+  rescueTransfers,
+} from '../db/schema'
+import {
+  deriveRescueTransferCode,
+  signRescueQrToken,
+  timingSafeEqual,
+  verifyRescueQrToken,
+} from '../security/handoff-crypto'
+import {
+  FulfillmentGenerationError,
+  arriveRescueTransferSource,
+  failRescueSourceUnavailable,
+  retargetRescueTransferGeneration,
+  transferTasksToSuccessor,
+} from './fulfillment-generation.service'
+import { runFulfillmentTransaction } from './fulfillment-transaction.service'
 
-/**
- * OPS-EXCEPTIONS-01 phase 8 (part C): rescue transfers.
- *
- * A rescue reuses the SAME fulfillment tasks via a successor delivery job whose pickup source is
- * the interrupted Driver. The successor is offered/accepted through the ordinary job flow (a
- * general-pool rescuer earns 50%, a shift rescuer zero — see computeTaskPays). Collecting is a
- * DRIVER_TO_DRIVER custody transfer, task by task, through the custody engine; the source's
- * generation then closes TRANSFERRED. If the source is unavailable no custody moves and the
- * Store may retry the rescue or require a return. No new schema — delivery_jobs already carries
- * pickup_source/source_driver_user_id/predecessor_job_id and custody_handoffs the policy.
- */
+const QR_TTL_MS = 15 * 60_000
+const MAX_PROOF_ATTEMPTS = 5
+const encoder = new TextEncoder()
 
-async function activeTaskIds(tx: DbTransaction, jobId: string): Promise<string[]> {
-  const rows = await tx.select({ taskId: deliveryJobTasks.taskId }).from(deliveryJobTasks)
-    .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt)))
-  return rows.map((r) => r.taskId)
+export { FulfillmentGenerationError as RescueError }
+
+export async function arriveAtRescueSource(
+  db: Db,
+  input: {
+    transferId: string
+    rescuerUserId: string
+    location: LocationSample
+    requestKey: string
+    now: Date
+    appEnv: AppEnv
+    enforced: boolean
+  },
+): Promise<{ proofId: string; sourceUnavailableAfter: Date }> {
+  return runFulfillmentTransaction(db, (tx) => arriveRescueTransferSource(tx, {
+    transferId: input.transferId,
+    actor: { kind: 'USER', role: 'DRIVER', userId: input.rescuerUserId },
+    location: input.location,
+    requestKey: input.requestKey,
+    now: input.now,
+    appEnv: input.appEnv,
+    enforced: input.enforced,
+  }))
 }
 
-/**
- * Create the successor rescue job for an interrupted (post-custody CANNOT_CONTINUE, RESCUE)
- * generation: end the tasks' membership in the interrupted job, mark it FAILED (its assignment
- * stays ACTIVE — the source still physically holds the goods), and open a Driver-sourced
- * successor job over the same tasks. Returns the rescue job id.
- */
-export async function createRescueSuccessorJob(
+export async function retargetRescueTransfer(
   db: Db,
-  input: { interruptedJobId: string; target: DriverRequestTarget; requestedDriverId?: string | null; now: Date },
-): Promise<{ rescueJobId: string }> {
-  return db.transaction(async (tx) => {
-    const [job] = await tx.select().from(deliveryJobs).where(eq(deliveryJobs.id, input.interruptedJobId)).for('update')
-    if (!job) throw new JobError('Job interrompido não encontrado', 404)
-    const [source] = await deliveryAssignmentsActiveForJob(tx, input.interruptedJobId)
-    if (!source) throw new JobError('Job interrompido sem custódia ativa', 409)
-    const taskIds = await activeTaskIds(tx, input.interruptedJobId)
-    if (taskIds.length === 0) throw new JobError('Job interrompido sem tasks', 409)
-
-    // Free the tasks from the interrupted job so the successor can take them (one active job per task).
-    await tx.update(deliveryJobTasks).set({ endedAt: input.now })
-      .where(and(eq(deliveryJobTasks.jobId, input.interruptedJobId), isNull(deliveryJobTasks.endedAt)))
-    await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: input.now })
-      .where(and(eq(deliveryJobs.id, input.interruptedJobId), eq(deliveryJobs.status, job.status)))
-
-    const rescueJobId = await createDeliveryJob(tx, {
-      storeId: job.storeId, taskIds, pickupSource: 'DRIVER', sourceDriverUserId: source.driverUserId,
-      predecessorJobId: input.interruptedJobId, target: input.target, requestedDriverId: input.requestedDriverId ?? null,
-    })
-    return { rescueJobId }
-  })
+  input: {
+    transferId: string
+    storeId: string
+    actorUserId: string
+    target: 'GENERAL' | 'OWN' | 'SPECIFIC'
+    requestedDriverId: string | null
+  },
+): Promise<void> {
+  return runFulfillmentTransaction(db, (tx) => retargetRescueTransferGeneration(tx, {
+    transferId: input.transferId,
+    actor: {
+      kind: 'USER',
+      role: 'STORE',
+      userId: input.actorUserId,
+      storeId: input.storeId,
+    },
+    target: input.target,
+    requestedDriverId: input.requestedDriverId,
+  }))
 }
 
-/**
- * The rescuer collects from the source Driver: a DRIVER_TO_DRIVER custody transfer task by task.
- * The source generation closes TRANSFERRED and the rescue job goes IN_ROUTE. (Geofence/source
- * proof is enforced by the custody engine at the route layer; core custody move here.)
- */
-export async function transferSourceCustody(
+export async function arriveAtRescueJobSource(
   db: Db,
-  input: { rescueJobId: string; rescuerUserId: string; now: Date },
-): Promise<{ transferred: number }> {
-  return db.transaction(async (tx) => {
-    const [job] = await tx.select().from(deliveryJobs).where(eq(deliveryJobs.id, input.rescueJobId)).for('update')
-    if (!job || job.pickupSource !== 'DRIVER') throw new JobError('Job de resgate não encontrado', 404)
-    const [rescuer] = await deliveryAssignmentsActiveForJob(tx, input.rescueJobId)
-    if (!rescuer || rescuer.driverUserId !== input.rescuerUserId) throw new JobError('Resgate não encontrado', 404)
-    if (!(job.status === 'ASSIGNED' || job.status === 'AT_PICKUP')) throw new JobError('Resgate não está pronto para coleta', 409)
+  input: Omit<Parameters<typeof arriveAtRescueSource>[1], 'transferId'> & { rescueJobId: string },
+): Promise<{ proofId: string; sourceUnavailableAfter: Date }> {
+  const [transfer] = await db.select({ id: rescueTransfers.id }).from(rescueTransfers)
+    .where(eq(rescueTransfers.successorJobId, input.rescueJobId)).limit(1)
+  if (!transfer) throw new FulfillmentGenerationError('Resgate não encontrado', 404)
+  return arriveAtRescueSource(db, { ...input, transferId: transfer.id })
+}
 
-    const [sourceAssignment] = job.predecessorJobId ? await deliveryAssignmentsActiveForJob(tx, job.predecessorJobId) : []
-    const taskIds = await activeTaskIds(tx, input.rescueJobId)
-    for (const taskId of taskIds) {
-      await tx.insert(custodyHandoffs).values({
-        taskId, jobId: input.rescueJobId, assignmentId: rescuer.id, policy: 'DRIVER_TO_DRIVER',
-        fromUserId: job.sourceDriverUserId ?? null, toUserId: input.rescuerUserId, occurredAt: input.now,
-      })
+export type RescueTransferProof = {
+  code: string
+  qrToken: string
+  qrExpiresAt: string
+}
+
+/** Source-only proof display. Tokens/codes are derived, never stored. */
+export async function getRescueTransferProof(
+  db: Db,
+  input: {
+    transferId: string
+    sourceDriverUserId: string
+    secret: Uint8Array
+    requestKey: string
+    now: Date
+  },
+): Promise<RescueTransferProof> {
+  return db.transaction(async (tx) => {
+    const [transfer] = await tx.select().from(rescueTransfers)
+      .where(eq(rescueTransfers.id, input.transferId))
+      .for('update')
+      .limit(1)
+    if (
+      !transfer
+      || transfer.sourceDriverUserId !== input.sourceDriverUserId
+      || !['ASSIGNED', 'ARRIVED'].includes(transfer.status)
+    ) {
+      throw new FulfillmentGenerationError('Transferência de resgate não encontrada', 404)
     }
-    // The source generation has handed everything over.
-    if (sourceAssignment) await closeAssignment(tx, sourceAssignment.id, 'TRANSFERRED', 'RESCUE_TRANSFER')
-    await tx.update(deliveryJobs).set({ status: 'IN_ROUTE' })
-      .where(and(eq(deliveryJobs.id, input.rescueJobId), eq(deliveryJobs.status, job.status)))
-    return { transferred: taskIds.length }
+    let [challenge] = await tx.select().from(rescueTransferChallenges).where(and(
+      eq(rescueTransferChallenges.transferId, transfer.id),
+      eq(rescueTransferChallenges.sourceAssignmentId, transfer.sourceAssignmentId),
+      isNull(rescueTransferChallenges.consumedAt),
+      gt(rescueTransferChallenges.expiresAt, input.now),
+      sql`${rescueTransferChallenges.attemptCount} < ${MAX_PROOF_ATTEMPTS}`,
+    )).limit(1)
+    if (!challenge) {
+      await tx.update(rescueTransferChallenges).set({ consumedAt: input.now }).where(and(
+        eq(rescueTransferChallenges.transferId, transfer.id),
+        eq(rescueTransferChallenges.sourceAssignmentId, transfer.sourceAssignmentId),
+        isNull(rescueTransferChallenges.consumedAt),
+      ))
+      const [created] = await tx.insert(rescueTransferChallenges).values({
+        transferId: transfer.id,
+        sourceAssignmentId: transfer.sourceAssignmentId,
+        requestKey: input.requestKey,
+        expiresAt: new Date(input.now.getTime() + QR_TTL_MS),
+      }).returning()
+      if (!created) throw new Error('rescue transfer challenge was not created')
+      challenge = created
+    }
+    const [code, qrToken] = await Promise.all([
+      deriveRescueTransferCode(input.secret, {
+        transferId: transfer.id,
+        sourceAssignmentId: transfer.sourceAssignmentId,
+        challengeId: challenge.id,
+      }),
+      signRescueQrToken(input.secret, {
+        challengeId: challenge.id,
+        expiresAt: challenge.expiresAt,
+      }),
+    ])
+    return {
+      code,
+      qrToken,
+      qrExpiresAt: challenge.expiresAt.toISOString(),
+    }
   })
 }
 
-/**
- * The source Driver never showed for the handoff: no custody moves (it stays with the source),
- * the rescue job fails, and the rescuer's generation closes. The Store may retry the rescue or
- * require a return. The pool rescuer's displacement (50%) is settled by finance at completion.
- */
+async function verifyRescueCode(
+  db: Db,
+  input: {
+    transferId: string
+    sourceAssignmentId: string
+    code: string
+    secret: Uint8Array
+    now: Date
+  },
+): Promise<string | null> {
+  return db.transaction(async (tx) => {
+    const [challenge] = await tx.select().from(rescueTransferChallenges).where(and(
+      eq(rescueTransferChallenges.transferId, input.transferId),
+      eq(rescueTransferChallenges.sourceAssignmentId, input.sourceAssignmentId),
+      isNull(rescueTransferChallenges.consumedAt),
+    )).for('update').limit(1)
+    if (
+      !challenge
+      || challenge.attemptCount >= MAX_PROOF_ATTEMPTS
+      || input.now.getTime() >= challenge.expiresAt.getTime()
+    ) {
+      if (challenge && !challenge.consumedAt) {
+        await tx.update(rescueTransferChallenges).set({ consumedAt: input.now })
+          .where(eq(rescueTransferChallenges.id, challenge.id))
+      }
+      return null
+    }
+
+    const expected = await deriveRescueTransferCode(input.secret, {
+      transferId: input.transferId,
+      sourceAssignmentId: input.sourceAssignmentId,
+      challengeId: challenge.id,
+    })
+    if (timingSafeEqual(encoder.encode(input.code), encoder.encode(expected))) {
+      return challenge.id
+    }
+
+    await tx.update(rescueTransferChallenges).set({
+      attemptCount: sql`${rescueTransferChallenges.attemptCount} + 1`,
+      consumedAt: challenge.attemptCount + 1 >= MAX_PROOF_ATTEMPTS ? input.now : null,
+    }).where(and(
+      eq(rescueTransferChallenges.id, challenge.id),
+      isNull(rescueTransferChallenges.consumedAt),
+    ))
+    return null
+  })
+}
+
+type CompleteRescueInput = {
+  transferId: string
+  rescuerUserId: string
+  location: LocationSample
+  requestKey: string
+  now: Date
+  enforced: boolean
+  secret: Uint8Array
+} & (
+  | { proof: { kind: 'CODE'; code: string } }
+  | { proof: { kind: 'QR'; token: string } }
+)
+
+export async function completeRescueTransfer(
+  db: Db,
+  input: CompleteRescueInput,
+): Promise<{ transferred: number }> {
+  const [candidate] = await db.select({
+    sourceAssignmentId: rescueTransfers.sourceAssignmentId,
+  }).from(rescueTransfers).where(eq(rescueTransfers.id, input.transferId)).limit(1)
+  if (!candidate) throw new FulfillmentGenerationError('Transferência de resgate não encontrada', 404)
+
+  let proof: { kind: 'CODE' | 'QR'; challengeId: string }
+  if (input.proof.kind === 'CODE') {
+    const challengeId = await verifyRescueCode(db, {
+      transferId: input.transferId,
+      sourceAssignmentId: candidate.sourceAssignmentId,
+      code: input.proof.code,
+      secret: input.secret,
+      now: input.now,
+    })
+    if (!challengeId) {
+      throw new FulfillmentGenerationError('Comprovante de resgate inválido ou expirado', 409)
+    }
+    proof = { kind: 'CODE', challengeId }
+  } else {
+    const verified = await verifyRescueQrToken(input.secret, input.proof.token, input.now)
+    if (!verified) {
+      throw new FulfillmentGenerationError('Comprovante de resgate inválido ou expirado', 409)
+    }
+    proof = { kind: 'QR', challengeId: verified.challengeId }
+  }
+  return runFulfillmentTransaction(db, (tx) => transferTasksToSuccessor(tx, {
+    transferId: input.transferId,
+    actor: { kind: 'USER', role: 'DRIVER', userId: input.rescuerUserId },
+    location: input.location,
+    requestKey: input.requestKey,
+    proof,
+    now: input.now,
+    enforced: input.enforced,
+  }))
+}
+
 export async function rescueSourceUnavailable(
   db: Db,
-  input: { rescueJobId: string; rescuerUserId: string; now: Date },
+  input: { transferId: string; rescuerUserId: string; now: Date },
 ): Promise<void> {
-  return db.transaction(async (tx) => {
-    const [job] = await tx.select().from(deliveryJobs).where(eq(deliveryJobs.id, input.rescueJobId)).for('update')
-    if (!job || job.pickupSource !== 'DRIVER') throw new JobError('Job de resgate não encontrado', 404)
-    const [rescuer] = await deliveryAssignmentsActiveForJob(tx, input.rescueJobId)
-    if (!rescuer || rescuer.driverUserId !== input.rescuerUserId) throw new JobError('Resgate não encontrado', 404)
-    // No custody_handoffs written — custody stays with the source Driver.
-    await closeAssignment(tx, rescuer.id, 'FAILED', 'RESCUE_SOURCE_UNAVAILABLE')
-    await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: input.now })
-      .where(and(eq(deliveryJobs.id, input.rescueJobId), eq(deliveryJobs.status, job.status)))
-  })
+  return runFulfillmentTransaction(db, (tx) => failRescueSourceUnavailable(tx, {
+    transferId: input.transferId,
+    actor: { kind: 'USER', role: 'DRIVER', userId: input.rescuerUserId },
+    now: input.now,
+  }))
 }

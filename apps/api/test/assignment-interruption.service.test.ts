@@ -100,8 +100,19 @@ describe('reportDriverCannotContinue', () => {
 
   it('post-custody RESCUE: records the mode and keeps the incident + custody open for the rescuer', async () => {
     const { jobId, assignmentId } = await setup('IN_ROUTE', 'ACTIVE')
-    const { incidentId, recoveryMode } = await reportDriverCannotContinue(testDb, { jobId, driverUserId: driverId, recoveryMode: 'RESCUE', requestKey: crypto.randomUUID(), now: new Date() })
+    const now = new Date()
+    const { incidentId, recoveryMode, rescueTransferId, rescueJobId } = await reportDriverCannotContinue(testDb, {
+      jobId,
+      driverUserId: driverId,
+      recoveryMode: 'RESCUE',
+      location: { lat: -23.5, lng: -46.6, accuracyM: 10, sampleTimestamp: now.toISOString() },
+      requestKey: crypto.randomUUID(),
+      now,
+      enforced: false,
+    })
     expect(recoveryMode).toBe('RESCUE')
+    expect(rescueTransferId).toBeTruthy()
+    expect(rescueJobId).toBeTruthy()
     const [row] = await testDb.select().from(incidentAssignmentInterruptions).where(eq(incidentAssignmentInterruptions.incidentId, incidentId))
     expect(row!.recoveryMode).toBe('RESCUE')
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))

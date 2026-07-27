@@ -15,13 +15,18 @@ import { addEvent } from './order-events'
 import { expirePendingAmendment } from './amendment.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
-import { cancelTaskGeneration } from './fulfillment-generation.service'
+import {
+  cancelTaskGeneration,
+  FulfillmentGenerationError,
+  lockOrderFulfillmentScope,
+} from './fulfillment-generation.service'
 import { markOrderConversationsTerminal } from './order-communication.service'
 import {
   enqueueDriverOfferInvalidation,
   enqueueDriverPushEvent,
   enqueueOrderPushEvent,
 } from '../push/enqueue.service'
+import { runFulfillmentTransaction } from './fulfillment-transaction.service'
 
 export type CancellationActor =
   | { role: 'CUSTOMER'; id: string }
@@ -88,6 +93,14 @@ async function cancelWithCanonicalLocks(
   expectedBatchId: string | null,
 ): Promise<CancellationResult> {
   assertReason(input.reasonCode)
+  try {
+    await lockOrderFulfillmentScope(tx, input.orderId)
+  } catch (error) {
+    if (error instanceof FulfillmentGenerationError && error.status === 404) {
+      throw new OrderError('Pedido não encontrado', 404)
+    }
+    throw error
+  }
   if (expectedBatchId) {
     await tx.select({ id: deliveryBatches.id }).from(deliveryBatches)
       .where(eq(deliveryBatches.id, expectedBatchId)).for('update')
@@ -208,7 +221,10 @@ export async function cancelOrder(db: Db, input: CancelOrderInput): Promise<Canc
   for (let attempt = 0; attempt < 2; attempt++) {
     const expectedBatchId = await candidateBatch(db, input.orderId)
     try {
-      return await db.transaction((tx) => cancelWithCanonicalLocks(tx, input, expectedBatchId))
+      return await runFulfillmentTransaction(
+        db,
+        (tx) => cancelWithCanonicalLocks(tx, input, expectedBatchId),
+      )
     } catch (error) {
       if (!(error instanceof CancellationMembershipChanged)) throw error
       if (attempt === 1) throw new OrderError('Pedido mudou de pacote — tente novamente', 409)

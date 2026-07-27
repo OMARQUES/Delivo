@@ -241,6 +241,7 @@ export type IncidentTimingKey =
   | 'routeChangeResponseMinutes'
   | 'deliveryContactMinutes'
   | 'driverNoShowMinutes'
+  | 'rescueSourceWaitMinutes'
 
 /** Approved defaults. Local and staging share the short operator-friendly values. */
 const INCIDENT_TIMING_DEFAULTS: Record<'nonproduction' | 'production', Record<IncidentTimingKey, number>> = {
@@ -250,6 +251,7 @@ const INCIDENT_TIMING_DEFAULTS: Record<'nonproduction' | 'production', Record<In
     routeChangeResponseMinutes: 2,
     deliveryContactMinutes: 2,
     driverNoShowMinutes: 2,
+    rescueSourceWaitMinutes: 2,
   },
   production: {
     itemClaimWindowMinutes: 60,
@@ -257,6 +259,7 @@ const INCIDENT_TIMING_DEFAULTS: Record<'nonproduction' | 'production', Record<In
     routeChangeResponseMinutes: 5,
     deliveryContactMinutes: 10,
     driverNoShowMinutes: 10,
+    rescueSourceWaitMinutes: 10,
   },
 }
 
@@ -271,6 +274,7 @@ export const INCIDENT_TIMING_RANGES: Record<IncidentTimingKey, readonly [number,
   routeChangeResponseMinutes: [1, 15],
   deliveryContactMinutes: [1, 30],
   driverNoShowMinutes: [1, 30],
+  rescueSourceWaitMinutes: [1, 30],
 }
 
 /** Per-Store post-delivery claim-window override bounds (ADMIN only): 10 minutes .. 7 days. */
@@ -474,8 +478,8 @@ export const CorrectionRunCreateSchema = z
     requestId: RequestKeySchema,
   })
   .strict()
-  .refine((r) => (r.dispatchTarget === 'SPECIFIC' ? r.requestedDriverId !== undefined : true), {
-    message: 'SPECIFIC dispatch requires requestedDriverId',
+  .refine((r) => (r.dispatchTarget === 'SPECIFIC') === (r.requestedDriverId !== undefined), {
+    message: 'requestedDriverId is allowed and required only for SPECIFIC dispatch',
   })
 
 export const ProactiveCorrectionSchema = z

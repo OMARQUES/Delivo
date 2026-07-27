@@ -16,6 +16,7 @@ export const platformSettings = pgTable('platform_settings', {
   routeChangeResponseMinutes: integer('route_change_response_minutes'),
   deliveryContactMinutes: integer('delivery_contact_minutes'),
   driverNoShowMinutes: integer('driver_no_show_minutes'),
+  rescueSourceWaitMinutes: integer('rescue_source_wait_minutes'),
   updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })

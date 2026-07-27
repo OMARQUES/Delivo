@@ -180,6 +180,7 @@ export const deliveryJobs = pgTable(
     foreignKey({ columns: [t.predecessorJobId], foreignColumns: [t.id], name: 'delivery_jobs_predecessor_fk' })
       .onDelete('set null'),
     index('delivery_jobs_store_status_idx').on(t.storeId, t.status),
+    uniqueIndex('delivery_jobs_id_store_unique').on(t.id, t.storeId),
     index('delivery_jobs_status_idx').on(t.status),
     index('delivery_jobs_requested_driver_idx').on(t.requestedDriverId).where(sql`${t.requestedDriverId} is not null`),
     // A source Driver is meaningful only for a Driver-sourced (rescue) pickup.
@@ -245,6 +246,7 @@ export const deliveryAssignments = pgTable(
     // Invariant: at most one active assignment per job. Reassign closes the old generation.
     uniqueIndex('delivery_assignments_active_job_unique').on(t.jobId).where(sql`${t.status} = 'ACTIVE'`),
     uniqueIndex('delivery_assignments_id_driver_unique').on(t.id, t.driverUserId),
+    uniqueIndex('delivery_assignments_id_job_unique').on(t.id, t.jobId),
     index('delivery_assignments_driver_idx').on(t.driverUserId, t.status),
     index('delivery_assignments_shift_idx').on(t.shiftId).where(sql`${t.shiftId} is not null`),
     // closedAt is present exactly when the generation is closed (any non-ACTIVE status).

@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { createRoute, z } from '@hono/zod-openapi'
 import { HTTPException } from 'hono/http-exception'
 import { AmendmentProposalSchema, StatusUpdateSchema } from '@delivery/shared/schemas'
-import { HandoffCodeSubmitSchema, StorePickupConfirmSchema } from '@delivery/shared'
+import { HandoffCodeSubmitSchema, RetargetRescueSchema, StorePickupConfirmSchema } from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { processPushOutboxInBackground } from '../push/background.service'
@@ -30,6 +30,7 @@ import { IncidentError } from '../services/incident.service'
 import { storeResolveTaskCargoDamage } from '../services/cargo-damage.service'
 import { storeDecideTaskClaim } from '../services/fulfillment-item-claim.service'
 import { reportDriverNoShow } from '../services/assignment-interruption.service'
+import { retargetRescueTransfer } from '../services/rescue.service'
 
 export const storeOrderRoutes = createRouter()
 
@@ -337,3 +338,27 @@ storeOrderRoutes.openapi(createRoute({
   jobId: c.req.valid('param').id, storeId: requireStoreId(c), actorUserId: c.get('auth')!.sub,
   requestKey: c.req.valid('json').requestId, now: new Date(), appEnv: c.env.APP_ENV,
 }).catch(rethrow), 200))
+
+storeOrderRoutes.openapi(createRoute({
+  method: 'post', path: '/store/me/rescue-transfers/{id}/retarget',
+  request: {
+    params: IdParam,
+    body: { content: { 'application/json': { schema: RetargetRescueSchema } } },
+  },
+  responses: {
+    200: {
+      description: 'Oferta de resgate redirecionada',
+      content: { 'application/json': { schema: PickupOut } },
+    },
+  },
+}), async (c) => {
+  const body = c.req.valid('json')
+  await retargetRescueTransfer(c.get('db'), {
+    transferId: c.req.valid('param').id,
+    storeId: requireStoreId(c),
+    actorUserId: c.get('auth')!.sub,
+    target: body.dispatchTarget,
+    requestedDriverId: body.requestedDriverId ?? null,
+  }).catch(rethrow)
+  return c.json({ retargeted: true }, 200)
+})

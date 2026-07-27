@@ -1,14 +1,14 @@
-import type { RecoveryMode } from '@delivery/shared'
+import type { AppEnv, LocationSample, RecoveryMode } from '@delivery/shared'
 import type { Db } from '../db/client'
 import {
   incidentAssignmentInterruptions,
 } from '../db/schema'
-import type { AppEnv } from '@delivery/shared'
 import { IncidentError } from './incident.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
 import {
   hasAcceptedStoreArrival,
+  createRescueTransferGeneration,
   lockJobGeneration,
   openTaskReturn,
   releaseAssignmentForRedispatch,
@@ -82,8 +82,21 @@ export async function reportDriverNoShow(
 /** Driver reports they cannot continue. Pre-custody: release/re-dispatch. Post-custody: Store return or rescue. */
 export async function reportDriverCannotContinue(
   db: Db,
-  input: { jobId: string; driverUserId: string; recoveryMode?: RecoveryMode; requestKey: string; now: Date },
-): Promise<{ incidentId: string; recoveryMode: RecoveryMode | null }> {
+  input: {
+    jobId: string
+    driverUserId: string
+    recoveryMode?: RecoveryMode
+    location?: LocationSample
+    requestKey: string
+    now: Date
+    enforced?: boolean
+  },
+): Promise<{
+  incidentId: string
+  recoveryMode: RecoveryMode | null
+  rescueTransferId?: string
+  rescueJobId?: string
+}> {
   return db.transaction(async (tx) => {
     const generation = await lockJobGeneration(tx, input.jobId)
     const { job, assignment } = generation
@@ -129,7 +142,23 @@ export async function reportDriverCannotContinue(
       return { incidentId: incident.id, recoveryMode: mode }
     }
 
-    // RESCUE: keep the interrupted generation's custody; the successor rescue job (part C) collects it.
-    return { incidentId: incident.id, recoveryMode: mode }
+    if (!input.location) {
+      throw new IncidentError('LOCATION_REQUIRED', 'Informe a localização privada para o resgate', 422)
+    }
+    const rescue = await createRescueTransferGeneration(tx, {
+      incidentId: incident.id,
+      interruptedJobId: input.jobId,
+      actor: { kind: 'USER', role: 'DRIVER', userId: input.driverUserId },
+      location: input.location,
+      requestKey: input.requestKey,
+      now: input.now,
+      enforced: input.enforced ?? true,
+    })
+    return {
+      incidentId: incident.id,
+      recoveryMode: mode,
+      rescueTransferId: rescue.transferId,
+      rescueJobId: rescue.successorJobId,
+    }
   })
 }

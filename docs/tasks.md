@@ -2875,6 +2875,26 @@ These services acquire core locks through the generation kernel and the architec
 test now covers their facades. Focused arrival, attempt, interruption, address, route and
 architecture suites pass; API typecheck, repository lint and `git diff --check` pass. No
 schema delta or remote operation was required for this step.
+**Correction progress — Driver-source rescue acquisition (2026-07-26):**
+post-custody interruption now atomically creates one `pickupSource=DRIVER` successor
+over the unchanged active tasks while the source assignment retains custody. The
+owning Store may retarget an unaccepted offer; an accepted rescuer receives the
+private source point and backend-recalculated route pay, records a bounded 200 m
+arrival, and consumes a source-only expiring QR/six-digit challenge with a five-attempt
+lock. Transfer moves every remaining task once through `DRIVER_TO_DRIVER`, closes the
+source capability and then continues through the ordinary route/delivery kernel.
+Source-unavailable requires the snapshotted wait, pays only GENERAL at 50%, and opens
+zero-pay source return obligations instead of orphaning custody. Cancelling one task
+removes only that task, opens its standard source return, and recalculates the remaining
+rescue route; an empty transfer cancels safely even after arrival. Internal interruption
+incidents and exact coordinates are never pushed to the Customer; offer DTOs hide both
+source and Customer destination, while only the accepted Driver receives the pickup
+point. Core task locking now includes every order in a shared job before job/task locks,
+and commercial cancellation prelocks that same scope. Focused rescue/interruption/
+architecture/incident evidence passes **32/32**; Shared **292/292**, API typecheck,
+repository lint and `git diff --check` pass. Branch-local migration `0068` remains a
+reset-only delta to fold into consolidated `0052`. The full API gate is not yet claimed:
+the expected pre-cutover actor-route and test-fixture updates remain owned by step 10.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

@@ -240,11 +240,16 @@ export async function recordAssignmentTaskDeliveryLedger(
     taskId: string
     mode: DriverAssignmentMode
     payCents: number
+    rescue?: boolean
   },
 ): Promise<void> {
   if (input.payCents <= 0) return
-  const driverType: LedgerEntryType = input.mode === 'SHIFT' ? 'DRIVER_PER_DELIVERY_CREDIT' : 'DRIVER_DELIVERY_CREDIT'
-  const storeType: LedgerEntryType = input.mode === 'SHIFT' ? 'STORE_PER_DELIVERY_DEBIT' : 'STORE_DRIVER_FEE_DEBIT'
+  const driverType: LedgerEntryType = input.rescue
+    ? 'DRIVER_RESCUE_DELIVERY_CREDIT'
+    : input.mode === 'SHIFT' ? 'DRIVER_PER_DELIVERY_CREDIT' : 'DRIVER_DELIVERY_CREDIT'
+  const storeType: LedgerEntryType = input.rescue
+    ? 'STORE_RESCUE_DELIVERY_DEBIT'
+    : input.mode === 'SHIFT' ? 'STORE_PER_DELIVERY_DEBIT' : 'STORE_DRIVER_FEE_DEBIT'
   const common = {
     orderId: input.orderId,
     fulfillmentTaskId: input.taskId,
@@ -255,6 +260,57 @@ export async function recordAssignmentTaskDeliveryLedger(
     { party: 'DRIVER', type: driverType, amountCents: input.payCents, description: 'Frete do entregador', uniqueKey: `atask:${input.assignmentId}:${input.taskId}:driver`, driverId: input.driverUserId, ...common },
     { party: 'STORE', type: storeType, amountCents: -input.payCents, description: 'Frete do entregador (loja)', uniqueKey: `atask:${input.assignmentId}:${input.taskId}:store`, storeId: input.storeId, ...common },
   ])
+}
+
+/** Failed GENERAL rescue displacement: half of each frozen route leg, exactly once. */
+export async function recordRescueSourceUnavailableLedger(
+  db: LedgerWriter,
+  input: {
+    transferId: string
+    assignments: Array<{
+      orderId: string
+      taskId: string
+      storeId: string
+      driverUserId: string
+      assignmentId: string
+      mode: DriverAssignmentMode
+      payCents: number
+    }>
+  },
+): Promise<void> {
+  const entries: LedgerInput[] = []
+  for (const assignment of input.assignments) {
+    if (assignment.mode !== 'GENERAL_POOL') continue
+    const halfPayCents = Math.round(assignment.payCents / 2)
+    if (halfPayCents <= 0) continue
+    const common = {
+      orderId: assignment.orderId,
+      fulfillmentTaskId: assignment.taskId,
+      deliveryAssignmentId: assignment.assignmentId,
+      fundingSource: 'STORE' as const,
+    }
+    entries.push(
+      {
+        party: 'DRIVER',
+        type: 'DRIVER_RESCUE_HALF_FEE_CREDIT',
+        amountCents: halfPayCents,
+        description: 'Deslocamento de resgate sem transferência',
+        uniqueKey: `rescue-unavailable:${input.transferId}:${assignment.taskId}:driver`,
+        driverId: assignment.driverUserId,
+        ...common,
+      },
+      {
+        party: 'STORE',
+        type: 'STORE_RESCUE_HALF_FEE_DEBIT',
+        amountCents: -halfPayCents,
+        description: 'Deslocamento de resgate sem transferência (loja)',
+        uniqueKey: `rescue-unavailable:${input.transferId}:${assignment.taskId}:store`,
+        storeId: assignment.storeId,
+        ...common,
+      },
+    )
+  }
+  await insertEntries(db, entries)
 }
 
 /** Return compensation tied to the obligation + assignment, Store-funded. Zero total writes nothing. */

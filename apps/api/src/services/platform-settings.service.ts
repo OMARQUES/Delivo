@@ -32,6 +32,7 @@ const TIMING_SETTING_KEYS: readonly TimingSettingKey[] = [
   'routeChangeResponseMinutes',
   'deliveryContactMinutes',
   'driverNoShowMinutes',
+  'rescueSourceWaitMinutes',
 ]
 export type PlatformSettingsPatch = Partial<
   Pick<PlatformSettings, NumericSettingKey | BooleanSettingKey | TimingSettingKey>
@@ -85,6 +86,7 @@ export function resolveIncidentSettings(settings: PlatformSettings, appEnv: AppE
       routeChangeResponseMinutes: settings.routeChangeResponseMinutes,
       deliveryContactMinutes: settings.deliveryContactMinutes,
       driverNoShowMinutes: settings.driverNoShowMinutes,
+      rescueSourceWaitMinutes: settings.rescueSourceWaitMinutes,
     },
     appEnv,
   )

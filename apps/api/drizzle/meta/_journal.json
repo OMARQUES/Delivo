@@ -477,6 +477,13 @@
       "when": 1785110210000,
       "tag": "0067_canonical_return_contract",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1785110220000,
+      "tag": "0068_canonical_rescue_transfer",
+      "breakpoints": true
     }
   ]
 }

@@ -169,9 +169,12 @@ export async function verifyPickupQrToken(
 /** Rescue transfer code uses a distinct domain from pickup/customer handoff codes. */
 export async function deriveRescueTransferCode(
   secret: Uint8Array,
-  input: { runId: string; custodyGeneration: string },
+  input: { transferId: string; sourceAssignmentId: string; challengeId: string },
 ): Promise<string> {
-  return codeFromMac(await hmacSha256(secret, `delivery:handoff:v1:rescue-code:${input.runId}:${input.custodyGeneration}`))
+  return codeFromMac(await hmacSha256(
+    secret,
+    `delivery:handoff:v1:rescue-code:${input.transferId}:${input.sourceAssignmentId}:${input.challengeId}`,
+  ))
 }
 
 export async function signRescueQrToken(
