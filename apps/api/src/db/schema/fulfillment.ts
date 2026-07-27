@@ -420,10 +420,10 @@ export const returnObligations = pgTable(
     index('return_obligations_store_status_idx').on(t.storeId, t.status),
     index('return_obligations_driver_idx').on(t.driverUserId, t.status),
     index('return_obligations_open_store_created_id_idx')
-      .on(t.storeId, t.createdAt.desc(), t.id.desc())
+      .on(t.storeId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst())
       .where(sql`${t.closedAt} is null`),
     index('return_obligations_open_driver_created_id_idx')
-      .on(t.driverUserId, t.createdAt.desc(), t.id.desc())
+      .on(t.driverUserId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst())
       .where(sql`${t.closedAt} is null`),
     // A closed obligation is in a terminal state; an open one is not.
     check(

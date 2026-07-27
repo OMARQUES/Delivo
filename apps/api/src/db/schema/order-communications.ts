@@ -125,7 +125,7 @@ export const orderMessages = pgTable(
   },
   (t) => [
     uniqueIndex('order_messages_client_key_unique').on(t.conversationId, t.senderUserId, t.clientMessageId),
-    index('order_messages_conversation_seq_idx').on(t.conversationId, t.sequence.desc()),
+    index('order_messages_conversation_seq_idx').on(t.conversationId, t.sequence.desc().nullsFirst()),
     check('order_messages_sender_role_valid', sql`${t.senderRole} ${ROLE_SNAPSHOT}`),
     check('order_messages_content_purge_coherent', sql`(${t.content} is null) = (${t.contentPurgedAt} is not null)`),
   ],
@@ -173,7 +173,7 @@ export const orderSupportEscalations = pgTable(
     closeRequestKey: uuid('close_request_key'),
   },
   (t) => [
-    index('order_support_escalations_status_idx').on(t.status, t.openedAt.desc()),
+    index('order_support_escalations_status_idx').on(t.status, t.openedAt.desc().nullsFirst()),
     index('order_support_escalations_conversation_idx').on(t.conversationId),
     uniqueIndex('order_support_escalations_open_unique').on(t.conversationId).where(sql`${t.status} = 'OPEN'`),
     uniqueIndex('order_support_escalations_open_request_unique').on(t.conversationId, t.openingRequestKey),

@@ -1,6 +1,6 @@
 # OPS-EXCEPTIONS-01 — Production correction execution plan
 
-**Status:** authorized for local implementation  
+**Status:** implementation and automated gates complete; manual UI smoke pending
 **Baseline:** `e15fcdf`  
 **Branch:** `fix/ops-exceptions-production-kernel`  
 **Execution:** inline only; no subagents  
@@ -176,3 +176,16 @@ must update `docs/tasks.md` whenever task scope or implementation state changes.
   only PASS/FAIL with opaque IDs.
 
 No reset, deploy, provider call, remote write, or merge is authorized by this plan.
+
+## Execution result — 2026-07-27
+
+Steps 1–12 and the automated portion of step 13 are implemented on the isolated
+branch. The canonical migration, full workspace tests, typecheck, lint, build,
+dependency audit, staging dry-run, two migration-from-zero runs, 50k performance
+fixture, writer/legacy guard, and patch integrity all pass. Exact evidence and the
+remaining sanitized manual checklist are recorded in
+[`ops-exceptions-01-production-correction-gates.md`](../evidence/ops-exceptions-01-production-correction-gates.md).
+
+The task remains `PARTIAL`, not `DONE`, because the approved multi-actor manual UI
+smoke has not been executed. This is a verification gap, not authorization to add a
+second temporary flow or weaken the acceptance criterion.

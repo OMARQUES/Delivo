@@ -699,8 +699,8 @@ CREATE UNIQUE INDEX "fulfillment_incidents_conflict_open_unique" ON "fulfillment
 CREATE UNIQUE INDEX "fulfillment_incidents_order_open_unique" ON "fulfillment_incidents" USING btree ("order_id") WHERE "fulfillment_incidents"."closed_at" is null;--> statement-breakpoint
 CREATE INDEX "fulfillment_incidents_order_idx" ON "fulfillment_incidents" USING btree ("order_id","created_at");--> statement-breakpoint
 CREATE INDEX "fulfillment_incidents_store_family_idx" ON "fulfillment_incidents" USING btree ("store_id","family");--> statement-breakpoint
-CREATE INDEX "fulfillment_incidents_open_store_created_id_idx" ON "fulfillment_incidents" USING btree ("store_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "fulfillment_incidents"."closed_at" is null;--> statement-breakpoint
-CREATE INDEX "fulfillment_incidents_open_created_id_idx" ON "fulfillment_incidents" USING btree ("created_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "fulfillment_incidents"."closed_at" is null;--> statement-breakpoint
+CREATE INDEX "fulfillment_incidents_open_store_created_id_idx" ON "fulfillment_incidents" USING btree ("store_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "fulfillment_incidents"."closed_at" is null;--> statement-breakpoint
+CREATE INDEX "fulfillment_incidents_open_created_id_idx" ON "fulfillment_incidents" USING btree ("created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "fulfillment_incidents"."closed_at" is null;--> statement-breakpoint
 CREATE INDEX "fulfillment_incidents_task_idx" ON "fulfillment_incidents" USING btree ("affected_task_id") WHERE "fulfillment_incidents"."affected_task_id" is not null;--> statement-breakpoint
 CREATE INDEX "fulfillment_incidents_deadline_idx" ON "fulfillment_incidents" USING btree ("current_deadline_at") WHERE "fulfillment_incidents"."closed_at" is null;--> statement-breakpoint
 CREATE UNIQUE INDEX "fulfillment_incidents_current_deadline_unique" ON "fulfillment_incidents" USING btree ("current_deadline_id") WHERE "fulfillment_incidents"."current_deadline_id" is not null;--> statement-breakpoint
@@ -729,7 +729,7 @@ CREATE UNIQUE INDEX "rescue_transfers_successor_job_unique" ON "rescue_transfers
 CREATE UNIQUE INDEX "rescue_transfers_active_source_unique" ON "rescue_transfers" USING btree ("source_assignment_id") WHERE "rescue_transfers"."status" in ('OPEN', 'ASSIGNED', 'ARRIVED');--> statement-breakpoint
 CREATE INDEX "rescue_transfers_incident_idx" ON "rescue_transfers" USING btree ("incident_id","created_at");--> statement-breakpoint
 CREATE INDEX "rescue_transfers_store_status_idx" ON "rescue_transfers" USING btree ("store_id","status");--> statement-breakpoint
-CREATE INDEX "rescue_transfers_active_source_driver_created_id_idx" ON "rescue_transfers" USING btree ("source_driver_user_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "rescue_transfers"."status" in ('ASSIGNED', 'ARRIVED');--> statement-breakpoint
+CREATE INDEX "rescue_transfers_active_source_driver_created_id_idx" ON "rescue_transfers" USING btree ("source_driver_user_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "rescue_transfers"."status" in ('ASSIGNED', 'ARRIVED');--> statement-breakpoint
 CREATE INDEX "rescue_transfers_rescuer_idx" ON "rescue_transfers" USING btree ("rescuer_assignment_id") WHERE "rescue_transfers"."rescuer_assignment_id" is not null;--> statement-breakpoint
 CREATE INDEX "custody_handoffs_task_idx" ON "custody_handoffs" USING btree ("task_id","occurred_at");--> statement-breakpoint
 CREATE INDEX "custody_handoffs_assignment_idx" ON "custody_handoffs" USING btree ("assignment_id") WHERE "custody_handoffs"."assignment_id" is not null;--> statement-breakpoint
@@ -769,8 +769,8 @@ CREATE UNIQUE INDEX "return_obligations_business_key_unique" ON "return_obligati
 CREATE UNIQUE INDEX "return_obligations_open_task_unique" ON "return_obligations" USING btree ("task_id") WHERE "return_obligations"."closed_at" is null;--> statement-breakpoint
 CREATE INDEX "return_obligations_store_status_idx" ON "return_obligations" USING btree ("store_id","status");--> statement-breakpoint
 CREATE INDEX "return_obligations_driver_idx" ON "return_obligations" USING btree ("driver_user_id","status");--> statement-breakpoint
-CREATE INDEX "return_obligations_open_store_created_id_idx" ON "return_obligations" USING btree ("store_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "return_obligations"."closed_at" is null;--> statement-breakpoint
-CREATE INDEX "return_obligations_open_driver_created_id_idx" ON "return_obligations" USING btree ("driver_user_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "return_obligations"."closed_at" is null;--> statement-breakpoint
+CREATE INDEX "return_obligations_open_store_created_id_idx" ON "return_obligations" USING btree ("store_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "return_obligations"."closed_at" is null;--> statement-breakpoint
+CREATE INDEX "return_obligations_open_driver_created_id_idx" ON "return_obligations" USING btree ("driver_user_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "return_obligations"."closed_at" is null;--> statement-breakpoint
 CREATE UNIQUE INDEX "workflow_deadlines_business_key_unique" ON "workflow_deadlines" USING btree ("business_key");--> statement-breakpoint
 CREATE INDEX "workflow_deadlines_due_idx" ON "workflow_deadlines" USING btree ("due_at") WHERE "workflow_deadlines"."status" = 'PENDING';--> statement-breakpoint
 CREATE INDEX "workflow_deadlines_lease_idx" ON "workflow_deadlines" USING btree ("leased_until") WHERE "workflow_deadlines"."lease_owner" is not null;--> statement-breakpoint
@@ -789,8 +789,8 @@ ALTER TABLE "incident_evidence" ADD CONSTRAINT "incident_evidence_incident_id_fu
 ALTER TABLE "incident_evidence_audit" ADD CONSTRAINT "incident_evidence_audit_incident_id_fulfillment_incidents_id_fk" FOREIGN KEY ("incident_id") REFERENCES "public"."fulfillment_incidents"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "rescue_transfer_challenges" ADD CONSTRAINT "rescue_transfer_challenges_transfer_id_rescue_transfers_id_fk" FOREIGN KEY ("transfer_id") REFERENCES "public"."rescue_transfers"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "rescue_transfer_challenges" ADD CONSTRAINT "rescue_transfer_challenges_source_assignment_id_delivery_assignments_id_fk" FOREIGN KEY ("source_assignment_id") REFERENCES "public"."delivery_assignments"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "orders_store_status_created_id_idx" ON "orders" USING btree ("store_id","status","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
-CREATE INDEX "orders_customer_created_id_idx" ON "orders" USING btree ("customer_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "orders_store_status_created_id_idx" ON "orders" USING btree ("store_id","status","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);--> statement-breakpoint
+CREATE INDEX "orders_customer_created_id_idx" ON "orders" USING btree ("customer_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);--> statement-breakpoint
 CREATE INDEX "ledger_entries_task_idx" ON "ledger_entries" USING btree ("fulfillment_task_id") WHERE "ledger_entries"."fulfillment_task_id" is not null;--> statement-breakpoint
 CREATE INDEX "ledger_entries_return_idx" ON "ledger_entries" USING btree ("return_obligation_id") WHERE "ledger_entries"."return_obligation_id" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "handoff_code_attempts_task_scope_unique" ON "handoff_code_attempts" USING btree ("task_id","purpose","actor_id","code_version");--> statement-breakpoint
@@ -858,4 +858,8 @@ DROP TYPE "public"."fulfillment_run_kind";--> statement-breakpoint
 DROP TYPE "public"."fulfillment_run_status";--> statement-breakpoint
 DROP TYPE "public"."incident_responsibility";--> statement-breakpoint
 DROP TYPE "public"."recovery_pickup_mode";--> statement-breakpoint
-DROP TYPE "public"."route_change_proposal_status";
+DROP TYPE "public"."route_change_proposal_status";--> statement-breakpoint
+DROP INDEX "order_messages_conversation_seq_idx";--> statement-breakpoint
+DROP INDEX "order_support_escalations_status_idx";--> statement-breakpoint
+CREATE INDEX "order_messages_conversation_seq_idx" ON "order_messages" USING btree ("conversation_id","sequence" DESC NULLS FIRST);--> statement-breakpoint
+CREATE INDEX "order_support_escalations_status_idx" ON "order_support_escalations" USING btree ("status","opened_at" DESC NULLS FIRST);

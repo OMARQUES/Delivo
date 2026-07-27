@@ -59,8 +59,8 @@ describe('Firebase messaging service worker', () => {
 
   it('closes the exact offer notification on invalidation without showing a replacement', async () => {
     let background: ((payload: { data?: Record<string, string> }) => void) | undefined
-    const orderId = '123e4567-e89b-42d3-a456-426614174000'
-    const stale = { tag: `driver-offer:ORDER:${orderId}`, close: vi.fn() }
+    const jobId = '123e4567-e89b-42d3-a456-426614174000'
+    const stale = { tag: `driver-offer:JOB:${jobId}`, close: vi.fn() }
     const scope = {
       location: { search: '?apiKey=a&projectId=p&messagingSenderId=s&appId=i', origin: 'https://app.test' },
       registration: { showNotification: vi.fn(), getNotifications: vi.fn(async () => [stale]) },
@@ -70,8 +70,8 @@ describe('Firebase messaging service worker', () => {
     new Function('self', 'firebase', 'importScripts', 'URLSearchParams', 'URL', source)(scope, firebase, vi.fn(), URLSearchParams, URL)
     background?.({ data: {
       version: '1', kind: 'DRIVER_OFFER_INVALIDATED', mode: 'INVALIDATE', urgency: 'normal', topic: 'driver-offers',
-      referenceKind: 'ORDER', referenceId: orderId, orderId, reasonCode: 'ACCEPTED', requiresReturn: 'false',
-      path: '/', tag: `driver-offer:ORDER:${orderId}`,
+      referenceKind: 'JOB', referenceId: jobId, orderId: '', reasonCode: 'ACCEPTED', requiresReturn: 'false',
+      path: '/', tag: `driver-offer:JOB:${jobId}`,
     } })
     await vi.waitFor(() => expect(stale.close).toHaveBeenCalledOnce())
     expect(scope.registration.showNotification).not.toHaveBeenCalled()

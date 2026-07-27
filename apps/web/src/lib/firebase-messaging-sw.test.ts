@@ -3,6 +3,7 @@ import firebasePackage from 'firebase/package.json'
 import source from '../../public/firebase-messaging-sw.js?raw'
 
 const orderId = '123e4567-e89b-42d3-a456-426614174000'
+const jobId = '223e4567-e89b-42d3-a456-426614174000'
 
 function payload(overrides: Record<string, string> = {}) {
   return {
@@ -35,7 +36,7 @@ function harness() {
     navigate: vi.fn(async () => undefined),
     focus: vi.fn(async () => undefined),
   }
-  const stale = { tag: `driver-offer:ORDER:${orderId}`, close: vi.fn() }
+  const stale = { tag: `driver-offer:JOB:${jobId}`, close: vi.fn() }
   const scope = {
     location: { search: '?apiKey=a&projectId=p&messagingSenderId=s&appId=i', origin: 'https://app.test' },
     registration: {
@@ -93,8 +94,10 @@ describe('Firebase messaging service worker', () => {
       mode: 'INVALIDATE',
       topic: 'driver-offers',
       path: '/',
+      referenceKind: 'JOB',
+      referenceId: jobId,
       orderId: '',
-      tag: `driver-offer:ORDER:${orderId}`,
+      tag: `driver-offer:JOB:${jobId}`,
     }) })
     await vi.waitFor(() => expect(stale.close).toHaveBeenCalledOnce())
     expect(scope.registration.showNotification).not.toHaveBeenCalled()

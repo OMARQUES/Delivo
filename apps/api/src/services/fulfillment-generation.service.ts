@@ -31,7 +31,6 @@ import {
   deliveryJobRefusals,
   deliveryJobTasks,
   deliveryJobs,
-  driverShifts,
   fulfillmentEvents,
   fulfillmentTasks,
   orders,
@@ -70,8 +69,6 @@ import { settleIncidentsForChangedTask } from './incident-settlement.service'
 import {
   loadActiveShift,
   resolveDriverEligibility,
-  type ActiveShiftContext,
-  type DriverEligibility,
 } from './delivery-job-eligibility.service'
 import {
   enqueueDeliveryJobOffer,

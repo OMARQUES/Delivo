@@ -66,9 +66,10 @@ export const orders = pgTable(
     uniqueIndex('orders_idempotency_unique').on(t.customerId, t.idempotencyKey),
     index('orders_store_status_idx').on(t.storeId, t.status),
     index('orders_store_status_created_id_idx')
-      .on(t.storeId, t.status, t.createdAt.desc(), t.id.desc()),
+      .on(t.storeId, t.status, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
     index('orders_customer_idx').on(t.customerId, t.createdAt),
-    index('orders_customer_created_id_idx').on(t.customerId, t.createdAt.desc(), t.id.desc()),
+    index('orders_customer_created_id_idx')
+      .on(t.customerId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
     index('orders_acceptance_deadline_idx').on(t.status, t.storeAcceptanceDeadlineAt),
     index('orders_late_cancel_idx').on(t.status, t.lateCancellationEligibleAt),
   ],

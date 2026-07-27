@@ -228,14 +228,14 @@ describe('driver push adapter', () => {
     window.addEventListener('delivery:push', listener)
     const push = await load()
     await push.refreshPushRegistration()
-    const orderId = '123e4567-e89b-42d3-a456-426614174000'
+    const jobId = '123e4567-e89b-42d3-a456-426614174000'
     mocks.message?.({ data: {
       version: '1', kind: 'DRIVER_OFFER', mode: 'VISIBLE', urgency: 'high', topic: 'driver-offers',
-      referenceKind: 'ORDER', referenceId: orderId, orderId, reasonCode: 'GENERAL',
-      requiresReturn: 'false', path: '/', tag: `driver-offer:ORDER:${orderId}`,
+      referenceKind: 'JOB', referenceId: jobId, orderId: '', reasonCode: 'GENERAL',
+      requiresReturn: 'false', path: '/', tag: `driver-offer:JOB:${jobId}`,
     } })
     expect(listener).toHaveBeenCalledTimes(1)
-    mocks.message?.({ data: { kind: 'ORDER_CANCELLED', orderId } })
+    mocks.message?.({ data: { kind: 'ORDER_CANCELLED', orderId: jobId } })
     expect(listener).toHaveBeenCalledTimes(1)
     window.removeEventListener('delivery:push', listener)
   })

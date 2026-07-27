@@ -105,7 +105,6 @@ describe('push event catalog', () => {
 
   it('parses only exact, internally consistent and bounded payload data', () => {
     const referenceId = crypto.randomUUID()
-    const orderId = crypto.randomUUID()
     expect(parsePushEventData({
       version: '1',
       kind: 'DRIVER_OFFER',

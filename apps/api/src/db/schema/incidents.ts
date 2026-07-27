@@ -297,10 +297,10 @@ export const fulfillmentIncidents = pgTable(
     index('fulfillment_incidents_order_idx').on(t.orderId, t.createdAt),
     index('fulfillment_incidents_store_family_idx').on(t.storeId, t.family),
     index('fulfillment_incidents_open_store_created_id_idx')
-      .on(t.storeId, t.createdAt.desc(), t.id.desc())
+      .on(t.storeId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst())
       .where(sql`${t.closedAt} is null`),
     index('fulfillment_incidents_open_created_id_idx')
-      .on(t.createdAt.desc(), t.id.desc())
+      .on(t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst())
       .where(sql`${t.closedAt} is null`),
     index('fulfillment_incidents_task_idx').on(t.affectedTaskId).where(sql`${t.affectedTaskId} is not null`),
     index('fulfillment_incidents_deadline_idx').on(t.currentDeadlineAt).where(sql`${t.closedAt} is null`),
@@ -578,7 +578,7 @@ export const rescueTransfers = pgTable(
     index('rescue_transfers_incident_idx').on(t.incidentId, t.createdAt),
     index('rescue_transfers_store_status_idx').on(t.storeId, t.status),
     index('rescue_transfers_active_source_driver_created_id_idx')
-      .on(t.sourceDriverUserId, t.createdAt.desc(), t.id.desc())
+      .on(t.sourceDriverUserId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst())
       .where(sql`${t.status} in ('ASSIGNED', 'ARRIVED')`),
     index('rescue_transfers_rescuer_idx').on(t.rescuerAssignmentId)
       .where(sql`${t.rescuerAssignmentId} is not null`),

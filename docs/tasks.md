@@ -2399,7 +2399,7 @@ authorized.
 
 ### FLOW-COMMS-RUN-03 — Run-scoped communication for corrective and rescue legs
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P1 before exposing simultaneous original-delivery and corrective/rescue
 Drivers to a real pilot.
 **Objective:** give each authorized Driver working a corrective or rescue fulfillment
@@ -2450,8 +2450,9 @@ order-scoped return/evidence routes. Communication authority now resolves exclus
 from task membership plus immutable assignment; opening a return revokes Driver writes
 immediately, and remedy tasks retain their own handoff capability even while commercial
 `DELIVERED` stays latched. The production zero-reference guard and consolidated migration
-gate pass. This incorporated task remains `IN_PROGRESS` only until the parent
-`OPS-EXCEPTIONS-01` final multi-package gates and smoke evidence are recorded.
+gate pass. The parent `OPS-EXCEPTIONS-01` final automated gates now pass. This
+incorporated task remains `PARTIAL` only until the assignment-scoped communication
+cases in the approved manual multi-actor UI smoke are recorded.
 
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 
@@ -2789,7 +2790,7 @@ PSP mobile-SDK documentation. Detailed implementation planning remains unauthori
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
-**Status:** `IN_PROGRESS`
+**Status:** `PARTIAL`
 **Priority:** P0 before a real multi-role pilot.
 **Authorized production correction (2026-07-26):** the user approved a full
 implementation from committed baseline `e15fcdf`, with no backfill and a total
@@ -2993,6 +2994,19 @@ typecheck, Shared typecheck and `git diff --check` PASS; the complete API gate i
 **140 files / 1482 tests** PASS. No dev/remote database, deploy, provider or production
 operation occurred. Step 13 full workspace gates and sanitized multi-actor smoke remain,
 so the task stays `IN_PROGRESS`.
+**Correction final automated evidence (2026-07-27):**
+the exact workspace gate passes Shared **290/290**, API **1482/1482**, Web **158/158**
+and Driver **66/66**. Repository typecheck, lint, production build, dependency audit,
+API staging dry-run, two independent migration-from-zero/no-op runs, schema drift check,
+writer/legacy guard and `git diff --check` pass. A disposable 50,000-order fixture passes
+all seven bounded hot-query plans after aligning descending composite indexes with the
+queries' `NULLS FIRST` order. Detailed sanitized evidence and the exact remaining smoke
+checklist are in
+[`docs/superpowers/evidence/ops-exceptions-01-production-correction-gates.md`](superpowers/evidence/ops-exceptions-01-production-correction-gates.md).
+The code implementation and automated gates are complete, but no browser E2E harness
+exists and the approved manual Customer/Store/Driver/ADMIN UI smoke has not run.
+Therefore `OPS-EXCEPTIONS-01` is `PARTIAL`, not `DONE`; merge, deploy, provider action,
+shared reset and production use remain uncertified.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,
