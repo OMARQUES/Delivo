@@ -3,6 +3,7 @@ import {
   canTransitionDeliveryAssignment,
   canTransitionDeliveryJob,
   canTransitionFulfillmentTask,
+  canTransitionReturnObligation,
   resolveStoreClaimWindowMinutes,
 } from '@delivery/shared'
 import type {
@@ -12,6 +13,9 @@ import type {
   DriverRequestTarget,
   PickupConfirmationMode,
   PickupSource,
+  PostReturnTaskStatus,
+  ReturnCompensationPolicy,
+  ReturnReason,
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import {
@@ -32,7 +36,11 @@ import {
 } from '../db/schema'
 import { resolveEffectivePickupMode } from '../security/handoff-crypto'
 import { isUniqueViolation } from './auth.service'
-import { recordAssignmentTaskDeliveryLedger, recordOrderLedger } from './finance.service'
+import {
+  recordAssignmentTaskDeliveryLedger,
+  recordOrderLedger,
+  recordReturnObligationLedger,
+} from './finance.service'
 import {
   markOrderConversationsTerminal,
   openAssignmentTaskConversations,
@@ -839,6 +847,644 @@ export async function completeTaskDelivery(
     code: 'CUSTODY_DELIVERED',
   })
   return delivered
+}
+
+type TaskReturnDisposition = {
+  compensationPolicy: ReturnCompensationPolicy
+  postReturnTaskStatus: PostReturnTaskStatus
+}
+
+/**
+ * Return policy is authoritative backend data. Callers choose a closed operational reason;
+ * they never choose compensation or the state applied after Store receipt.
+ */
+export function resolveTaskReturnDisposition(reason: ReturnReason): TaskReturnDisposition {
+  switch (reason) {
+    case 'CUSTOMER_UNAVAILABLE':
+    case 'WRONG_ADDRESS':
+    case 'PAYMENT_REFUSED':
+    case 'DELIVERY_FAILED':
+      return { compensationPolicy: 'STANDARD', postReturnTaskStatus: 'FAILED' }
+    case 'ORDER_CANCELLED':
+      return { compensationPolicy: 'STANDARD', postReturnTaskStatus: 'CANCELLED' }
+    case 'ADDRESS_CHANGE_REFUSED':
+      return { compensationPolicy: 'STANDARD', postReturnTaskStatus: 'READY' }
+    case 'DRIVER_INTERRUPTED':
+      return { compensationPolicy: 'ZERO', postReturnTaskStatus: 'READY' }
+    case 'CARGO_DAMAGED':
+    case 'UNSAFE_DELIVERY':
+      return { compensationPolicy: 'ZERO', postReturnTaskStatus: 'AWAITING_RESOLUTION' }
+  }
+}
+
+async function endTaskMembershipForReturn(
+  tx: GenerationTx,
+  input: {
+    taskId: string
+    job: typeof deliveryJobs.$inferSelect
+    assignment: typeof deliveryAssignments.$inferSelect
+    now: Date
+    reason: ReturnReason
+  },
+): Promise<void> {
+  const ended = await tx
+    .update(deliveryJobTasks)
+    .set({ endedAt: input.now })
+    .where(and(
+      eq(deliveryJobTasks.jobId, input.job.id),
+      eq(deliveryJobTasks.taskId, input.taskId),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .returning({ id: deliveryJobTasks.id })
+  if (ended.length !== 1) retryAggregate('membership changed while opening return')
+
+  const [remaining] = await tx
+    .select({ id: deliveryJobTasks.id })
+    .from(deliveryJobTasks)
+    .where(and(eq(deliveryJobTasks.jobId, input.job.id), isNull(deliveryJobTasks.endedAt)))
+    .limit(1)
+  if (remaining) return
+  if (!canTransitionDeliveryJob(input.job.status, 'FAILED')) {
+    throw new FulfillmentGenerationError('Job não pode encerrar a custódia neste estado', 409)
+  }
+  const closedJob = await tx
+    .update(deliveryJobs)
+    .set({ status: 'FAILED', closedAt: input.now })
+    .where(and(eq(deliveryJobs.id, input.job.id), eq(deliveryJobs.status, input.job.status)))
+    .returning({ id: deliveryJobs.id })
+  if (closedJob.length !== 1) retryAggregate('job changed while opening return')
+  await closeAssignmentGeneration(tx, {
+    assignmentId: input.assignment.id,
+    toStatus: 'FAILED',
+    closeReasonCode: input.reason,
+    now: input.now,
+  })
+}
+
+export async function openTaskReturn(
+  tx: GenerationTx,
+  input: {
+    taskId: string
+    assignmentId: string
+    reason: ReturnReason
+    damageWaiverAllowed?: boolean
+    now: Date
+  },
+): Promise<string> {
+  const businessKey = `return:${input.taskId}:${input.assignmentId}`
+  const [replay] = await tx
+    .select()
+    .from(returnObligations)
+    .where(eq(returnObligations.businessKey, businessKey))
+    .limit(1)
+  if (replay) {
+    if (
+      replay.taskId !== input.taskId
+      || replay.assignmentId !== input.assignmentId
+      || replay.reason !== input.reason
+      || replay.damageWaiverAllowed !== (input.damageWaiverAllowed ?? false)
+    ) {
+      throw new FulfillmentGenerationError('A devolução já existe com outra intenção', 409)
+    }
+    return replay.id
+  }
+
+  const generation = await lockTaskGeneration(tx, input.taskId)
+  if (
+    generation.task.status !== 'ACTIVE'
+    || !generation.job
+    || !generation.assignment
+    || generation.assignment.id !== input.assignmentId
+  ) {
+    throw new FulfillmentGenerationError('A task não possui esta custódia ativa', 409)
+  }
+  if (!canTransitionFulfillmentTask(generation.task.status, 'AWAITING_RETURN')) {
+    throw new FulfillmentGenerationError('A task não pode aguardar devolução', 409)
+  }
+
+  const disposition = resolveTaskReturnDisposition(input.reason)
+  const damageWaiverAllowed = input.damageWaiverAllowed ?? false
+  if (damageWaiverAllowed && input.reason !== 'CARGO_DAMAGED') {
+    throw new FulfillmentGenerationError('Dispensa física só é permitida para avaria', 409)
+  }
+  if (!generation.assignment.assignmentMode) {
+    throw new FulfillmentGenerationError('Modo da atribuição não foi congelado', 409)
+  }
+  const [pay] = await tx
+    .select({ payCents: deliveryAssignmentTasks.payCents })
+    .from(deliveryAssignmentTasks)
+    .where(and(
+      eq(deliveryAssignmentTasks.assignmentId, input.assignmentId),
+      eq(deliveryAssignmentTasks.taskId, input.taskId),
+    ))
+    .limit(1)
+  if (!pay) throw new FulfillmentGenerationError('Remuneração da task não foi congelada', 409)
+
+  const zero = disposition.compensationPolicy === 'ZERO'
+  const basePayCents = zero ? 0 : Math.max(0, pay.payCents)
+  const settings = await getPlatformSettings(tx)
+  const bonusPercent = !zero && generation.assignment.assignmentMode === 'GENERAL_POOL'
+    ? settings.returnRouteBonusPercent
+    : 0
+  const bonusCents = Math.round((basePayCents * bonusPercent) / 100)
+  const [obligation] = await tx
+    .insert(returnObligations)
+    .values({
+      taskId: generation.task.id,
+      orderId: generation.task.orderId,
+      storeId: generation.task.storeId,
+      driverUserId: generation.assignment.driverUserId,
+      assignmentId: generation.assignment.id,
+      status: 'OPEN',
+      reason: input.reason,
+      postReturnTaskStatus: disposition.postReturnTaskStatus,
+      compensationPolicy: disposition.compensationPolicy,
+      compensationMode: generation.assignment.assignmentMode,
+      basePayCents,
+      bonusPercent,
+      bonusCents,
+      totalPayCents: basePayCents + bonusCents,
+      damageWaiverAllowed,
+      businessKey,
+    })
+    .returning({ id: returnObligations.id })
+  if (!obligation) throw new Error('return obligation was not created')
+
+  const moved = await tx
+    .update(fulfillmentTasks)
+    .set({ status: 'AWAITING_RETURN' })
+    .where(and(eq(fulfillmentTasks.id, input.taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
+    .returning({ id: fulfillmentTasks.id })
+  if (moved.length !== 1) retryAggregate('task changed while opening return')
+  await endTaskMembershipForReturn(tx, {
+    taskId: input.taskId,
+    job: generation.job,
+    assignment: generation.assignment,
+    now: input.now,
+    reason: input.reason,
+  })
+  await syncOrderStatusFromTasks(tx as DbTransaction, generation.task.orderId)
+  await tx.insert(fulfillmentEvents).values({
+    orderId: generation.task.orderId,
+    taskId: generation.task.id,
+    jobId: generation.job.id,
+    assignmentId: generation.assignment.id,
+    actorRole: 'SYSTEM',
+    code: 'RETURN_OPENED',
+  })
+  return obligation.id
+}
+
+async function cancelEmptyJobAfterTaskExit(
+  tx: GenerationTx,
+  input: {
+    job: typeof deliveryJobs.$inferSelect
+    assignment: typeof deliveryAssignments.$inferSelect | null
+    now: Date
+  },
+): Promise<boolean> {
+  const [remaining] = await tx
+    .select({ id: deliveryJobTasks.id })
+    .from(deliveryJobTasks)
+    .where(and(eq(deliveryJobTasks.jobId, input.job.id), isNull(deliveryJobTasks.endedAt)))
+    .limit(1)
+  if (remaining) return false
+  if (!canTransitionDeliveryJob(input.job.status, 'CANCELLED')) {
+    throw new FulfillmentGenerationError('Job não pode ser cancelado neste estado', 409)
+  }
+  const changed = await tx
+    .update(deliveryJobs)
+    .set({ status: 'CANCELLED', closedAt: input.now })
+    .where(and(eq(deliveryJobs.id, input.job.id), eq(deliveryJobs.status, input.job.status)))
+    .returning({ id: deliveryJobs.id })
+  if (changed.length !== 1) retryAggregate('job changed while cancelling task')
+  if (input.assignment) {
+    await closeAssignmentGeneration(tx, {
+      assignmentId: input.assignment.id,
+      toStatus: 'CANCELLED',
+      closeReasonCode: 'ORDER_CANCELLED',
+      now: input.now,
+    })
+  }
+  await tx
+    .update(pickupHandoffChallenges)
+    .set({ consumedAt: input.now })
+    .where(and(
+      eq(pickupHandoffChallenges.jobId, input.job.id),
+      isNull(pickupHandoffChallenges.consumedAt),
+    ))
+  return true
+}
+
+async function replaceOpenReturnForCancellation(
+  tx: GenerationTx,
+  input: {
+    task: typeof fulfillmentTasks.$inferSelect
+    now: Date
+  },
+): Promise<{ obligationId: string; driverUserId: string }> {
+  const [current] = await tx
+    .select()
+    .from(returnObligations)
+    .where(and(
+      eq(returnObligations.taskId, input.task.id),
+      isNull(returnObligations.closedAt),
+    ))
+    .for('update')
+    .limit(1)
+  if (!current) {
+    throw new FulfillmentGenerationError('Custódia pendente sem obrigação de devolução', 409)
+  }
+  if (current.reason === 'ORDER_CANCELLED') {
+    return { obligationId: current.id, driverUserId: current.driverUserId }
+  }
+
+  const cancelled = await tx
+    .update(returnObligations)
+    .set({ status: 'CANCELLED', closedAt: input.now })
+    .where(and(
+      eq(returnObligations.id, current.id),
+      eq(returnObligations.status, current.status),
+      isNull(returnObligations.closedAt),
+    ))
+    .returning({ id: returnObligations.id })
+  if (cancelled.length !== 1) retryAggregate('return changed while applying cancellation')
+
+  const [pay] = await tx
+    .select({ payCents: deliveryAssignmentTasks.payCents })
+    .from(deliveryAssignmentTasks)
+    .where(and(
+      eq(deliveryAssignmentTasks.assignmentId, current.assignmentId),
+      eq(deliveryAssignmentTasks.taskId, input.task.id),
+    ))
+    .limit(1)
+  if (!pay) throw new FulfillmentGenerationError('Remuneração da devolução não foi congelada', 409)
+  const settings = await getPlatformSettings(tx)
+  const bonusPercent = current.compensationMode === 'GENERAL_POOL'
+    ? settings.returnRouteBonusPercent
+    : 0
+  const basePayCents = Math.max(0, pay.payCents)
+  const bonusCents = Math.round((basePayCents * bonusPercent) / 100)
+  const [replacement] = await tx
+    .insert(returnObligations)
+    .values({
+      taskId: current.taskId,
+      orderId: current.orderId,
+      storeId: current.storeId,
+      driverUserId: current.driverUserId,
+      assignmentId: current.assignmentId,
+      status: current.status === 'AWAITING_CONFIRMATION' ? 'AWAITING_CONFIRMATION' : 'OPEN',
+      reason: 'ORDER_CANCELLED',
+      postReturnTaskStatus: 'CANCELLED',
+      compensationPolicy: 'STANDARD',
+      compensationMode: current.compensationMode,
+      basePayCents,
+      bonusPercent,
+      bonusCents,
+      totalPayCents: basePayCents + bonusCents,
+      damageWaiverAllowed: false,
+      driverReturnedAt: current.driverReturnedAt,
+      businessKey: `return-cancel:${input.task.id}:${current.assignmentId}`,
+    })
+    .returning({ id: returnObligations.id })
+  if (!replacement) throw new Error('cancel return obligation was not created')
+  return { obligationId: replacement.id, driverUserId: current.driverUserId }
+}
+
+export type CancelTaskGenerationResult = {
+  cancelled: boolean
+  returnRequired: boolean
+  driverUserId: string | null
+  jobCancelled: boolean
+}
+
+/**
+ * Cancel one commercial order's task without cancelling unrelated tasks in a shared job.
+ * Custody never disappears: ACTIVE becomes AWAITING_RETURN and an already-open return is
+ * superseded by an immutable cancellation return whose post-state is CANCELLED.
+ */
+export async function cancelTaskGeneration(
+  tx: GenerationTx,
+  input: { taskId: string; now: Date },
+): Promise<CancelTaskGenerationResult> {
+  const generation = await lockTaskGeneration(tx, input.taskId)
+  const { task, job, assignment } = generation
+  if (task.status === 'DELIVERED' || task.status === 'FAILED' || task.status === 'CANCELLED') {
+    return {
+      cancelled: false,
+      returnRequired: false,
+      driverUserId: assignment?.driverUserId ?? null,
+      jobCancelled: false,
+    }
+  }
+  if (task.status === 'AWAITING_RETURN') {
+    const replaced = await replaceOpenReturnForCancellation(tx, { task, now: input.now })
+    return {
+      cancelled: false,
+      returnRequired: true,
+      driverUserId: replaced.driverUserId,
+      jobCancelled: false,
+    }
+  }
+  if (task.status === 'ACTIVE') {
+    if (!assignment) throw new FulfillmentGenerationError('Custódia ativa sem atribuição', 409)
+    await openTaskReturn(tx, {
+      taskId: task.id,
+      assignmentId: assignment.id,
+      reason: 'ORDER_CANCELLED',
+      now: input.now,
+    })
+    return {
+      cancelled: false,
+      returnRequired: true,
+      driverUserId: assignment.driverUserId,
+      jobCancelled: job !== null,
+    }
+  }
+  if (!canTransitionFulfillmentTask(task.status, 'CANCELLED')) {
+    throw new FulfillmentGenerationError('Task não pode ser cancelada neste estado', 409)
+  }
+
+  const changed = await tx
+    .update(fulfillmentTasks)
+    .set({ status: 'CANCELLED', closedAt: input.now })
+    .where(and(eq(fulfillmentTasks.id, task.id), eq(fulfillmentTasks.status, task.status)))
+    .returning({ id: fulfillmentTasks.id })
+  if (changed.length !== 1) retryAggregate('task changed while cancelling')
+
+  let jobCancelled = false
+  if (job) {
+    const ended = await tx
+      .update(deliveryJobTasks)
+      .set({ endedAt: input.now })
+      .where(and(
+        eq(deliveryJobTasks.jobId, job.id),
+        eq(deliveryJobTasks.taskId, task.id),
+        isNull(deliveryJobTasks.endedAt),
+      ))
+      .returning({ id: deliveryJobTasks.id })
+    if (ended.length !== 1) retryAggregate('membership changed while cancelling task')
+    if (assignment) {
+      await retainTaskAssignmentConversations(
+        tx as DbTransaction,
+        task.id,
+        assignment.id,
+        input.now,
+      )
+    }
+    jobCancelled = await cancelEmptyJobAfterTaskExit(tx, {
+      job,
+      assignment,
+      now: input.now,
+    })
+  }
+  await tx.insert(fulfillmentEvents).values({
+    orderId: task.orderId,
+    taskId: task.id,
+    jobId: job?.id ?? null,
+    assignmentId: assignment?.id ?? null,
+    actorRole: 'SYSTEM',
+    code: 'TASK_CANCELLED',
+  })
+  return {
+    cancelled: true,
+    returnRequired: false,
+    driverUserId: assignment?.driverUserId ?? null,
+    jobCancelled,
+  }
+}
+
+type LockedReturnGeneration = {
+  obligation: typeof returnObligations.$inferSelect
+  task: typeof fulfillmentTasks.$inferSelect
+  assignment: typeof deliveryAssignments.$inferSelect
+}
+
+async function lockReturnGeneration(
+  tx: GenerationTx,
+  obligationId: string,
+): Promise<LockedReturnGeneration> {
+  const [candidate] = await tx
+    .select({
+      orderId: returnObligations.orderId,
+      taskId: returnObligations.taskId,
+      assignmentId: returnObligations.assignmentId,
+      jobId: deliveryAssignments.jobId,
+    })
+    .from(returnObligations)
+    .innerJoin(deliveryAssignments, eq(returnObligations.assignmentId, deliveryAssignments.id))
+    .where(eq(returnObligations.id, obligationId))
+    .limit(1)
+  if (!candidate) throw new FulfillmentGenerationError('Devolução não encontrada', 404)
+
+  await lockOrders(tx, [candidate.orderId])
+  await tx
+    .select({ id: deliveryJobs.id })
+    .from(deliveryJobs)
+    .where(eq(deliveryJobs.id, candidate.jobId))
+    .for('update')
+  const [task] = await tx
+    .select()
+    .from(fulfillmentTasks)
+    .where(eq(fulfillmentTasks.id, candidate.taskId))
+    .for('update')
+    .limit(1)
+  const [assignment] = await tx
+    .select()
+    .from(deliveryAssignments)
+    .where(eq(deliveryAssignments.id, candidate.assignmentId))
+    .for('update')
+    .limit(1)
+  const [obligation] = await tx
+    .select()
+    .from(returnObligations)
+    .where(eq(returnObligations.id, obligationId))
+    .for('update')
+    .limit(1)
+  if (
+    !task
+    || !assignment
+    || !obligation
+    || obligation.orderId !== candidate.orderId
+    || obligation.taskId !== candidate.taskId
+    || obligation.assignmentId !== candidate.assignmentId
+  ) {
+    retryAggregate('return generation changed while locking')
+  }
+  return { obligation, task, assignment }
+}
+
+export async function declareTaskReturn(
+  tx: GenerationTx,
+  input: { obligationId: string; driverUserId: string; now: Date },
+): Promise<void> {
+  const generation = await lockReturnGeneration(tx, input.obligationId)
+  if (generation.obligation.driverUserId !== input.driverUserId) {
+    throw new FulfillmentGenerationError('Devolução não encontrada', 404)
+  }
+  if (!canTransitionReturnObligation(generation.obligation.status, 'AWAITING_CONFIRMATION')) {
+    throw new FulfillmentGenerationError('Devolução não está aberta', 409)
+  }
+  const changed = await tx
+    .update(returnObligations)
+    .set({ status: 'AWAITING_CONFIRMATION', driverReturnedAt: input.now })
+    .where(and(
+      eq(returnObligations.id, input.obligationId),
+      eq(returnObligations.status, generation.obligation.status),
+    ))
+    .returning({ id: returnObligations.id })
+  if (changed.length !== 1) retryAggregate('return changed while declaring receipt')
+}
+
+type ReturnResolutionActor =
+  | { role: 'STORE'; userId: string; storeId: string }
+  | { role: 'ADMIN'; userId: string }
+
+function assertReturnResolutionActor(
+  obligation: typeof returnObligations.$inferSelect,
+  actor: ReturnResolutionActor,
+): void {
+  if (actor.role === 'STORE' && actor.storeId !== obligation.storeId) {
+    throw new FulfillmentGenerationError('Devolução não encontrada', 404)
+  }
+}
+
+function postReturnStatusOf(
+  obligation: typeof returnObligations.$inferSelect,
+): PostReturnTaskStatus {
+  switch (obligation.postReturnTaskStatus) {
+    case 'READY':
+    case 'AWAITING_RESOLUTION':
+    case 'FAILED':
+    case 'CANCELLED':
+      return obligation.postReturnTaskStatus
+    default:
+      throw new FulfillmentGenerationError('Estado pós-devolução persistido é inválido', 409)
+  }
+}
+
+async function applyPostReturnTaskStatus(
+  tx: GenerationTx,
+  input: {
+    task: typeof fulfillmentTasks.$inferSelect
+    status: PostReturnTaskStatus
+    now: Date
+  },
+): Promise<void> {
+  if (input.task.status !== 'AWAITING_RETURN') {
+    throw new FulfillmentGenerationError('A task não aguarda esta devolução', 409)
+  }
+  if (!canTransitionFulfillmentTask(input.task.status, input.status)) {
+    throw new FulfillmentGenerationError('Estado pós-devolução inválido', 409)
+  }
+  const terminal = input.status === 'FAILED' || input.status === 'CANCELLED'
+  const changed = await tx
+    .update(fulfillmentTasks)
+    .set({ status: input.status, closedAt: terminal ? input.now : null })
+    .where(and(
+      eq(fulfillmentTasks.id, input.task.id),
+      eq(fulfillmentTasks.status, 'AWAITING_RETURN'),
+    ))
+    .returning({ id: fulfillmentTasks.id })
+  if (changed.length !== 1) retryAggregate('task changed while closing return')
+}
+
+export async function confirmTaskReturn(
+  tx: GenerationTx,
+  input: { obligationId: string; actor: ReturnResolutionActor; now: Date },
+): Promise<void> {
+  const generation = await lockReturnGeneration(tx, input.obligationId)
+  assertReturnResolutionActor(generation.obligation, input.actor)
+  if (!canTransitionReturnObligation(generation.obligation.status, 'CONFIRMED')) {
+    throw new FulfillmentGenerationError('Devolução não pode ser confirmada neste estado', 409)
+  }
+  const changed = await tx
+    .update(returnObligations)
+    .set({
+      status: 'CONFIRMED',
+      confirmedByUserId: input.actor.userId,
+      confirmedAt: input.now,
+      closedAt: input.now,
+    })
+    .where(and(
+      eq(returnObligations.id, input.obligationId),
+      eq(returnObligations.status, generation.obligation.status),
+    ))
+    .returning()
+  if (changed.length !== 1) retryAggregate('return changed while confirming receipt')
+  await recordReturnObligationLedger(tx as DbTransaction, changed[0]!)
+  await applyPostReturnTaskStatus(tx, {
+    task: generation.task,
+    status: postReturnStatusOf(generation.obligation),
+    now: input.now,
+  })
+  await retainTaskAssignmentConversations(
+    tx as DbTransaction,
+    generation.task.id,
+    generation.assignment.id,
+    input.now,
+  )
+  await syncOrderStatusFromTasks(tx as DbTransaction, generation.task.orderId)
+  await tx.insert(fulfillmentEvents).values({
+    orderId: generation.task.orderId,
+    taskId: generation.task.id,
+    assignmentId: generation.assignment.id,
+    actorRole: input.actor.role,
+    actorUserId: input.actor.userId,
+    code: 'RETURN_CONFIRMED',
+  })
+}
+
+export async function waiveDamagedCargoReturn(
+  tx: GenerationTx,
+  input: { obligationId: string; actor: ReturnResolutionActor; now: Date },
+): Promise<void> {
+  const generation = await lockReturnGeneration(tx, input.obligationId)
+  assertReturnResolutionActor(generation.obligation, input.actor)
+  if (
+    generation.obligation.reason !== 'CARGO_DAMAGED'
+    || generation.obligation.compensationPolicy !== 'ZERO'
+    || !generation.obligation.damageWaiverAllowed
+  ) {
+    throw new FulfillmentGenerationError('Esta devolução física não pode ser dispensada', 409)
+  }
+  if (!canTransitionReturnObligation(generation.obligation.status, 'WAIVED')) {
+    throw new FulfillmentGenerationError('Devolução não pode ser dispensada neste estado', 409)
+  }
+  const changed = await tx
+    .update(returnObligations)
+    .set({
+      status: 'WAIVED',
+      waivedByUserId: input.actor.userId,
+      waivedAt: input.now,
+      closedAt: input.now,
+    })
+    .where(and(
+      eq(returnObligations.id, input.obligationId),
+      eq(returnObligations.status, generation.obligation.status),
+    ))
+    .returning({ id: returnObligations.id })
+  if (changed.length !== 1) retryAggregate('return changed while waiving cargo')
+  await applyPostReturnTaskStatus(tx, {
+    task: generation.task,
+    status: postReturnStatusOf(generation.obligation),
+    now: input.now,
+  })
+  await retainTaskAssignmentConversations(
+    tx as DbTransaction,
+    generation.task.id,
+    generation.assignment.id,
+    input.now,
+  )
+  await syncOrderStatusFromTasks(tx as DbTransaction, generation.task.orderId)
+  await tx.insert(fulfillmentEvents).values({
+    orderId: generation.task.orderId,
+    taskId: generation.task.id,
+    assignmentId: generation.assignment.id,
+    actorRole: input.actor.role,
+    actorUserId: input.actor.userId,
+    code: 'DAMAGED_CARGO_RETURN_WAIVED',
+  })
 }
 
 export async function makeCustomerSelfConfirmationAvailable(

@@ -1,17 +1,11 @@
-import { and, eq, isNull } from 'drizzle-orm'
-import type { Db, DbTransaction } from '../db/client'
+import { eq } from 'drizzle-orm'
+import type { Db } from '../db/client'
 import {
-  deliveryJobTasks,
-  deliveryJobs,
   fulfillmentTaskItems,
   fulfillmentTasks,
   incidentRemedies,
   orderItems,
-  pickupHandoffChallenges,
 } from '../db/schema'
-import { canTransitionDeliveryJob, canTransitionFulfillmentTask } from '@delivery/shared'
-import { closeAssignment, deliveryAssignmentsActiveForJob } from './delivery-assignment.service'
-import { createTaskReturnObligation } from './return-obligation.service'
 import { syncOrderStatusFromTasks } from './order-progress.service'
 
 /**
@@ -105,91 +99,6 @@ export async function releaseFulfillmentTasksForOrder(tx: Tx, orderId: string): 
     await tx.update(fulfillmentTasks).set({ status: 'READY' }).where(eq(fulfillmentTasks.id, taskId))
   }
   return planned.length
-}
-
-/**
- * OPS-EXCEPTIONS-01 phase 5: cancel an order's fulfillment side.
- *
- * Tasks without custody (planned/ready) are cancelled directly. A task in custody (ACTIVE,
- * i.e. already picked up) opens a return obligation so the goods come back, then the task is
- * cancelled — custody is settled by the obligation, not the task status. Each affected task
- * leaves its job; a job with no remaining active task is cancelled, its active assignment
- * closed, and its outstanding pickup QR spent. Batch jobs shared with other orders survive.
- *
- * The commercial finance operation (one customer refund/settlement) and chat revocation stay
- * order-level and are wired at the phase-10 cutover; this settles the fulfillment core only.
- */
-export type CancelOrderFulfillmentResult = { cancelledTasks: number; returnsOpened: number; cancelledJobs: number }
-
-export async function cancelOrderFulfillment(
-  tx: DbTransaction,
-  orderId: string,
-  now: Date,
-): Promise<CancelOrderFulfillmentResult> {
-  const tasks = await tx
-    .select({ id: fulfillmentTasks.id, status: fulfillmentTasks.status })
-    .from(fulfillmentTasks)
-    .where(eq(fulfillmentTasks.orderId, orderId))
-
-  const affectedJobIds = new Set<string>()
-  let cancelledTasks = 0
-  let returnsOpened = 0
-
-  for (const task of tasks) {
-    if (task.status === 'DELIVERED' || task.status === 'FAILED' || task.status === 'CANCELLED') continue
-
-    const [membership] = await tx
-      .select({ jobId: deliveryJobTasks.jobId })
-      .from(deliveryJobTasks)
-      .where(and(eq(deliveryJobTasks.taskId, task.id), isNull(deliveryJobTasks.endedAt)))
-      .limit(1)
-    let assignmentId: string | null = null
-    if (membership) {
-      affectedJobIds.add(membership.jobId)
-      const [assignment] = await deliveryAssignmentsActiveForJob(tx, membership.jobId)
-      assignmentId = assignment?.id ?? null
-      await tx.update(deliveryJobTasks)
-        .set({ endedAt: now })
-        .where(and(eq(deliveryJobTasks.jobId, membership.jobId), eq(deliveryJobTasks.taskId, task.id), isNull(deliveryJobTasks.endedAt)))
-    }
-
-    // A task already picked up (ACTIVE) is in custody -> open a return before cancelling.
-    if (task.status === 'ACTIVE' && assignmentId) {
-      await createTaskReturnObligation(tx, { taskId: task.id, assignmentId, reason: 'ORDER_CANCELLED', now })
-      returnsOpened += 1
-    }
-
-    if (!canTransitionFulfillmentTask(task.status, 'CANCELLED')) continue
-    await tx.update(fulfillmentTasks)
-      .set({ status: 'CANCELLED', closedAt: now })
-      .where(and(eq(fulfillmentTasks.id, task.id), eq(fulfillmentTasks.status, task.status)))
-    cancelledTasks += 1
-  }
-
-  let cancelledJobs = 0
-  for (const jobId of affectedJobIds) {
-    const [remaining] = await tx
-      .select({ id: deliveryJobTasks.id })
-      .from(deliveryJobTasks)
-      .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt)))
-      .limit(1)
-    if (remaining) continue // batch job still serving other orders — leave it running
-
-    const [assignment] = await deliveryAssignmentsActiveForJob(tx, jobId)
-    if (assignment) await closeAssignment(tx, assignment.id, 'CANCELLED', 'ORDER_CANCELLED')
-    const [job] = await tx.select({ status: deliveryJobs.status }).from(deliveryJobs).where(eq(deliveryJobs.id, jobId)).limit(1)
-    if (job && canTransitionDeliveryJob(job.status, 'CANCELLED')) {
-      await tx.update(deliveryJobs)
-        .set({ status: 'CANCELLED', closedAt: now })
-        .where(and(eq(deliveryJobs.id, jobId), eq(deliveryJobs.status, job.status)))
-      cancelledJobs += 1
-    }
-    await tx.update(pickupHandoffChallenges)
-      .set({ consumedAt: now })
-      .where(and(eq(pickupHandoffChallenges.jobId, jobId), isNull(pickupHandoffChallenges.consumedAt)))
-  }
-
-  return { cancelledTasks, returnsOpened, cancelledJobs }
 }
 
 /** A frozen remedy manifest line (from the commercial snapshot / the task being replaced). */

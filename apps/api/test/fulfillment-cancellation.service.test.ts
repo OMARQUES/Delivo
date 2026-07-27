@@ -4,9 +4,10 @@ import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
 } from './helpers/test-db'
 import {
-  deliveryAssignments, deliveryJobTasks, deliveryJobs, fulfillmentTasks, orders, returnObligations,
+  deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs, fulfillmentTasks, orders, returnObligations,
 } from '../src/db/schema'
-import { cancelOrderFulfillment } from '../src/services/fulfillment-task.service'
+import { cancelTaskGeneration } from '../src/services/fulfillment-generation.service'
+import { confirmReturn } from '../src/services/return-obligation.service'
 import type { FulfillmentTaskStatus } from '@delivery/shared'
 
 beforeAll(migrateTestDb)
@@ -16,6 +17,7 @@ afterAll(closeTestDb)
 let storeId: string
 let customerId: string
 let driverId: string
+let ownerId: string
 
 beforeEach(async () => {
   const store = await createActiveStoreTestFixture({
@@ -24,6 +26,7 @@ beforeEach(async () => {
     owner: { name: 'Dono', email: `owner-${crypto.randomUUID()}@t.local` },
   })
   storeId = store.id
+  ownerId = store.ownerUserId
   customerId = (await createVerifiedTestUser({ name: 'Cliente', email: `c-${crypto.randomUUID()}@t.local`, role: 'CUSTOMER' })).id
   driverId = (await createVerifiedTestUser({ name: 'Entregador', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })).id
 })
@@ -49,16 +52,34 @@ async function makeJob(status: 'PENDING' | 'ASSIGNED' | 'IN_ROUTE' = 'ASSIGNED')
 async function assign(jobId: string, taskIds: string[], withAssignment: boolean) {
   for (const [i, taskId] of taskIds.entries()) await testDb.insert(deliveryJobTasks).values({ jobId, taskId, routeSequence: i })
   if (withAssignment) {
-    const [a] = await testDb.insert(deliveryAssignments).values({ jobId, driverUserId: driverId, status: 'ACTIVE', assignmentMode: 'GENERAL_POOL' }).returning()
+    const [a] = await testDb.insert(deliveryAssignments).values({
+      jobId,
+      driverUserId: driverId,
+      status: 'ACTIVE',
+      assignmentMode: 'GENERAL_POOL',
+      pickupConfirmationModeSnapshot: 'NONE',
+    }).returning()
+    await testDb.insert(deliveryAssignmentTasks).values(
+      taskIds.map((taskId) => ({ assignmentId: a!.id, taskId, payCents: 500 })),
+    )
     return a!.id
   }
   return null
 }
-const cancel = (orderId: string) => testDb.transaction((tx) => cancelOrderFulfillment(tx, orderId, new Date()))
+const cancel = async (orderId: string) => testDb.transaction(async (tx) => {
+  const tasks = await tx.select({ id: fulfillmentTasks.id }).from(fulfillmentTasks).where(eq(fulfillmentTasks.orderId, orderId))
+  const results = []
+  for (const task of tasks) results.push(await cancelTaskGeneration(tx, { taskId: task.id, now: new Date() }))
+  return {
+    cancelledTasks: results.filter((result) => result.cancelled).length,
+    returnsOpened: results.filter((result) => result.returnRequired).length,
+    cancelledJobs: results.filter((result) => result.jobCancelled).length,
+  }
+})
 const jobStatus = async (id: string) => (await testDb.select({ s: deliveryJobs.status }).from(deliveryJobs).where(eq(deliveryJobs.id, id)))[0]!.s
 const taskStatus = async (id: string) => (await testDb.select({ s: fulfillmentTasks.status }).from(fulfillmentTasks).where(eq(fulfillmentTasks.id, id)))[0]!.s
 
-describe('cancelOrderFulfillment', () => {
+describe('cancelTaskGeneration', () => {
   it('cancels a not-yet-picked-up task with no return, and cancels its emptied job + assignment', async () => {
     const orderId = await makeOrder()
     const taskId = await makeTask(orderId, 'READY')
@@ -74,16 +95,24 @@ describe('cancelOrderFulfillment', () => {
     expect(returns).toHaveLength(0)
   })
 
-  it('opens a return for a task already in custody (ACTIVE), then cancels it', async () => {
+  it('keeps custody open until Store receipt, then applies CANCELLED', async () => {
     const orderId = await makeOrder()
     const taskId = await makeTask(orderId, 'ACTIVE')
     const jobId = await makeJob('IN_ROUTE')
     await assign(jobId, [taskId], true)
     const res = await cancel(orderId)
-    expect(res).toMatchObject({ cancelledTasks: 1, returnsOpened: 1 })
-    expect(await taskStatus(taskId)).toBe('CANCELLED')
+    expect(res).toMatchObject({ cancelledTasks: 0, returnsOpened: 1 })
+    expect(await taskStatus(taskId)).toBe('AWAITING_RETURN')
     const [ret] = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
-    expect(ret).toMatchObject({ status: 'OPEN', reason: 'ORDER_CANCELLED', driverUserId: driverId })
+    expect(ret).toMatchObject({
+      status: 'OPEN',
+      reason: 'ORDER_CANCELLED',
+      postReturnTaskStatus: 'CANCELLED',
+      compensationPolicy: 'STANDARD',
+      driverUserId: driverId,
+    })
+    await confirmReturn(testDb, storeId, ret!.id, ownerId, new Date())
+    expect(await taskStatus(taskId)).toBe('CANCELLED')
   })
 
   it('leaves a batch job running when another order still has an active task', async () => {

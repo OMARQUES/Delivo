@@ -14,7 +14,7 @@ import { getPlatformSettings, resolveIncidentSettings } from './platform-setting
 import { revokeAssignmentConversations } from './order-communication.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
 import { closeAssignment, deliveryAssignmentsActiveForJob } from './delivery-assignment.service'
-import { createTaskReturnObligation } from './return-obligation.service'
+import { openTaskReturn } from './fulfillment-generation.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 8 (part B): assignment interruptions.
@@ -118,13 +118,13 @@ export async function reportDriverCannotContinue(
 
     if (mode === 'STORE_RETURN') {
       for (const taskId of taskIds) {
-        await tx.update(fulfillmentTasks).set({ status: 'AWAITING_RETURN' }).where(and(eq(fulfillmentTasks.id, taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
-        await createTaskReturnObligation(tx, { taskId, assignmentId: assignment.id, reason: 'DELIVERY_FAILED', now: input.now, zeroPay: true })
+        await openTaskReturn(tx, {
+          taskId,
+          assignmentId: assignment.id,
+          reason: 'DRIVER_INTERRUPTED',
+          now: input.now,
+        })
       }
-      await closeAssignment(tx, assignment.id, 'FAILED', 'DRIVER_CANNOT_CONTINUE')
-      await revokeAssignmentConversations(tx, assignment.id, 'DRIVER_CANNOT_CONTINUE', input.now)
-      await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: input.now }).where(and(eq(deliveryJobs.id, input.jobId), eq(deliveryJobs.status, 'IN_ROUTE')))
-      await closeFulfillmentIncident(tx, incident.id, { outcome: 'RETURNED' })
       return { incidentId: incident.id, recoveryMode: mode }
     }
 

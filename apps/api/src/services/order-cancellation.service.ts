@@ -1,16 +1,27 @@
-import { and, eq } from 'drizzle-orm'
+import { and, asc, eq, isNull } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
-import { deliveryBatches, orders, paymentOperations, payments, stores } from '../db/schema'
+import {
+  deliveryBatches,
+  fulfillmentTasks,
+  orders,
+  paymentOperations,
+  payments,
+  returnObligations,
+  stores,
+} from '../db/schema'
 import { CANCELLATION_CODES, canTransition, type CancellationCode } from '@delivery/shared/constants'
 import { OrderError } from './order.service'
 import { addEvent } from './order-events'
 import { expirePendingAmendment } from './amendment.service'
 import { enqueueOrderPaymentDisposition } from './payment.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
-import { resolveCancelledDriverDisposition } from './driver-cancellation-disposition.service'
-import { cancelOrderFulfillment } from './fulfillment-task.service'
+import { cancelTaskGeneration } from './fulfillment-generation.service'
 import { markOrderConversationsTerminal } from './order-communication.service'
-import { enqueueDriverOfferInvalidation, enqueueOrderPushEvent } from '../push/enqueue.service'
+import {
+  enqueueDriverOfferInvalidation,
+  enqueueDriverPushEvent,
+  enqueueOrderPushEvent,
+} from '../push/enqueue.service'
 
 export type CancellationActor =
   | { role: 'CUSTOMER'; id: string }
@@ -55,7 +66,7 @@ function reasonText(code: CancellationCode): string {
 
 async function recipients(tx: DbTransaction, order: typeof orders.$inferSelect) {
   const [store] = await tx.select({ ownerUserId: stores.ownerUserId }).from(stores).where(eq(stores.id, order.storeId)).limit(1)
-  return { storeOwnerId: store?.ownerUserId ?? '', driverId: order.driverId }
+  return { storeOwnerId: store?.ownerUserId ?? '', driverId: null }
 }
 
 function validateCustomerPolicy(order: typeof orders.$inferSelect, input: CancelOrderInput) {
@@ -99,27 +110,39 @@ async function cancelWithCanonicalLocks(
         .where(and(eq(paymentOperations.paymentId, payment.id), eq(paymentOperations.type, 'CANCEL')))
         .orderBy(paymentOperations.createdAt).limit(1)
       : []
+    const [openReturn] = await tx
+      .select({ driverUserId: returnObligations.driverUserId })
+      .from(returnObligations)
+      .where(and(eq(returnObligations.orderId, order.id), isNull(returnObligations.closedAt)))
+      .limit(1)
     return {
       order, changed: false, operationId: operation?.id ?? null, detachedDriverId: null,
-      returnRequired: Boolean(order.returnPendingAt && !order.returnedAt), pushOutboxIds: [],
-      notificationRecipients: recipient,
+      returnRequired: Boolean(openReturn), pushOutboxIds: [],
+      notificationRecipients: { ...recipient, driverId: openReturn?.driverUserId ?? null },
     }
   }
   if (input.actor.role === 'CUSTOMER' && input.expectedPolicy === 'CUSTOMER_DIRECT') validateCustomerPolicy(order, input)
   if (!canTransition(order.status, 'CANCELLED')) throw new OrderError('Pedido não pode ser cancelado', 409)
   if (input.expectedPolicy === 'SYSTEM_TIMEOUT' && order.status !== 'PENDING') throw new OrderError('Pedido já não aguarda aceite', 409)
 
-  const driverDisposition = await resolveCancelledDriverDisposition(tx, order, input.now)
   const [cancelled] = await tx.update(orders).set({
     status: 'CANCELLED', cancellationCode: input.reasonCode, cancelledAt: input.now,
     cancelReason: reasonText(input.reasonCode), batchId: null, cancelRequestedAt: null,
     cancelRequestNote: null, updatedAt: input.now,
   }).where(and(eq(orders.id, order.id), eq(orders.status, order.status))).returning()
   if (!cancelled) throw new OrderError('Pedido mudou de estado — recarregue', 409)
-  // OPS-EXCEPTIONS-01: cancelling the order cancels its fulfillment — no-custody tasks are
-  // cancelled, a task still under custody gets a return obligation, emptied jobs close their
-  // assignment, and any live pickup challenge is spent. A batch job serving other orders survives.
-  await cancelOrderFulfillment(tx, order.id, input.now)
+  const taskIds = await tx
+    .select({ id: fulfillmentTasks.id })
+    .from(fulfillmentTasks)
+    .where(eq(fulfillmentTasks.orderId, order.id))
+    .orderBy(asc(fulfillmentTasks.id))
+  const affectedDrivers = new Set<string>()
+  let returnRequired = false
+  for (const task of taskIds) {
+    const result = await cancelTaskGeneration(tx, { taskId: task.id, now: input.now })
+    if (result.driverUserId) affectedDrivers.add(result.driverUserId)
+    returnRequired ||= result.returnRequired
+  }
   // FLOW-COMMS-01: cancellation is terminal — retain the final Driver read-only, freeze channels.
   await markOrderConversationsTerminal(tx, order.id, input.now)
   const occurrenceId = await addEvent(tx, order.id, 'CANCELLED', input.actor.role, input.actor.id, input.reasonCode)
@@ -135,8 +158,20 @@ async function cancelWithCanonicalLocks(
   const pushOutboxIds = await enqueueOrderPushEvent(tx, {
     kind: 'ORDER_CANCELLED', occurrenceId, orderId: order.id, audiences,
     actorUserId: input.actor.id, reasonCode: input.reasonCode,
-    requiresReturn: driverDisposition.returnRequired,
+    requiresReturn: returnRequired,
   })
+  for (const driverUserId of affectedDrivers) {
+    pushOutboxIds.push(...await enqueueDriverPushEvent(tx, {
+      kind: 'ORDER_CANCELLED',
+      occurrenceId,
+      driverUserId,
+      referenceKind: 'ORDER',
+      referenceId: order.id,
+      orderId: order.id,
+      reasonCode: input.reasonCode,
+      requiresReturn: returnRequired,
+    }))
+  }
   pushOutboxIds.push(...await enqueueDriverOfferInvalidation(tx, {
     occurrenceId: `${occurrenceId}:offer-cancelled`, referenceKind: 'ORDER', referenceId: order.id,
     orderId: order.id, reasonCode: 'ORDER_CANCELLED',
@@ -145,8 +180,13 @@ async function cancelWithCanonicalLocks(
   const disposition = await enqueueOrderPaymentDisposition(tx, order.id, input.now)
   return {
     order: cancelled, changed: true, operationId: disposition.operationId,
-    detachedDriverId: driverDisposition.detachedDriverId, returnRequired: driverDisposition.returnRequired,
-    pushOutboxIds, notificationRecipients: recipient,
+    detachedDriverId: affectedDrivers.values().next().value ?? null,
+    returnRequired,
+    pushOutboxIds,
+    notificationRecipients: {
+      ...recipient,
+      driverId: affectedDrivers.values().next().value ?? null,
+    },
   }
 }
 

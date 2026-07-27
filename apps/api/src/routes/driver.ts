@@ -15,7 +15,8 @@ import { listDriverActiveOperations } from '../services/driver-operations-view.s
 import { CustodyHandoffError, completeCustomerReceipt, driverCollectJob, driverConsumeJobPickupQr, getJobPickupProof } from '../services/custody-handoff.service'
 import { failDeliveryAttempt, reportDeliveryAttempt, reportUnsafeDelivery, resumeDeliveryAttempt } from '../services/fulfillment-delivery-attempt.service'
 import { reportDriverCannotContinue } from '../services/assignment-interruption.service'
-import { ReturnObligationError, driverDeclareReturn } from '../services/return-obligation.service'
+import { driverDeclareReturn } from '../services/return-obligation.service'
+import { FulfillmentGenerationError } from '../services/fulfillment-generation.service'
 import { rescueSourceUnavailable, transferSourceCustody } from '../services/rescue.service'
 import { reportTaskCargoDamage } from '../services/cargo-damage.service'
 import { AddressChangeError, driverDecideAddressChange } from '../services/fulfillment-address-change.service'
@@ -70,7 +71,7 @@ function rethrow(e: unknown): never {
   if (e instanceof JobError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })
-  if (e instanceof ReturnObligationError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof FulfillmentGenerationError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof AssignmentError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof AddressChangeError) throw new HTTPException(e.status, { message: e.message })
   throw e

@@ -1,61 +1,28 @@
 import { and, eq, isNull } from 'drizzle-orm'
-import { canTransitionDeliveryJob, type DamageCategory } from '@delivery/shared'
-import type { Db, DbTransaction } from '../db/client'
+import type { DamageCategory } from '@delivery/shared'
+import type { Db } from '../db/client'
 import {
   deliveryAssignments,
   deliveryJobTasks,
-  deliveryJobs,
   fulfillmentIncidents,
   fulfillmentTaskItems,
   fulfillmentTasks,
   incidentCargoDamage,
+  returnObligations,
 } from '../db/schema'
 import { IncidentError } from './incident.service'
-import { closeAssignment } from './delivery-assignment.service'
-import { syncOrderStatusFromTasks } from './order-progress.service'
-import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
+import { openFulfillmentIncident } from './fulfillment-incident.service'
 import { createRemedyFulfillmentTask } from './fulfillment-task.service'
-import { createTaskReturnObligation } from './return-obligation.service'
+import { openTaskReturn, waiveDamagedCargoReturn } from './fulfillment-generation.service'
 import { recordItemRefund } from './finance.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 7: cargo damage in transit (GOODS_DAMAGED_IN_TRANSIT).
  *
- * A damage report takes the whole current task out of the deliverable set immediately (task ->
- * FAILED) and opens an INTERNAL incident the customer never sees. The Store then resolves it:
- * a normal REPLACEMENT task (which may start before the damaged goods come back), a Store-funded
- * REFUND, or a WAIVE. Custody of the damaged goods is settled separately by a return obligation
- * (never a WAIVE); there is no automatic Driver debit.
+ * A damage report opens an INTERNAL incident and a zero-pay return while the Store decides.
+ * The commercial order remains generically in progress. Physical waiver is restricted to this
+ * damage obligation; no Driver debit is created.
  */
-
-/** The driver reports the current task's cargo as damaged; the task leaves the deliverable set. */
-
-/**
- * End a task's live membership and, when its job has nothing left to carry, close the job and its
- * assignment. Used when a task leaves the deliverable set without being delivered.
- */
-async function releaseGenerationForTask(
-  tx: DbTransaction,
-  taskId: string,
-  jobId: string,
-  assignmentId: string,
-  reason: string,
-  now: Date,
-): Promise<void> {
-  await tx.update(deliveryJobTasks).set({ endedAt: now })
-    .where(and(eq(deliveryJobTasks.jobId, jobId), eq(deliveryJobTasks.taskId, taskId), isNull(deliveryJobTasks.endedAt)))
-  const [remaining] = await tx.select({ id: deliveryJobTasks.id }).from(deliveryJobTasks)
-    .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt))).limit(1)
-  if (remaining) return
-  const [job] = await tx.select({ status: deliveryJobs.status }).from(deliveryJobs).where(eq(deliveryJobs.id, jobId)).limit(1)
-  if (job && canTransitionDeliveryJob(job.status, 'FAILED')) {
-    await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: now })
-      .where(and(eq(deliveryJobs.id, jobId), eq(deliveryJobs.status, job.status)))
-  }
-  const [live] = await tx.select({ id: deliveryAssignments.id }).from(deliveryAssignments)
-    .where(and(eq(deliveryAssignments.id, assignmentId), eq(deliveryAssignments.status, 'ACTIVE'))).limit(1)
-  if (live) await closeAssignment(tx, assignmentId, 'FAILED', reason)
-}
 
 export async function reportTaskCargoDamage(
   db: Db,
@@ -84,16 +51,13 @@ export async function reportTaskCargoDamage(
     await tx.insert(incidentCargoDamage).values({
       incidentId: incident.id, taskId: input.taskId, damageCategory: input.damageCategory ?? null,
     })
-    // Out of the deliverable set, but NOT terminal: the goods are damaged and still in the
-    // Driver's custody, and the Store has not decided yet. AWAITING_RETURN keeps the order
-    // FULFILLING (the customer must not read "Entrega não realizada" before any decision); the
-    // task only becomes FAILED when the return closes, or is superseded by a replacement task.
-    await tx.update(fulfillmentTasks).set({ status: 'AWAITING_RETURN' })
-      .where(and(eq(fulfillmentTasks.id, input.taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
-    // This Driver is no longer delivering it, so the generation must close with the task —
-    // otherwise the job stays IN_ROUTE and the assignment ACTIVE forever.
-    await releaseGenerationForTask(tx, input.taskId, membership.jobId, assignment.id, 'CARGO_DAMAGED', input.now)
-    await syncOrderStatusFromTasks(tx, task.orderId)
+    await openTaskReturn(tx, {
+      taskId: input.taskId,
+      assignmentId: assignment.id,
+      reason: 'CARGO_DAMAGED',
+      damageWaiverAllowed: true,
+      now: input.now,
+    })
     return { incidentId: incident.id }
   })
 }
@@ -111,7 +75,13 @@ async function loadDamagedManifest(tx: Parameters<Parameters<Db['transaction']>[
 /** Store resolves a cargo-damage incident: a replacement task, a refund, or a waive. */
 export async function storeResolveTaskCargoDamage(
   db: Db,
-  input: { incidentId: string; storeId: string; resolution: 'REPLACEMENT' | 'REFUND' | 'WAIVED'; now: Date },
+  input: {
+    incidentId: string
+    storeId: string
+    actorUserId: string
+    resolution: 'REPLACEMENT' | 'REFUND' | 'WAIVED'
+    now: Date
+  },
 ): Promise<{ replacementTaskId: string | null; refundCents: number }> {
   return db.transaction(async (tx) => {
     const [incident] = await tx.select().from(fulfillmentIncidents)
@@ -141,16 +111,26 @@ export async function storeResolveTaskCargoDamage(
       await recordItemRefund(tx, { incidentId: incident.id, orderId: incident.orderId, storeId: incident.storeId, amountCents: refundCents, taskId: damagedTaskId })
     }
 
-    // Damaged goods still with the Driver come back via a return obligation, except on a waive.
-    if (input.resolution !== 'WAIVED' && incident.affectedAssignmentId) {
-      await createTaskReturnObligation(tx, { taskId: damagedTaskId, assignmentId: incident.affectedAssignmentId, reason: 'DELIVERY_FAILED', now: input.now })
+    if (input.resolution === 'WAIVED') {
+      const [obligation] = await tx
+        .select({ id: returnObligations.id })
+        .from(returnObligations)
+        .where(and(
+          eq(returnObligations.taskId, damagedTaskId),
+          isNull(returnObligations.closedAt),
+        ))
+        .limit(1)
+      if (!obligation) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Devolução da avaria ausente', 409)
+      await waiveDamagedCargoReturn(tx, {
+        obligationId: obligation.id,
+        actor: { role: 'STORE', userId: input.actorUserId, storeId: input.storeId },
+        now: input.now,
+      })
     }
 
     await tx.update(incidentCargoDamage)
       .set({ resolution: input.resolution, refundCents: input.resolution === 'REFUND' ? refundCents : null })
       .where(eq(incidentCargoDamage.incidentId, incident.id))
-    const outcome = input.resolution === 'REPLACEMENT' ? 'REDELIVERED' : input.resolution === 'REFUND' ? 'REFUND_ISSUED' : 'NO_REFUND'
-    await closeFulfillmentIncident(tx, incident.id, { outcome })
     return { replacementTaskId, refundCents }
   })
 }

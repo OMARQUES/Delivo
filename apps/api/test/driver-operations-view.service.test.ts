@@ -89,8 +89,21 @@ describe('listDriverActiveOperations', () => {
   it('lists the driver open return obligations', async () => {
     const t = await activeTask('ACTIVE')
     await testDb.insert(returnObligations).values({
-      taskId: t.taskId, orderId: t.orderId, storeId, driverUserId: driverId, status: 'OPEN',
-      totalPayCents: 300, businessKey: `ret:${t.taskId}`,
+      taskId: t.taskId,
+      orderId: t.orderId,
+      storeId,
+      driverUserId: driverId,
+      assignmentId: t.assignmentId,
+      status: 'OPEN',
+      reason: 'CUSTOMER_UNAVAILABLE',
+      postReturnTaskStatus: 'FAILED',
+      compensationPolicy: 'STANDARD',
+      compensationMode: 'GENERAL_POOL',
+      basePayCents: 300,
+      bonusPercent: 0,
+      bonusCents: 0,
+      totalPayCents: 300,
+      businessKey: `ret:${t.taskId}`,
     })
     const ops = await listDriverActiveOperations(testDb, driverId)
     expect(ops.returns).toHaveLength(1)

@@ -4,14 +4,13 @@ import {
   customerAddresses,
   deliveryAssignmentTasks,
   deliveryJobTasks,
-  deliveryJobs,
   fulfillmentAddressChangeRequests,
   fulfillmentAddressChangeTasks,
   fulfillmentTasks,
   orders,
 } from '../db/schema'
 import { closeAssignment, deliveryAssignmentsActiveForJob } from './delivery-assignment.service'
-import { createTaskReturnObligation } from './return-obligation.service'
+import { openTaskReturn } from './fulfillment-generation.service'
 
 /**
  * OPS-EXCEPTIONS-01 phase 9: delayed address change, scoped per task + assignment generation.
@@ -142,14 +141,16 @@ export async function driverDecideAddressChange(
       return
     }
 
-    // Refuse: pre-custody release + re-dispatch to the new address; post-custody zero-pay return.
+    // Refuse: pre-custody release + re-dispatch; post-custody uses the standard return policy.
     await tx.update(fulfillmentAddressChangeTasks).set({ status: 'REFUSED', decidedByDriverId: input.driverUserId, decidedAt: input.now })
       .where(eq(fulfillmentAddressChangeTasks.id, proposal.id))
     if (task.status === 'ACTIVE') {
-      await tx.update(fulfillmentTasks).set({ status: 'AWAITING_RETURN' }).where(and(eq(fulfillmentTasks.id, proposal.taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
-      await createTaskReturnObligation(tx, { taskId: proposal.taskId, assignmentId: assignment.id, reason: 'DELIVERY_FAILED', now: input.now, zeroPay: true })
-      await closeAssignment(tx, assignment.id, 'FAILED', 'ADDRESS_CHANGE_REFUSED')
-      await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: input.now }).where(and(eq(deliveryJobs.id, membership!.jobId), eq(deliveryJobs.status, 'IN_ROUTE')))
+      await openTaskReturn(tx, {
+        taskId: proposal.taskId,
+        assignmentId: assignment.id,
+        reason: 'ADDRESS_CHANGE_REFUSED',
+        now: input.now,
+      })
     } else {
       // Pre-custody: the destination becomes the new address and the job returns to dispatch.
       await tx.update(fulfillmentTasks).set({

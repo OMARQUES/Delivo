@@ -214,7 +214,21 @@ describe('shift start/end guards', () => {
     // Close the assignment but leave an open return tied to it → still blocked.
     await testDb.update(deliveryAssignments).set({ status: 'COMPLETED', closedAt: new Date() }).where(eq(deliveryAssignments.id, assignmentId))
     await testDb.insert(returnObligations).values({
-      taskId, orderId, storeId, driverUserId: shiftDriver, assignmentId, status: 'OPEN', businessKey: crypto.randomUUID(),
+      taskId,
+      orderId,
+      storeId,
+      driverUserId: shiftDriver,
+      assignmentId,
+      status: 'OPEN',
+      reason: 'DRIVER_INTERRUPTED',
+      postReturnTaskStatus: 'READY',
+      compensationPolicy: 'ZERO',
+      compensationMode: 'SHIFT',
+      basePayCents: 0,
+      bonusPercent: 0,
+      bonusCents: 0,
+      totalPayCents: 0,
+      businessKey: crypto.randomUUID(),
     })
     await expect(testDb.transaction((tx) => assertCanEndShift(tx, shift.id))).rejects.toThrow()
   })

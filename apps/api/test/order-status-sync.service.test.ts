@@ -120,12 +120,31 @@ describe('closing a return settles the task and the commercial status', () => {
     const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'FAILED', target: 'GENERAL', closedAt: new Date() }).returning()
     await testDb.insert(deliveryJobTasks).values({ jobId: job!.id, taskId, endedAt: new Date() })
     const [assignment] = await testDb.insert(deliveryAssignments).values({
-      jobId: job!.id, driverUserId: driverId, status: 'FAILED', assignmentMode: 'GENERAL_POOL', closedAt: new Date(),
+      jobId: job!.id,
+      driverUserId: driverId,
+      status: 'FAILED',
+      assignmentMode: 'GENERAL_POOL',
+      pickupConfirmationModeSnapshot: 'NONE',
+      closedAt: new Date(),
     }).returning()
     await testDb.insert(deliveryAssignmentTasks).values({ assignmentId: assignment!.id, taskId, payCents: 0 })
     const [ob] = await testDb.insert(returnObligations).values({
-      taskId, orderId, storeId, driverUserId: driverId, status: 'AWAITING_CONFIRMATION',
-      businessKey: `ret:${taskId}`, driverReturnedAt: new Date(),
+      taskId,
+      orderId,
+      storeId,
+      driverUserId: driverId,
+      assignmentId: assignment!.id,
+      status: 'AWAITING_CONFIRMATION',
+      reason: 'CUSTOMER_UNAVAILABLE',
+      postReturnTaskStatus: 'FAILED',
+      compensationPolicy: 'STANDARD',
+      compensationMode: 'GENERAL_POOL',
+      basePayCents: 0,
+      bonusPercent: 0,
+      bonusCents: 0,
+      totalPayCents: 0,
+      businessKey: `ret:${taskId}`,
+      driverReturnedAt: new Date(),
     }).returning()
     return { orderId, taskId, obligationId: ob!.id }
   }
@@ -139,11 +158,12 @@ describe('closing a return settles the task and the commercial status', () => {
     expect(await statusOf(orderId)).toBe('NOT_FULFILLED')
   })
 
-  it('waive settles the same way', async () => {
+  it('does not let a standard failed-attempt return bypass physical receipt', async () => {
     const { orderId, taskId, obligationId } = await awaitingReturn()
-    await waiveReturn(testDb, storeId, obligationId, customerId, new Date())
+    await expect(waiveReturn(testDb, storeId, obligationId, customerId, new Date()))
+      .rejects.toMatchObject({ status: 409 })
     const [task] = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId))
-    expect(task!.status).toBe('FAILED')
-    expect(await statusOf(orderId)).toBe('NOT_FULFILLED')
+    expect(task!.status).toBe('AWAITING_RETURN')
+    expect(await statusOf(orderId)).toBe('READY')
   })
 })

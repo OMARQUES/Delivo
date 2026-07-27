@@ -2838,6 +2838,26 @@ Focused API evidence is **89/89**, Web communication **5/5**, Driver communicati
 API/Web/Driver typechecks and `git diff --check` pass. Branch-local migration `0065` will
 be folded into consolidated `0052`; remaining legacy readers of `orders.driver_id` are
 owned by later return/cancellation/UI/cutover steps and prevent marking either task done.
+**Correction progress — canonical returns and cancellation (2026-07-26):**
+return obligations now freeze the assignment/Driver, closed reason, post-return task state,
+`STANDARD`/`ZERO` policy, assignment mode, base/bonus/total pay and the explicit damage-waiver
+capability. Composite FKs bind every obligation to the same task/order/Store and
+assignment/task/Driver aggregate. The generation kernel alone opens, declares, confirms or
+waives the return, ends the membership and empty job/assignment, derives commercial progress,
+and writes the conserved Store/Driver ledger pair exactly once on Store confirmation. An
+in-custody cancellation remains `AWAITING_RETURN` until receipt and then applies its frozen
+`CANCELLED` state; cancelling one task cannot terminate a shared multi-order job. A cancellation
+that overtakes another open return closes that immutable obligation and creates one canonical
+cancellation obligation instead of mutating its frozen intent. The duplicate
+`orders.driver_id` cancellation disposition and the unmounted order-scoped delivery-attempt
+engine were deleted; active incident, address-change, interruption and cargo-damage callers now
+open returns through the same kernel with the approved compensation matrix. Physical waiver is
+DB- and service-restricted to zero-pay cargo damage. Focused evidence: Shared **292/292**;
+return/cancellation **14/14**; affected generation/schema/finance/Store/Driver/cargo suites
+**70/70**; API typecheck passes. Branch-local migrations `0066`–`0067` are reset-only deltas and
+must be folded into consolidated `0052`; legacy order-scoped return routes and remaining old
+commercial-state readers are still owned by the destructive cutover and keep the task
+`IN_PROGRESS`.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

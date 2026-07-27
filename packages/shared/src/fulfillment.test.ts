@@ -34,6 +34,7 @@ import type {
   DeliveryAssignmentStatus,
   ReturnObligationStatus,
 } from './fulfillment'
+import { POST_RETURN_TASK_STATUSES, RETURN_COMPENSATION_POLICIES } from './return'
 
 describe('fulfillment enums', () => {
   it('exposes the unified core taxonomies', () => {
@@ -218,6 +219,13 @@ describe('supporting taxonomies', () => {
       'AWAITING_CONFIRMATION',
       'CONFIRMED',
       'WAIVED',
+      'CANCELLED',
+    ])
+    expect(RETURN_COMPENSATION_POLICIES).toEqual(['STANDARD', 'ZERO'])
+    expect(POST_RETURN_TASK_STATUSES).toEqual([
+      'READY',
+      'AWAITING_RESOLUTION',
+      'FAILED',
       'CANCELLED',
     ])
     expect(WORKFLOW_DEADLINE_STATUSES).toEqual(['PENDING', 'DONE', 'CANCELLED'])

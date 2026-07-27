@@ -149,7 +149,33 @@ describe('invariant: one active assignment per job', () => {
 describe('invariant: one open return per task', () => {
   it('rejects a second open obligation and allows a new one after confirmation', async () => {
     const task = await createTask()
-    const base = { taskId: task.id, orderId, storeId, driverUserId: driverId }
+    const job = await createJob()
+    const [assignment] = await testDb.insert(deliveryAssignments).values({
+      jobId: job.id,
+      driverUserId: driverId,
+      assignmentMode: 'GENERAL_POOL',
+      pickupConfirmationModeSnapshot: 'NONE',
+    }).returning()
+    await testDb.insert(deliveryAssignmentTasks).values({
+      assignmentId: assignment!.id,
+      taskId: task.id,
+      payCents: 500,
+    })
+    const base = {
+      taskId: task.id,
+      orderId,
+      storeId,
+      driverUserId: driverId,
+      assignmentId: assignment!.id,
+      reason: 'CUSTOMER_UNAVAILABLE' as const,
+      postReturnTaskStatus: 'FAILED' as const,
+      compensationPolicy: 'STANDARD' as const,
+      compensationMode: 'GENERAL_POOL' as const,
+      basePayCents: 500,
+      bonusPercent: 0,
+      bonusCents: 0,
+      totalPayCents: 500,
+    }
     await testDb.insert(returnObligations).values({ ...base, businessKey: crypto.randomUUID() })
     await expect(testDb.insert(returnObligations).values({ ...base, businessKey: crypto.randomUUID() })).rejects.toThrow()
     // Open obligation must not carry closedAt (coherence check).
@@ -157,7 +183,12 @@ describe('invariant: one open return per task', () => {
     await expect(testDb.update(returnObligations).set({ closedAt: new Date() }).where(eq(returnObligations.id, open!.id)))
       .rejects.toThrow()
     await testDb.update(returnObligations)
-      .set({ status: 'CONFIRMED', closedAt: new Date() })
+      .set({
+        status: 'CONFIRMED',
+        confirmedByUserId: driverId,
+        confirmedAt: new Date(),
+        closedAt: new Date(),
+      })
       .where(eq(returnObligations.id, open!.id))
     await expect(testDb.insert(returnObligations).values({ ...base, businessKey: crypto.randomUUID() })).resolves.toBeTruthy()
   })

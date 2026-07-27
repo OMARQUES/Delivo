@@ -24,7 +24,8 @@ import { getStoreFulfillment } from '../services/store-fulfillment-view.service'
 import { storeDispatchTasks, storeWithdrawJob } from '../services/store-dispatch.service'
 import { JobError } from '../services/delivery-job.service'
 import { CustodyHandoffError, completeCustomerReceipt, confirmJobPickup, getJobPickupProof } from '../services/custody-handoff.service'
-import { ReturnObligationError, confirmReturn, waiveReturn } from '../services/return-obligation.service'
+import { confirmReturn, waiveReturn } from '../services/return-obligation.service'
+import { FulfillmentGenerationError } from '../services/fulfillment-generation.service'
 import { IncidentError } from '../services/incident.service'
 import { storeResolveTaskCargoDamage } from '../services/cargo-damage.service'
 import { storeDecideTaskClaim } from '../services/fulfillment-item-claim.service'
@@ -44,7 +45,7 @@ function rethrow(e: unknown): never {
   if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof JobError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof ReturnObligationError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof FulfillmentGenerationError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })
   throw e
 }
@@ -313,7 +314,11 @@ storeOrderRoutes.openapi(createRoute({
   request: { params: IdParam, body: { content: { 'application/json': { schema: z.object({ resolution: z.enum(['REPLACEMENT', 'REFUND', 'WAIVED']) }) } } } },
   responses: { 200: { description: 'Avaria resolvida', content: { 'application/json': { schema: PickupOut } } } },
 }), async (c) => c.json(await storeResolveTaskCargoDamage(c.get('db'), {
-  incidentId: c.req.valid('param').id, storeId: requireStoreId(c), resolution: c.req.valid('json').resolution, now: new Date(),
+  incidentId: c.req.valid('param').id,
+  storeId: requireStoreId(c),
+  actorUserId: c.get('auth')!.sub,
+  resolution: c.req.valid('json').resolution,
+  now: new Date(),
 }).catch(rethrow), 200))
 
 storeOrderRoutes.openapi(createRoute({

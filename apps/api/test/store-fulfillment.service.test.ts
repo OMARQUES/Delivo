@@ -75,9 +75,49 @@ describe('getStoreFulfillment', () => {
 
   it('lists open returns and open incidents for the store', async () => {
     const t = await task('ACTIVE')
+    await testDb.update(fulfillmentTasks)
+      .set({ status: 'AWAITING_RETURN' })
+      .where(eq(fulfillmentTasks.id, t.taskId))
+    const [job] = await testDb.insert(deliveryJobs).values({
+      storeId,
+      status: 'FAILED',
+      closedAt: new Date(),
+    }).returning()
+    await testDb.insert(deliveryJobTasks).values({
+      jobId: job!.id,
+      taskId: t.taskId,
+      endedAt: new Date(),
+    })
+    const [assignment] = await testDb.insert(deliveryAssignments).values({
+      jobId: job!.id,
+      driverUserId: driverId,
+      status: 'FAILED',
+      closedAt: new Date(),
+      assignmentMode: 'GENERAL_POOL',
+      pickupConfirmationModeSnapshot: 'NONE',
+    }).returning()
+    await testDb.insert(deliveryAssignmentTasks).values({
+      assignmentId: assignment!.id,
+      taskId: t.taskId,
+      payCents: 300,
+    })
     await testDb.insert(returnObligations).values({
-      taskId: t.taskId, orderId: t.orderId, storeId, driverUserId: driverId, status: 'AWAITING_CONFIRMATION',
-      totalPayCents: 300, businessKey: `ret:${t.taskId}`, driverReturnedAt: new Date(),
+      taskId: t.taskId,
+      orderId: t.orderId,
+      storeId,
+      driverUserId: driverId,
+      assignmentId: assignment!.id,
+      status: 'AWAITING_CONFIRMATION',
+      reason: 'CUSTOMER_UNAVAILABLE',
+      postReturnTaskStatus: 'FAILED',
+      compensationPolicy: 'STANDARD',
+      compensationMode: 'GENERAL_POOL',
+      basePayCents: 300,
+      bonusPercent: 0,
+      bonusCents: 0,
+      totalPayCents: 300,
+      businessKey: `ret:${t.taskId}`,
+      driverReturnedAt: new Date(),
     })
     await testDb.insert(fulfillmentIncidents).values({
       orderId: t.orderId, affectedTaskId: t.taskId, storeId, customerId, family: 'ITEM_CLAIM',

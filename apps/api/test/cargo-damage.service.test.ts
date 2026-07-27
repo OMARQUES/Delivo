@@ -21,6 +21,7 @@ let driverId: string
 let orderId: string
 let taskId: string
 let assignmentId: string
+let ownerId: string
 
 beforeEach(async () => {
   const store = await createActiveStoreTestFixture({
@@ -29,6 +30,7 @@ beforeEach(async () => {
     owner: { name: 'Dono', email: `owner-${crypto.randomUUID()}@t.local` },
   })
   storeId = store.id
+  ownerId = store.ownerUserId
   customerId = (await createVerifiedTestUser({ name: 'Cliente', email: `c-${crypto.randomUUID()}@t.local`, role: 'CUSTOMER' })).id
   driverId = (await createVerifiedTestUser({ name: 'Entregador', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })).id
   const [order] = await testDb.insert(orders).values({
@@ -46,7 +48,13 @@ beforeEach(async () => {
   await testDb.insert(fulfillmentTaskItems).values({ taskId, orderItemId: item!.id, quantity: 2, nameSnapshot: 'X-Burger', unitValueCents: 1000 })
   const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: 'IN_ROUTE' }).returning()
   await testDb.insert(deliveryJobTasks).values({ jobId: job!.id, taskId })
-  const [assignment] = await testDb.insert(deliveryAssignments).values({ jobId: job!.id, driverUserId: driverId, status: 'ACTIVE', assignmentMode: 'GENERAL_POOL' }).returning()
+  const [assignment] = await testDb.insert(deliveryAssignments).values({
+    jobId: job!.id,
+    driverUserId: driverId,
+    status: 'ACTIVE',
+    assignmentMode: 'GENERAL_POOL',
+    pickupConfirmationModeSnapshot: 'NONE',
+  }).returning()
   assignmentId = assignment!.id
   await testDb.insert(deliveryAssignmentTasks).values({ assignmentId, taskId, payCents: 500 })
 })
@@ -71,14 +79,16 @@ describe('reportTaskCargoDamage', () => {
 describe('storeResolveTaskCargoDamage', () => {
   it('REPLACEMENT creates a normal remedy task; order stays IN_PROGRESS with the remedy as the live delivery', async () => {
     const { incidentId } = await report()
-    const { replacementTaskId } = await storeResolveTaskCargoDamage(testDb, { incidentId, storeId, resolution: 'REPLACEMENT', now: new Date() })
+    const { replacementTaskId } = await storeResolveTaskCargoDamage(testDb, {
+      incidentId, storeId, actorUserId: ownerId, resolution: 'REPLACEMENT', now: new Date(),
+    })
     expect(replacementTaskId).toBeTruthy()
     const [remedy] = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, replacementTaskId!))
     expect(remedy).toMatchObject({ origin: 'REMEDY', status: 'READY', replacesTaskId: taskId })
     const [link] = await testDb.select().from(incidentRemedies).where(eq(incidentRemedies.remedyTaskId, replacementTaskId!))
     expect(link).toMatchObject({ kind: 'REPLACEMENT', replacedTaskId: taskId })
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
-    expect(inc!.outcome).toBe('REDELIVERED')
+    expect(inc).toMatchObject({ outcome: null, closedAt: null })
     // Damaged goods come back via a return obligation.
     const [ret] = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
     expect(ret!.status).toBe('OPEN')
@@ -91,22 +101,27 @@ describe('storeResolveTaskCargoDamage', () => {
 
   it('REFUND issues a Store-funded refund and opens a return', async () => {
     const { incidentId } = await report()
-    const { refundCents } = await storeResolveTaskCargoDamage(testDb, { incidentId, storeId, resolution: 'REFUND', now: new Date() })
+    const { refundCents } = await storeResolveTaskCargoDamage(testDb, {
+      incidentId, storeId, actorUserId: ownerId, resolution: 'REFUND', now: new Date(),
+    })
     expect(refundCents).toBe(2000)
     const refunds = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, orderId))
     expect(refunds.some((r) => r.type === 'STORE_ITEM_REFUND_DEBIT' && r.amountCents === -2000 && r.fundingSource === 'STORE')).toBe(true)
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
-    expect(inc!.outcome).toBe('REFUND_ISSUED')
+    expect(inc).toMatchObject({ outcome: null, closedAt: null })
   })
 
   it('WAIVE closes with no refund and no return', async () => {
     const { incidentId } = await report()
-    await storeResolveTaskCargoDamage(testDb, { incidentId, storeId, resolution: 'WAIVED', now: new Date() })
+    await storeResolveTaskCargoDamage(testDb, {
+      incidentId, storeId, actorUserId: ownerId, resolution: 'WAIVED', now: new Date(),
+    })
     const refunds = await testDb.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, orderId))
     expect(refunds).toHaveLength(0)
     const returns = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
-    expect(returns).toHaveLength(0)
+    expect(returns).toHaveLength(1)
+    expect(returns[0]).toMatchObject({ status: 'WAIVED', totalPayCents: 0 })
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
-    expect(inc!.outcome).toBe('NO_REFUND')
+    expect(inc).toMatchObject({ outcome: null, closedAt: null })
   })
 })

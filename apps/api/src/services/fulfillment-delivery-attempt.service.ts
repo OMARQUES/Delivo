@@ -14,8 +14,7 @@ import { IncidentError } from './incident.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
 import { assertProofAccepted, evaluateLocationProof, persistLocationProof } from './incident-location.service'
 import { scheduleDeadline, cancelDeadline } from './workflow-deadline.service'
-import { syncOrderStatusFromTasks } from './order-progress.service'
-import { createTaskReturnObligation } from './return-obligation.service'
+import { openTaskReturn } from './fulfillment-generation.service'
 import { closeAssignment } from './delivery-assignment.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
 import type { FulfillmentCommandActor } from './fulfillment-command.service'
@@ -63,17 +62,19 @@ async function settleAttemptFail(
   now: Date,
   processingDeadlineId?: string,
 ) {
-  await tx.update(fulfillmentTasks).set({ status: 'AWAITING_RETURN' })
-    .where(and(eq(fulfillmentTasks.id, taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
-  await createTaskReturnObligation(tx, { taskId, assignmentId, reason: 'DELIVERY_FAILED', now })
   const [attempt] = await tx.select().from(incidentDeliveryAttempts).where(eq(incidentDeliveryAttempts.incidentId, incidentId)).limit(1)
+  if (!attempt) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Tentativa incompleta', 409)
+  const reason = attempt.reason === 'REFUSED_PAYMENT'
+    ? 'PAYMENT_REFUSED'
+    : attempt.reason === 'CUSTOMER_UNAVAILABLE' || attempt.reason === 'WRONG_ADDRESS'
+      ? attempt.reason
+      : null
+  if (!reason) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Motivo de tentativa inválido', 409)
+  await openTaskReturn(tx, { taskId, assignmentId, reason, now })
   if (attempt?.contactDeadlineId && attempt.contactDeadlineId !== processingDeadlineId) {
     await cancelDeadline(tx, attempt.contactDeadlineId, now)
   }
   await tx.update(incidentDeliveryAttempts).set({ resolution: 'FAILED', resolvedAt: now }).where(eq(incidentDeliveryAttempts.incidentId, incidentId))
-  await closeFulfillmentIncident(tx, incidentId, { outcome: 'RETURNED' })
-  const [t] = await tx.select({ orderId: fulfillmentTasks.orderId }).from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId)).limit(1)
-  if (t) await syncOrderStatusFromTasks(tx, t.orderId)
 }
 
 export type ReportDeliveryAttemptInput = {
@@ -198,8 +199,13 @@ export async function reportUnsafeDelivery(db: Db, input: { taskId: string; driv
 
     // In custody -> the interrupted driver returns the goods for zero pay; the generation ends.
     if (task.status === 'ACTIVE') {
-      await tx.update(fulfillmentTasks).set({ status: 'AWAITING_RETURN' }).where(and(eq(fulfillmentTasks.id, input.taskId), eq(fulfillmentTasks.status, 'ACTIVE')))
-      await createTaskReturnObligation(tx, { taskId: input.taskId, assignmentId: gen.assignmentId, reason: 'DELIVERY_FAILED', now: input.now, zeroPay: true })
+      await openTaskReturn(tx, {
+        taskId: input.taskId,
+        assignmentId: gen.assignmentId,
+        reason: 'UNSAFE_DELIVERY',
+        now: input.now,
+      })
+      return { incidentId: incident.id }
     }
     await closeAssignment(tx, gen.assignmentId, 'FAILED', 'UNSAFE_DELIVERY')
     await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: input.now }).where(and(eq(deliveryJobs.id, gen.jobId), eq(deliveryJobs.status, 'IN_ROUTE')))

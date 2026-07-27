@@ -4,7 +4,7 @@ import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
 } from './helpers/test-db'
 import {
-  deliveryAssignments, deliveryJobs, fulfillmentTasks, ledgerEntries, orders, returnObligations,
+  deliveryAssignmentTasks, deliveryAssignments, deliveryJobs, fulfillmentTasks, ledgerEntries, orders, returnObligations,
 } from '../src/db/schema'
 import {
   recordAssignmentTaskDeliveryLedger, recordReturnObligationLedger,
@@ -42,6 +42,11 @@ async function setup(mode: DriverAssignmentMode) {
   const [assignment] = await testDb.insert(deliveryAssignments).values({
     jobId: job!.id, driverUserId: driverId, status: 'ACTIVE', assignmentMode: mode,
   }).returning()
+  await testDb.insert(deliveryAssignmentTasks).values({
+    assignmentId: assignment!.id,
+    taskId: task!.id,
+    payCents: 500,
+  })
   return { orderId: order!.id, taskId: task!.id, assignmentId: assignment!.id }
 }
 
@@ -79,7 +84,14 @@ describe('recordReturnObligationLedger', () => {
     const { orderId, taskId, assignmentId } = await setup(mode)
     const [ob] = await testDb.insert(returnObligations).values({
       taskId, orderId, storeId, driverUserId: driverId, assignmentId, status: 'OPEN',
-      compensationMode: mode, basePayCents, bonusCents, totalPayCents: basePayCents + bonusCents,
+      reason: 'CUSTOMER_UNAVAILABLE',
+      postReturnTaskStatus: 'FAILED',
+      compensationPolicy: 'STANDARD',
+      compensationMode: mode,
+      basePayCents,
+      bonusPercent: basePayCents > 0 ? Math.round((bonusCents * 100) / basePayCents) : 0,
+      bonusCents,
+      totalPayCents: basePayCents + bonusCents,
       businessKey: crypto.randomUUID(),
     }).returning()
     return ob!

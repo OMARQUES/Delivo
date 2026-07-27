@@ -1,5 +1,5 @@
 import {
-  check, doublePrecision, foreignKey, index, integer, pgEnum, pgTable, real, text,
+  boolean, check, doublePrecision, foreignKey, index, integer, pgEnum, pgTable, real, text,
   timestamp, uniqueIndex, uuid,
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
@@ -10,6 +10,7 @@ import {
   FULFILLMENT_TASK_ORIGINS,
   FULFILLMENT_TASK_STATUSES,
   PICKUP_SOURCES,
+  RETURN_COMPENSATION_POLICIES,
   RETURN_OBLIGATION_STATUSES,
   WORKFLOW_DEADLINE_STATUSES,
 } from '@delivery/shared'
@@ -52,6 +53,7 @@ export const pickupSource = pgEnum('pickup_source', PICKUP_SOURCES)
 export const deliveryAssignmentStatus = pgEnum('delivery_assignment_status', DELIVERY_ASSIGNMENT_STATUSES)
 export const custodyHandoffPolicy = pgEnum('custody_handoff_policy', CUSTODY_HANDOFF_POLICIES)
 export const returnObligationStatus = pgEnum('return_obligation_status', RETURN_OBLIGATION_STATUSES)
+export const returnCompensationPolicy = pgEnum('return_compensation_policy', RETURN_COMPENSATION_POLICIES)
 export const workflowDeadlineStatus = pgEnum('workflow_deadline_status', WORKFLOW_DEADLINE_STATUSES)
 export const fulfillmentCommandActorKind = pgEnum('fulfillment_command_actor_kind', ['USER', 'SYSTEM_DEADLINE'])
 export const fulfillmentCommandStatus = pgEnum('fulfillment_command_status', ['STARTED', 'COMPLETED'])
@@ -102,6 +104,7 @@ export const fulfillmentTasks = pgTable(
       .onDelete('set null'),
     index('fulfillment_tasks_order_idx').on(t.orderId, t.createdAt),
     uniqueIndex('fulfillment_tasks_id_order_unique').on(t.id, t.orderId),
+    uniqueIndex('fulfillment_tasks_id_order_store_unique').on(t.id, t.orderId, t.storeId),
     index('fulfillment_tasks_store_status_idx').on(t.storeId, t.status),
     index('fulfillment_tasks_status_idx').on(t.status),
     index('fulfillment_tasks_replaces_idx').on(t.replacesTaskId).where(sql`${t.replacesTaskId} is not null`),
@@ -364,15 +367,18 @@ export const returnObligations = pgTable(
     // The Driver holding custody who must return the goods.
     driverUserId: uuid('driver_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
     // The generation responsible for the return.
-    assignmentId: uuid('assignment_id').references(() => deliveryAssignments.id, { onDelete: 'set null' }),
+    assignmentId: uuid('assignment_id').notNull().references(() => deliveryAssignments.id, { onDelete: 'restrict' }),
     status: returnObligationStatus('status').notNull().default('OPEN'),
-    reason: returnReason('reason'),
+    reason: returnReason('reason').notNull(),
+    postReturnTaskStatus: fulfillmentTaskStatus('post_return_task_status').notNull(),
+    compensationPolicy: returnCompensationPolicy('compensation_policy').notNull(),
     // Immutable compensation snapshot captured at creation.
-    compensationMode: returnCompensationMode('compensation_mode'),
-    basePayCents: integer('base_pay_cents'),
-    bonusPercent: integer('bonus_percent'),
-    bonusCents: integer('bonus_cents'),
-    totalPayCents: integer('total_pay_cents'),
+    compensationMode: returnCompensationMode('compensation_mode').notNull(),
+    basePayCents: integer('base_pay_cents').notNull(),
+    bonusPercent: integer('bonus_percent').notNull(),
+    bonusCents: integer('bonus_cents').notNull(),
+    totalPayCents: integer('total_pay_cents').notNull(),
+    damageWaiverAllowed: boolean('damage_waiver_allowed').notNull().default(false),
     driverReturnedAt: timestamp('driver_returned_at', { withTimezone: true }),
     confirmedByUserId: uuid('confirmed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
     confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
@@ -385,6 +391,21 @@ export const returnObligations = pgTable(
     closedAt: timestamp('closed_at', { withTimezone: true }),
   },
   (t) => [
+    foreignKey({
+      columns: [t.taskId, t.orderId, t.storeId],
+      foreignColumns: [fulfillmentTasks.id, fulfillmentTasks.orderId, fulfillmentTasks.storeId],
+      name: 'return_obligations_task_order_store_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.assignmentId, t.driverUserId],
+      foreignColumns: [deliveryAssignments.id, deliveryAssignments.driverUserId],
+      name: 'return_obligations_assignment_driver_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.assignmentId, t.taskId],
+      foreignColumns: [deliveryAssignmentTasks.assignmentId, deliveryAssignmentTasks.taskId],
+      name: 'return_obligations_assignment_task_fk',
+    }).onDelete('restrict'),
     uniqueIndex('return_obligations_business_key_unique').on(t.businessKey),
     // Invariant: at most one open return per task.
     uniqueIndex('return_obligations_open_task_unique').on(t.taskId).where(sql`${t.closedAt} is null`),
@@ -395,9 +416,38 @@ export const returnObligations = pgTable(
       'return_obligations_closed_coherent',
       sql`(${t.closedAt} is null) = (${t.status} in ('OPEN', 'AWAITING_CONFIRMATION'))`,
     ),
-    check('return_obligations_base_pay_valid', sql`${t.basePayCents} is null or ${t.basePayCents} >= 0`),
-    check('return_obligations_total_pay_valid', sql`${t.totalPayCents} is null or ${t.totalPayCents} >= 0`),
-    check('return_obligations_bonus_cents_valid', sql`${t.bonusCents} is null or ${t.bonusCents} >= 0`),
+    check(
+      'return_obligations_post_status_valid',
+      sql`${t.postReturnTaskStatus} in ('READY', 'AWAITING_RESOLUTION', 'FAILED', 'CANCELLED')`,
+    ),
+    check('return_obligations_base_pay_valid', sql`${t.basePayCents} >= 0`),
+    check('return_obligations_total_pay_valid', sql`${t.totalPayCents} >= 0`),
+    check('return_obligations_bonus_percent_valid', sql`${t.bonusPercent} between 0 and 100`),
+    check('return_obligations_bonus_cents_valid', sql`${t.bonusCents} >= 0`),
+    check(
+      'return_obligations_total_pay_coherent',
+      sql`${t.totalPayCents} = ${t.basePayCents} + ${t.bonusCents}`,
+    ),
+    check(
+      'return_obligations_zero_policy_coherent',
+      sql`${t.compensationPolicy} <> 'ZERO' or (${t.basePayCents} = 0 and ${t.bonusPercent} = 0 and ${t.bonusCents} = 0 and ${t.totalPayCents} = 0)`,
+    ),
+    check(
+      'return_obligations_damage_waiver_scope',
+      sql`not ${t.damageWaiverAllowed} or (${t.reason}::text = 'CARGO_DAMAGED' and ${t.compensationPolicy} = 'ZERO')`,
+    ),
+    check(
+      'return_obligations_resolution_actor_coherent',
+      sql`(
+        (${t.status} = 'CONFIRMED' and ${t.confirmedByUserId} is not null and ${t.confirmedAt} is not null and ${t.waivedByUserId} is null and ${t.waivedAt} is null)
+        or (${t.status} = 'WAIVED' and ${t.damageWaiverAllowed} and ${t.waivedByUserId} is not null and ${t.waivedAt} is not null and ${t.confirmedByUserId} is null and ${t.confirmedAt} is null)
+        or (${t.status} in ('OPEN', 'AWAITING_CONFIRMATION', 'CANCELLED') and ${t.confirmedByUserId} is null and ${t.confirmedAt} is null and ${t.waivedByUserId} is null and ${t.waivedAt} is null)
+      )`,
+    ),
+    check(
+      'return_obligations_driver_declaration_coherent',
+      sql`${t.status} <> 'AWAITING_CONFIRMATION' or ${t.driverReturnedAt} is not null`,
+    ),
   ],
 )
 
