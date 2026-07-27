@@ -27,7 +27,7 @@ describe('ADMIN unified incident UI', () => {
     api.mockResolvedValue({ incidents: [incident], openByFamily: { CARGO_DAMAGE: 1 } })
     const wrapper = mount(AdminIncidentsView, { global: { stubs } })
     await flushPromises()
-    expect(api).toHaveBeenCalledWith('/admin/fulfillment-incidents?limit=100&open=true')
+    expect(api).toHaveBeenCalledWith('/admin/fulfillment-incidents?limit=50&open=true')
     expect(wrapper.text()).toContain('GOODS_DAMAGED_IN_TRANSIT')
     expect(wrapper.text()).toContain('CARGO_DAMAGE')
     expect(wrapper.text()).toContain('1 abertos')
@@ -40,7 +40,7 @@ describe('ADMIN unified incident UI', () => {
     await flushPromises()
     await wrapper.get('select[aria-label="Família"]').setValue('SAFETY')
     await flushPromises()
-    expect(api).toHaveBeenCalledWith('/admin/fulfillment-incidents?limit=100&family=SAFETY&open=true')
+    expect(api).toHaveBeenCalledWith('/admin/fulfillment-incidents?limit=50&family=SAFETY&open=true')
     wrapper.unmount()
   })
 

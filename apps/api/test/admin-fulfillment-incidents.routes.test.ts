@@ -130,9 +130,32 @@ describe('admin fulfillment incident queue', () => {
     const { incidentId } = await incidentWithHolder()
     const res = await app.request('/admin/fulfillment-incidents?open=true', { headers: h() }, env)
     expect(res.status).toBe(200)
-    const body = await res.json() as { incidents: { id: string; family: string }[]; openByFamily: Record<string, number> }
+    const body = await res.json() as { incidents: { id: string; family: string }[]; nextCursor: string | null; openByFamily: Record<string, number> }
     expect(body.incidents.map((i) => i.id)).toContain(incidentId)
     expect(body.openByFamily.CARGO_DAMAGE).toBe(1)
+  })
+
+  it('paginates equal timestamps without gaps or duplicates', async () => {
+    const ids = [
+      (await incidentWithHolder()).incidentId,
+      (await incidentWithHolder()).incidentId,
+      (await incidentWithHolder()).incidentId,
+    ]
+    const at = new Date('2026-07-27T12:00:00.000Z')
+    await testDb.update(fulfillmentIncidents).set({ createdAt: at })
+    const first = await app.request('/admin/fulfillment-incidents?open=true&limit=2', { headers: h() }, env)
+    const a = await first.json() as { incidents: { id: string }[]; nextCursor: string | null }
+    expect(a.incidents).toHaveLength(2)
+    expect(a.nextCursor).toBeTruthy()
+    const second = await app.request(
+      `/admin/fulfillment-incidents?open=true&limit=2&cursor=${encodeURIComponent(a.nextCursor!)}`,
+      { headers: h() },
+      env,
+    )
+    const b = await second.json() as { incidents: { id: string }[]; nextCursor: string | null }
+    expect(b.incidents).toHaveLength(1)
+    expect(b.nextCursor).toBeNull()
+    expect(new Set([...a.incidents, ...b.incidents].map((row) => row.id))).toEqual(new Set(ids))
   })
 
   it('rejects an invalid family filter', async () => {

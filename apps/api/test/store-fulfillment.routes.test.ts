@@ -93,6 +93,26 @@ describe('store fulfillment routes', () => {
     })
   })
 
+  it('continues every hot queue with one bounded opaque cursor', async () => {
+    const created = [await task('READY'), await task('READY'), await task('READY')]
+    const at = new Date('2026-07-27T12:00:00.000Z')
+    await testDb.update(fulfillmentTasks).set({ createdAt: at })
+    const first = await app.request('/store/me/fulfillment?limit=2', { headers: h() }, env)
+    const a = await first.json() as { tasks: { taskId: string }[]; nextCursor: string | null }
+    expect(a.tasks).toHaveLength(2)
+    expect(a.nextCursor).toBeTruthy()
+    const second = await app.request(
+      `/store/me/fulfillment?limit=2&cursor=${encodeURIComponent(a.nextCursor!)}`,
+      { headers: h() },
+      env,
+    )
+    const b = await second.json() as { tasks: { taskId: string }[]; nextCursor: string | null }
+    expect(b.tasks).toHaveLength(1)
+    expect(b.nextCursor).toBeNull()
+    expect(new Set([...a.tasks, ...b.tasks].map((row) => row.taskId)))
+      .toEqual(new Set(created.map((row) => row.taskId)))
+  })
+
   it('surfaces commercial cancellation requests on the same operational card', async () => {
     const t = await task('READY')
     const requestedAt = new Date()

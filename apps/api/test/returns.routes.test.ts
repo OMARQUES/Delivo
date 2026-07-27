@@ -238,7 +238,10 @@ describe('rotas de devolução', () => {
       expect(text).not.toContain('objectKey')
       expect(text).not.toContain('expiresAt')
       expect(text).not.toContain('returnPhotoKeys')
-      const [row] = JSON.parse(text) as Record<string, unknown>[]
+      const body = JSON.parse(text) as
+        | Record<string, unknown>[]
+        | { items: Record<string, unknown>[]; nextCursor: string | null }
+      const [row] = Array.isArray(body) ? body : body.items
       expect(row).toMatchObject({ id: order.id, returnEvidence: [descriptor, descriptor] })
     }
   })

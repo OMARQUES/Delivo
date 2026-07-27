@@ -6,8 +6,11 @@ import { api } from '../lib/api'
 import CustomerPushControl from '../components/CustomerPushControl.vue'
 
 type Order = { id: string; status: OrderStatus; totalCents: number; createdAt: string; fulfillment: string; conversationUnreadCount: number }
+type OrderPage = { items: Order[]; nextCursor: string | null }
 const orders = ref<Order[]>([])
+const nextCursor = ref<string | null>(null)
 const loading = ref(true)
+const loadingMore = ref(false)
 let loadInFlight: Promise<void> | null = null
 let disposeFocusRevalidation: (() => void) | undefined
 
@@ -15,13 +18,29 @@ function load(): Promise<void> {
   if (loadInFlight) return loadInFlight
   loadInFlight = (async () => {
     try {
-      orders.value = await api<Order[]>('/orders')
+      const page = await api<OrderPage>('/orders')
+      orders.value = page.items
+      nextCursor.value = page.nextCursor
     } finally {
       loading.value = false
       loadInFlight = null
     }
   })()
   return loadInFlight
+}
+
+async function loadMore() {
+  if (!nextCursor.value || loadingMore.value) return
+  const cursor = nextCursor.value
+  loadingMore.value = true
+  try {
+    const page = await api<OrderPage>(`/orders?cursor=${encodeURIComponent(cursor)}`)
+    if (nextCursor.value !== cursor) return
+    orders.value.push(...page.items)
+    nextCursor.value = page.nextCursor
+  } finally {
+    loadingMore.value = false
+  }
 }
 
 function onPush(event: Event) {
@@ -67,5 +86,14 @@ const dt = (iso: string) =>
         </RouterLink>
       </li>
     </ul>
+    <button
+      v-if="nextCursor"
+      type="button"
+      class="mt-4 w-full rounded border p-2 text-sm underline"
+      :disabled="loadingMore"
+      @click="loadMore"
+    >
+      {{ loadingMore ? 'Carregando…' : 'Carregar mais pedidos' }}
+    </button>
   </main>
 </template>

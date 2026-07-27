@@ -26,6 +26,7 @@ type Incident = {
 const FAMILIES = ['ITEM_CLAIM', 'DELIVERY_ATTEMPT', 'ASSIGNMENT_INTERRUPTION', 'CARGO_DAMAGE', 'SAFETY'] as const
 
 const incidents = ref<Incident[]>([])
+const nextCursor = ref<string | null>(null)
 const openByFamily = ref<Record<string, number>>({})
 const family = ref<string>('')
 const onlyOpen = ref(true)
@@ -35,13 +36,36 @@ const loading = ref(false)
 async function load() {
   loading.value = true
   try {
-    const query = new URLSearchParams({ limit: '100' })
+    const query = new URLSearchParams({ limit: '50' })
     if (family.value) query.set('family', family.value)
     if (onlyOpen.value) query.set('open', 'true')
-    const res = await api<{ incidents: Incident[]; openByFamily: Record<string, number> }>(`/admin/fulfillment-incidents?${query}`)
+    const res = await api<{ incidents: Incident[]; nextCursor: string | null; openByFamily: Record<string, number> }>(`/admin/fulfillment-incidents?${query}`)
     incidents.value = res.incidents
+    nextCursor.value = res.nextCursor
     openByFamily.value = res.openByFamily
     error.value = ''
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Falha ao carregar incidentes'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadMore() {
+  if (!nextCursor.value || loading.value) return
+  const cursor = nextCursor.value
+  loading.value = true
+  try {
+    const query = new URLSearchParams({ limit: '50', cursor })
+    if (family.value) query.set('family', family.value)
+    if (onlyOpen.value) query.set('open', 'true')
+    const res = await api<{ incidents: Incident[]; nextCursor: string | null; openByFamily: Record<string, number> }>(
+      `/admin/fulfillment-incidents?${query}`,
+    )
+    if (nextCursor.value !== cursor) return
+    incidents.value.push(...res.incidents)
+    nextCursor.value = res.nextCursor
+    openByFamily.value = res.openByFamily
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Falha ao carregar incidentes'
   } finally {
@@ -92,5 +116,8 @@ const totalOpen = computed(() => Object.values(openByFamily.value).reduce((sum, 
         <RouterLink class="text-sm underline" :to="`/admin/incidentes/${incident.id}`">Analisar</RouterLink>
       </li>
     </ul>
+    <button v-if="nextCursor" type="button" class="rounded border px-3 py-1 text-sm underline" :disabled="loading" @click="loadMore">
+      Carregar mais incidentes
+    </button>
   </main>
 </template>

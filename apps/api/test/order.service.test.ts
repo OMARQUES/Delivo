@@ -180,7 +180,7 @@ describe('createOrder', () => {
       .map((r) => (r as PromiseFulfilledResult<{ order: { id: string } }>).value.order.id)
     expect(new Set(okIds).size).toBe(1)
     const list = await listCustomerOrders(testDb, customerId)
-    expect(list).toHaveLength(2)
+    expect(list.items).toHaveLength(2)
   })
 
   it('rejects: problems present, online payment without provider, unknown store', async () => {
@@ -207,8 +207,8 @@ describe('listStoreOrders isFirstOrder (set-based)', () => {
     await testDb.insert(orders).values(rawOrder({ status: 'CANCELLED', createdAt: base }))
     await testDb.insert(orders).values(rawOrder({ status: 'PENDING', createdAt: new Date(base.getTime() + 60_000) }))
     const active = await listStoreOrders(testDb, storeId, 'active')
-    expect(active).toHaveLength(1)
-    expect(active[0]!.isFirstOrder).toBe(true)
+    expect(active.items).toHaveLength(1)
+    expect(active.items[0]!.isFirstOrder).toBe(true)
   })
 
   it('marks a later order not-first once an earlier non-cancelled order exists', async () => {
@@ -216,7 +216,26 @@ describe('listStoreOrders isFirstOrder (set-based)', () => {
     await testDb.insert(orders).values(rawOrder({ status: 'DELIVERED', createdAt: base }))
     await testDb.insert(orders).values(rawOrder({ status: 'PENDING', createdAt: new Date(base.getTime() + 60_000) }))
     const active = await listStoreOrders(testDb, storeId, 'active')
-    const pending = active.find((order) => order.status === 'PENDING')
+    const pending = active.items.find((order) => order.status === 'PENDING')
     expect(pending?.isFirstOrder).toBe(false)
+  })
+
+  it('uses a stable opaque cursor when timestamps are equal', async () => {
+    const at = new Date('2026-05-01T12:00:00.000Z')
+    await testDb.insert(orders).values([
+      rawOrder({ createdAt: at }),
+      rawOrder({ createdAt: at }),
+      rawOrder({ createdAt: at }),
+    ])
+    const first = await listStoreOrders(testDb, storeId, 'active', undefined, { limit: 2 })
+    expect(first.items).toHaveLength(2)
+    expect(first.nextCursor).toBeTruthy()
+    const second = await listStoreOrders(testDb, storeId, 'active', undefined, {
+      limit: 2,
+      cursor: first.nextCursor!,
+    })
+    expect(second.items).toHaveLength(1)
+    expect(second.nextCursor).toBeNull()
+    expect(new Set([...first.items, ...second.items].map((row) => row.id)).size).toBe(3)
   })
 })

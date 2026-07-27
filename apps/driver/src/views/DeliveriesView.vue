@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   createAdaptiveRefresh,
   operationalPollingEnabled,
@@ -10,7 +10,8 @@ import {
 import { formatBRL, isPaidOnline, type PaymentMethod } from '@delivery/shared/constants'
 import { api } from '../lib/api'
 import { pushHealth, subscribePushHealth } from '../lib/push'
-import PickupQrScanner from '../components/PickupQrScanner.vue'
+
+const PickupQrScanner = defineAsyncComponent(() => import('../components/PickupQrScanner.vue'))
 
 /**
  * OPS-EXCEPTIONS-01 phase 10: the Driver active-work screen, task-centric over the unified core.
@@ -80,6 +81,8 @@ type RescueProof = { code: string; qrToken: string; qrExpiresAt: string }
 const active = ref<ActiveTask[]>([])
 const returns = ref<ReturnCard[]>([])
 const rescueSources = ref<RescueSource[]>([])
+const nextCursor = ref<string | null>(null)
+const loadingMore = ref(false)
 const error = ref('')
 const busy = ref<string | null>(null)
 const now = ref(Date.now())
@@ -112,13 +115,48 @@ async function load(ctx: RefreshRunContext): Promise<void> {
       active: ActiveTask[]
       returns: ReturnCard[]
       rescueSources: RescueSource[]
+      nextCursor: string | null
     }>('/driver/operations')
     if (ctx.isStale()) return
     active.value = snapshot.active
     returns.value = snapshot.returns
     rescueSources.value = snapshot.rescueSources ?? []
+    nextCursor.value = snapshot.nextCursor ?? null
   } catch (e) {
     if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
+  }
+}
+
+function appendUnique<T>(current: T[], incoming: T[], keyOf: (item: T) => string): T[] {
+  const known = new Set(current.map(keyOf))
+  return [...current, ...incoming.filter((item) => !known.has(keyOf(item)))]
+}
+
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value
+  if (!cursor || loadingMore.value) return
+  loadingMore.value = true
+  error.value = ''
+  try {
+    const snapshot = await api<{
+      active: ActiveTask[]
+      returns: ReturnCard[]
+      rescueSources: RescueSource[]
+      nextCursor: string | null
+    }>(`/driver/operations?cursor=${encodeURIComponent(cursor)}`)
+    if (nextCursor.value !== cursor) return
+    active.value = appendUnique(active.value, snapshot.active, (task) => task.taskId)
+    returns.value = appendUnique(returns.value, snapshot.returns, (item) => item.obligationId)
+    rescueSources.value = appendUnique(
+      rescueSources.value,
+      snapshot.rescueSources,
+      (source) => source.transferId,
+    )
+    nextCursor.value = snapshot.nextCursor
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível carregar mais operações.'
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -599,6 +637,17 @@ const toDeliver = computed(() =>
       </ul>
       <p v-if="toDeliver.length === 0" class="mt-1 text-sm text-gray-500">Nada em rota.</p>
     </section>
+
+    <button
+      v-if="nextCursor"
+      type="button"
+      data-testid="load-more-driver-operations"
+      class="w-full rounded border px-3 py-2 text-sm"
+      :disabled="loadingMore"
+      @click="loadMore"
+    >
+      {{ loadingMore ? 'Carregando…' : 'Carregar mais operações' }}
+    </button>
 
     <div v-if="scanning" class="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-4">
       <div class="w-full max-w-md rounded bg-white p-3">

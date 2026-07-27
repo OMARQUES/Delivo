@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
 } from './helpers/test-db'
@@ -49,6 +49,30 @@ async function activeTask(status: 'READY' | 'ACTIVE', driverUserId = driverId) {
 }
 
 describe('listDriverActiveOperations', () => {
+  it('paginates complete jobs with a stable UUID tiebreaker', async () => {
+    const created = await Promise.all([
+      activeTask('READY'),
+      activeTask('READY'),
+      activeTask('READY'),
+    ])
+    const sameTime = new Date('2026-07-27T12:00:00.000Z')
+    await testDb.update(deliveryJobs)
+      .set({ createdAt: sameTime })
+      .where(inArray(deliveryJobs.id, created.map((item) => item.jobId)))
+
+    const first = await listDriverActiveOperations(testDb, driverId, { limit: 2 })
+    expect(first.active).toHaveLength(2)
+    expect(first.nextCursor).toBeTruthy()
+
+    const second = await listDriverActiveOperations(testDb, driverId, {
+      limit: 2,
+      cursor: first.nextCursor!,
+    })
+    expect(second.active).toHaveLength(1)
+    expect(second.nextCursor).toBeNull()
+    expect(new Set([...first.active, ...second.active].map((item) => item.jobId)).size).toBe(3)
+  })
+
   it('projects the driver active tasks with order/customer/store snapshot and frozen pay', async () => {
     const t = await activeTask('ACTIVE')
     await activeTask('READY', otherDriver) // another driver's work is invisible

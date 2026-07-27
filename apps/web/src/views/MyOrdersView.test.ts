@@ -9,11 +9,11 @@ beforeEach(() => mocks.api.mockReset())
 
 describe('MyOrdersView push convergence', () => {
   it('reloads customer order events once while a request is in flight', async () => {
-    let release!: (value: unknown[]) => void
+    let release!: (value: unknown) => void
     mocks.api
-      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ items: [], nextCursor: null })
       .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
-      .mockResolvedValue([])
+      .mockResolvedValue({ items: [], nextCursor: null })
     const wrapper = mount(MyOrdersView, {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, CustomerPushControl: true } },
     })
@@ -25,7 +25,7 @@ describe('MyOrdersView push convergence', () => {
     window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'customer-orders' } }))
     expect(mocks.api).toHaveBeenCalledTimes(2)
 
-    release([])
+    release({ items: [], nextCursor: null })
     await flushPromises()
     window.dispatchEvent(new CustomEvent('delivery:push', { detail: { topic: 'order-conversations' } }))
     await flushPromises()

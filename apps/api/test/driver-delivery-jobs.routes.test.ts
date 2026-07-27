@@ -14,6 +14,7 @@ import {
   deliveryAssignments,
   deliveryJobTasks,
   deliveryJobs,
+  deliveryLocationProofs,
   fulfillmentTasks,
   orders,
   users,
@@ -105,7 +106,7 @@ async function deliverableTask() {
     taskId: task!.id,
     payCents: 500,
   })
-  return { taskId: task!.id, orderId: order!.id }
+  return { taskId: task!.id, orderId: order!.id, assignmentId: assignment!.id }
 }
 async function customerCode(orderId: string) {
   const [c] = await testDb.select({ mode: users.handoffCodeMode, version: users.handoffCodeVersion }).from(users).where(eq(users.id, customerId))
@@ -113,6 +114,42 @@ async function customerCode(orderId: string) {
 }
 
 describe('driver deliver route', () => {
+  it('schedules assignment location proofs for purge when the generation closes', async () => {
+    const { taskId, orderId, assignmentId } = await deliverableTask()
+    const [proof] = await testDb.insert(deliveryLocationProofs).values({
+      purpose: 'CUSTOMER_ARRIVAL',
+      actorUserId: customerId,
+      orderId,
+      assignmentId,
+      lat: -23.4,
+      lng: -46.5,
+      targetRef: `TASK:${taskId}:ASSIGNMENT:${assignmentId}`,
+      accuracyM: 10,
+      sampleTimestamp: new Date(),
+      accepted: true,
+    }).returning()
+
+    const code = await customerCode(orderId)
+    const before = Date.now()
+    const response = await app.request(`/driver/fulfillment-tasks/${taskId}/deliver`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${driverToken}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+      body: JSON.stringify({ code }),
+    }, env)
+    const after = Date.now()
+
+    expect(response.status).toBe(200)
+    const [closed] = await testDb.select().from(deliveryLocationProofs)
+      .where(eq(deliveryLocationProofs.id, proof!.id))
+    expect(closed!.closedAt).not.toBeNull()
+    expect(closed!.purgeAfterAt!.getTime()).toBeGreaterThanOrEqual(before + 90 * 24 * 60 * 60 * 1000)
+    expect(closed!.purgeAfterAt!.getTime()).toBeLessThanOrEqual(after + 90 * 24 * 60 * 60 * 1000)
+  })
+
   it('settles custody to the customer on the correct code', async () => {
     const { taskId, orderId } = await deliverableTask()
     const code = await customerCode(orderId)

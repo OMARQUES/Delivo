@@ -49,8 +49,8 @@ beforeEach(() => {
   pushMock.listeners.clear()
   vi.stubEnv('VITE_DISABLE_POLLING', 'true')
   api.mockImplementation(async (path: string) => {
-    if (path === '/store/me/orders?scope=active') return [activeOrder]
-    if (path === '/store/me/orders?scope=done') return []
+    if (path === '/store/me/orders?scope=active') return { items: [activeOrder], nextCursor: null }
+    if (path === '/store/me/orders?scope=done') return { items: [], nextCursor: null }
     if (path === '/store/me/orders/order-1') {
       return {
         ...activeOrder,

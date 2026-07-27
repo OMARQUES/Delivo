@@ -1,4 +1,5 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db/client'
 import {
   deliveryAssignmentTasks,
@@ -16,6 +17,12 @@ import {
   users,
 } from '../db/schema'
 import type { FulfillmentTaskStatus, PickupConfirmationMode } from '@delivery/shared'
+import {
+  boundedPageLimit,
+  decodeCompositeTimestampCursor,
+  encodeCompositeTimestampCursor,
+  type TimestampCursor,
+} from './keyset-pagination'
 
 /**
  * OPS-EXCEPTIONS-01 phase 10: the Driver's active-work read, task-centric over the unified core.
@@ -103,6 +110,7 @@ export type DriverOperations = {
     taskCount: number
     storeName: string
   }>
+  nextCursor: string | null
 }
 
 /** One open incident + one pending address change per task, keyed for O(1) card enrichment. */
@@ -151,8 +159,52 @@ async function loadTaskAnnotations(db: Db, driverUserId: string, taskIds: string
 }
 
 /** Active tasks the Driver holds under an ACTIVE assignment, plus open return obligations. */
-export async function listDriverActiveOperations(db: Db, driverUserId: string): Promise<DriverOperations> {
-  const rows = await db
+export async function listDriverActiveOperations(
+  db: Db,
+  driverUserId: string,
+  query: { cursor?: string; limit?: number } = {},
+): Promise<DriverOperations> {
+  const limit = boundedPageLimit(query.limit)
+  const cursors = query.cursor
+    ? decodeCompositeTimestampCursor(query.cursor, ['jobs', 'returns', 'rescueSources'])
+    : undefined
+  const after = (atColumn: AnyPgColumn, idColumn: AnyPgColumn, cursor: TimestampCursor | null | undefined) => {
+    if (cursor === null) return sql`false`
+    if (!cursor) return undefined
+    return or(gt(atColumn, cursor.at), and(eq(atColumn, cursor.at), gt(idColumn, cursor.id)))
+  }
+  const before = (atColumn: AnyPgColumn, idColumn: AnyPgColumn, cursor: TimestampCursor | null | undefined) => {
+    if (cursor === null) return sql`false`
+    if (!cursor) return undefined
+    return or(lt(atColumn, cursor.at), and(eq(atColumn, cursor.at), lt(idColumn, cursor.id)))
+  }
+
+  // Page jobs, not tasks: every task in one package remains on the same response page.
+  const allJobRows = await db
+    .selectDistinct({
+      jobId: deliveryJobs.id,
+      createdAt: deliveryJobs.createdAt,
+    })
+    .from(deliveryAssignments)
+    .innerJoin(deliveryJobs, eq(deliveryAssignments.jobId, deliveryJobs.id))
+    .innerJoin(deliveryJobTasks, and(
+      eq(deliveryJobTasks.jobId, deliveryJobs.id),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
+    .where(and(
+      eq(deliveryAssignments.driverUserId, driverUserId),
+      eq(deliveryAssignments.status, 'ACTIVE'),
+      inArray(fulfillmentTasks.status, ['READY', 'ACTIVE']),
+      after(deliveryJobs.createdAt, deliveryJobs.id, cursors?.jobs),
+    ))
+    .orderBy(asc(deliveryJobs.createdAt), asc(deliveryJobs.id))
+    .limit(limit + 1)
+  const jobsHaveMore = allJobRows.length > limit
+  const jobPage = allJobRows.slice(0, limit)
+  const jobIds = jobPage.map((row) => row.jobId)
+
+  const rows = jobIds.length === 0 ? [] : await db
     .select({
       taskId: fulfillmentTasks.id,
       orderId: fulfillmentTasks.orderId,
@@ -193,11 +245,12 @@ export async function listDriverActiveOperations(db: Db, driverUserId: string): 
     .innerJoin(users, eq(fulfillmentTasks.customerId, users.id))
     .leftJoin(deliveryAssignmentTasks, and(eq(deliveryAssignmentTasks.assignmentId, deliveryAssignments.id), eq(deliveryAssignmentTasks.taskId, fulfillmentTasks.id)))
     .where(and(
+      inArray(deliveryJobs.id, jobIds),
       eq(deliveryAssignments.driverUserId, driverUserId),
       eq(deliveryAssignments.status, 'ACTIVE'),
       inArray(fulfillmentTasks.status, ['READY', 'ACTIVE']),
     ))
-    .orderBy(deliveryJobs.createdAt, deliveryJobTasks.routeSequence)
+    .orderBy(asc(deliveryJobs.createdAt), asc(deliveryJobs.id), asc(deliveryJobTasks.routeSequence))
 
   const { incidents, addressChanges } = await loadTaskAnnotations(db, driverUserId, rows.map((r) => r.taskId))
   const destinationTargetRefs = rows
@@ -287,13 +340,21 @@ export async function listDriverActiveOperations(db: Db, driverUserId: string): 
       totalPayCents: returnObligations.totalPayCents,
       storeName: stores.name,
       storeAddressText: stores.addressText,
+      createdAt: returnObligations.createdAt,
     })
     .from(returnObligations)
     .innerJoin(stores, eq(returnObligations.storeId, stores.id))
-    .where(and(eq(returnObligations.driverUserId, driverUserId), isNull(returnObligations.closedAt)))
-    .orderBy(desc(returnObligations.createdAt))
+    .where(and(
+      eq(returnObligations.driverUserId, driverUserId),
+      isNull(returnObligations.closedAt),
+      before(returnObligations.createdAt, returnObligations.id, cursors?.returns),
+    ))
+    .orderBy(desc(returnObligations.createdAt), desc(returnObligations.id))
+    .limit(limit + 1)
+  const returnsHaveMore = returnRows.length > limit
+  const returnPage = returnRows.slice(0, limit)
 
-  const returns: DriverReturnCard[] = returnRows.map((r) => ({
+  const returns: DriverReturnCard[] = returnPage.map((r) => ({
     obligationId: r.obligationId,
     taskId: r.taskId,
     orderId: r.orderId,
@@ -304,35 +365,61 @@ export async function listDriverActiveOperations(db: Db, driverUserId: string): 
     totalPayCents: r.totalPayCents,
   }))
 
-  const sourceRows = await db.select({
+  const allSourceRows = await db.select({
     transferId: rescueTransfers.id,
     status: rescueTransfers.status,
     successorJobId: rescueTransfers.successorJobId,
-    taskId: deliveryJobTasks.taskId,
     storeName: stores.name,
+    createdAt: rescueTransfers.createdAt,
   }).from(rescueTransfers)
     .innerJoin(deliveryJobs, eq(rescueTransfers.successorJobId, deliveryJobs.id))
     .innerJoin(stores, eq(rescueTransfers.storeId, stores.id))
-    .leftJoin(deliveryJobTasks, and(
-      eq(deliveryJobTasks.jobId, rescueTransfers.successorJobId),
-      isNull(deliveryJobTasks.endedAt),
-    ))
     .where(and(
       eq(rescueTransfers.sourceDriverUserId, driverUserId),
       inArray(rescueTransfers.status, ['ASSIGNED', 'ARRIVED']),
+      before(rescueTransfers.createdAt, rescueTransfers.id, cursors?.rescueSources),
     ))
-    .orderBy(desc(rescueTransfers.createdAt))
-  const sourceByTransfer = new Map<string, DriverOperations['rescueSources'][number]>()
-  for (const row of sourceRows) {
-    const current = sourceByTransfer.get(row.transferId) ?? {
+    .orderBy(desc(rescueTransfers.createdAt), desc(rescueTransfers.id))
+    .limit(limit + 1)
+  const rescueSourcesHaveMore = allSourceRows.length > limit
+  const sourceRows = allSourceRows.slice(0, limit)
+  const sourceJobIds = sourceRows.map((row) => row.successorJobId)
+  const sourceTaskRows = sourceJobIds.length === 0 ? [] : await db.select({
+    jobId: deliveryJobTasks.jobId,
+    taskId: deliveryJobTasks.taskId,
+  }).from(deliveryJobTasks).where(and(
+    inArray(deliveryJobTasks.jobId, sourceJobIds),
+    isNull(deliveryJobTasks.endedAt),
+  ))
+  const sourceTaskCounts = new Map<string, number>()
+  for (const row of sourceTaskRows) {
+    sourceTaskCounts.set(row.jobId, (sourceTaskCounts.get(row.jobId) ?? 0) + 1)
+  }
+  const rescueSources = sourceRows.map((row) => ({
       transferId: row.transferId,
       status: row.status,
-      taskCount: 0,
+      taskCount: sourceTaskCounts.get(row.successorJobId) ?? 0,
       storeName: row.storeName,
-    }
-    if (row.taskId) current.taskCount += 1
-    sourceByTransfer.set(row.transferId, current)
-  }
+  }))
 
-  return { active, returns, rescueSources: [...sourceByTransfer.values()] }
+  const jobLast = jobPage.at(-1)
+  const returnLast = returnPage.at(-1)
+  const sourceLast = sourceRows.at(-1)
+  const nextState = {
+    jobs: jobsHaveMore && jobLast ? { at: jobLast.createdAt, id: jobLast.jobId } : null,
+    returns: returnsHaveMore && returnLast
+      ? { at: returnLast.createdAt, id: returnLast.obligationId }
+      : null,
+    rescueSources: rescueSourcesHaveMore && sourceLast
+      ? { at: sourceLast.createdAt, id: sourceLast.transferId }
+      : null,
+  }
+  return {
+    active,
+    returns,
+    rescueSources,
+    nextCursor: Object.values(nextState).some((cursor) => cursor !== null)
+      ? encodeCompositeTimestampCursor(nextState)
+      : null,
+  }
 }

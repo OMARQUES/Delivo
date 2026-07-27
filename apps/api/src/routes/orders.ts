@@ -39,6 +39,7 @@ import { POLICIES } from '../security/rate-limit-policies'
 import { resolveHandoffCodeSecret } from '../security/handoff-crypto'
 import { requireIdempotencyKey } from '../security/idempotency-key'
 import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
+import { PaginationCursorError } from '../services/keyset-pagination'
 
 export const orderRoutes = createRouter()
 
@@ -58,6 +59,7 @@ function rethrow(e: unknown, diagnosticContext?: ProviderDiagnosticContext): nev
   if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })
   if (e instanceof AddressChangeError) throw new HTTPException(e.status, { message: e.message })
+  if (e instanceof PaginationCursorError) throw new HTTPException(400, { message: e.message })
   if (e instanceof CheckoutError) {
     if (e.providerError && diagnosticContext) logPaymentProviderFailure(e.providerError, diagnosticContext)
     const message = e.code === 'PAYMENT_REJECTED'
@@ -77,6 +79,10 @@ function rethrow(e: unknown, diagnosticContext?: ProviderDiagnosticContext): nev
 const Out = z.object({ id: z.string() }).passthrough()
 const CreateOut = z.object({ order: Out, payment: z.unknown().nullable() })
 const IdParam = z.object({ id: z.uuid() })
+const PageQuery = z.object({
+  cursor: z.string().max(500).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+})
 
 async function protectQuote(c: Context<AppContext>) {
   await consumeAll(c, [POLICIES.orderQuoteUserMinute, POLICIES.orderQuoteUserDay], c.get('auth')!.sub)
@@ -144,9 +150,12 @@ orderRoutes.openapi(
   createRoute({
     method: 'get',
     path: '/orders',
-    responses: { 200: { description: 'Meus pedidos', content: { 'application/json': { schema: z.array(Out) } } } },
+    request: { query: PageQuery },
+    responses: { 200: { description: 'Meus pedidos', content: { 'application/json': { schema: z.object({ items: z.array(Out), nextCursor: z.string().nullable() }) } } } },
   }),
-  async (c) => c.json(await listCustomerOrders(c.get('db'), c.get('auth')!.sub), 200),
+  async (c) => c.json(await listCustomerOrders(
+    c.get('db'), c.get('auth')!.sub, c.req.valid('query'),
+  ).catch((error) => rethrow(error)), 200),
 )
 
 orderRoutes.openapi(

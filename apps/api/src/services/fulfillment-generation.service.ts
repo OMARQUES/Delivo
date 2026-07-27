@@ -514,6 +514,17 @@ export async function closeAssignmentGeneration(
     ))
     .returning({ id: deliveryAssignments.id })
   if (closed.length !== 1) retryAggregate('assignment changed while closing generation')
+  await tx
+    .update(deliveryLocationProofs)
+    .set({
+      closedAt: input.now,
+      purgeAfterAt: rescueProofRetentionAt(input.now),
+    })
+    .where(and(
+      isNull(deliveryLocationProofs.closedAt),
+      isNull(deliveryLocationProofs.purgedAt),
+      eq(deliveryLocationProofs.assignmentId, input.assignmentId),
+    ))
 }
 
 export async function activeAssignmentForJob(tx: GenerationTx, jobId: string) {
@@ -1141,6 +1152,7 @@ export async function createRescueTransferGeneration(
     purpose: 'RESCUE_OPEN',
     actorUserId: input.actor.userId,
     orderId: generation.tasks[0]!.orderId,
+    assignmentId: generation.assignment.id,
     sample: input.location,
     target: null,
     targetRef: `SOURCE_ASSIGNMENT:${generation.assignment.id}`,
@@ -1298,6 +1310,7 @@ export async function arriveRescueTransferSource(
     purpose: 'RESCUE_PICKUP_ARRIVAL',
     actorUserId: input.actor.userId,
     orderId: generation.tasks[0]?.orderId ?? null,
+    assignmentId: generation.rescuerAssignment.id,
     sample: input.location,
     target,
     targetRef: `RESCUE_TRANSFER:${generation.transfer.id}:ASSIGNMENT:${generation.rescuerAssignment.id}`,
@@ -1393,6 +1406,7 @@ export async function transferTasksToSuccessor(
     purpose: 'RESCUE_TRANSFER',
     actorUserId: input.actor.userId,
     orderId: generation.tasks[0]?.orderId ?? null,
+    assignmentId: generation.rescuerAssignment.id,
     sample: input.location,
     target,
     targetRef: `RESCUE_TRANSFER:${generation.transfer.id}:ASSIGNMENT:${generation.rescuerAssignment.id}`,
@@ -1910,6 +1924,7 @@ export async function recordStoreArrival(
       purpose: 'STORE_ARRIVAL',
       actorUserId: input.actor.userId,
       orderId: generation.tasks[0]?.orderId ?? null,
+      assignmentId: generation.assignment.id,
       sample: input.location,
       target,
       targetRef,
@@ -1979,6 +1994,7 @@ export async function recordTaskDestinationArrival(
     purpose: 'CUSTOMER_ARRIVAL',
     actorUserId: input.actor.userId,
     orderId: generation.task.orderId,
+    assignmentId: generation.assignment.id,
     sample: input.location,
     target,
     targetRef,

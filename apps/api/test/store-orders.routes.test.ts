@@ -133,13 +133,13 @@ describe('GET /store/me/orders', () => {
     await createOrder(testDb, customerId, checkout())
     const res = await req('/store/me/orders?scope=active')
     expect(res.status).toBe(200)
-    const list = (await res.json()) as { customerName: string; customerPhone: string; isFirstOrder: boolean }[]
-    expect(list[0]!.customerName).toBe('Ana')
-    expect(list[0]!.isFirstOrder).toBe(true)
+    const list = (await res.json()) as { items: { customerName: string; customerPhone: string; isFirstOrder: boolean }[] }
+    expect(list.items[0]!.customerName).toBe('Ana')
+    expect(list.items[0]!.isFirstOrder).toBe(true)
     await createOrder(testDb, customerId, checkout())
     const res2 = await req('/store/me/orders?scope=active')
-    const list2 = (await res2.json()) as { isFirstOrder: boolean }[]
-    expect(list2.some((o) => o.isFirstOrder === false)).toBe(true)
+    const list2 = (await res2.json()) as { items: { isFirstOrder: boolean }[] }
+    expect(list2.items.some((o) => o.isFirstOrder === false)).toBe(true)
   })
 
   it('never exposes awaiting-payment orders in store active queue', async () => {
@@ -147,7 +147,7 @@ describe('GET /store/me/orders', () => {
     await testDb.update(orders).set({ status: 'AWAITING_PAYMENT', paymentMethod: 'PIX_ONLINE' }).where(eq(orders.id, order.id))
     const res = await req('/store/me/orders?scope=active')
     expect(res.status).toBe(200)
-    expect((await res.json() as { id: string }[]).some((row) => row.id === order.id)).toBe(false)
+    expect((await res.json() as { items: { id: string }[] }).items.some((row) => row.id === order.id)).toBe(false)
   })
 })
 

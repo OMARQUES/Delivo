@@ -363,6 +363,8 @@ export const deliveryLocationProofs = pgTable(
     orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
     incidentId: uuid('incident_id').references(() => orderIncidents.id, { onDelete: 'set null' }),
     runId: uuid('run_id').references(() => incidentFulfillmentRuns.id, { onDelete: 'set null' }),
+    assignmentId: uuid('assignment_id')
+      .references(() => deliveryAssignments.id, { onDelete: 'restrict' }),
     /** Exact coordinates. Nullable only after retention purge. Never in a generic DTO. */
     lat: doublePrecision('lat'),
     lng: doublePrecision('lng'),
@@ -392,6 +394,9 @@ export const deliveryLocationProofs = pgTable(
     index('delivery_location_proofs_order_idx').on(t.orderId),
     index('delivery_location_proofs_incident_idx').on(t.incidentId),
     index('delivery_location_proofs_run_idx').on(t.runId),
+    index('delivery_location_proofs_open_assignment_idx')
+      .on(t.assignmentId)
+      .where(sql`${t.closedAt} is null`),
     uniqueIndex('delivery_location_proofs_request_unique')
       .on(t.actorUserId, t.purpose, t.requestKey)
       .where(sql`${t.requestKey} is not null`),
@@ -598,6 +603,12 @@ export const fulfillmentIncidents = pgTable(
     uniqueIndex('fulfillment_incidents_order_open_unique').on(t.orderId).where(sql`${t.closedAt} is null`),
     index('fulfillment_incidents_order_idx').on(t.orderId, t.createdAt),
     index('fulfillment_incidents_store_family_idx').on(t.storeId, t.family),
+    index('fulfillment_incidents_open_store_created_id_idx')
+      .on(t.storeId, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.closedAt} is null`),
+    index('fulfillment_incidents_open_created_id_idx')
+      .on(t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.closedAt} is null`),
     index('fulfillment_incidents_task_idx').on(t.affectedTaskId).where(sql`${t.affectedTaskId} is not null`),
     index('fulfillment_incidents_deadline_idx').on(t.currentDeadlineAt).where(sql`${t.closedAt} is null`),
     uniqueIndex('fulfillment_incidents_current_deadline_unique').on(t.currentDeadlineId)
@@ -873,6 +884,9 @@ export const rescueTransfers = pgTable(
       .where(sql`${t.status} in ('OPEN', 'ASSIGNED', 'ARRIVED')`),
     index('rescue_transfers_incident_idx').on(t.incidentId, t.createdAt),
     index('rescue_transfers_store_status_idx').on(t.storeId, t.status),
+    index('rescue_transfers_active_source_driver_created_id_idx')
+      .on(t.sourceDriverUserId, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.status} in ('ASSIGNED', 'ARRIVED')`),
     index('rescue_transfers_rescuer_idx').on(t.rescuerAssignmentId)
       .where(sql`${t.rescuerAssignmentId} is not null`),
     check(

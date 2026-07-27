@@ -1,6 +1,8 @@
 packages:
   - apps/*
   - packages/*
+overrides:
+  postcss: 8.5.18
 allowBuilds:
   '@firebase/util': false
   esbuild: true

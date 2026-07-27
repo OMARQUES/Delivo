@@ -376,8 +376,14 @@ driverRoutes.openapi(createRoute({
 // Unified active-work read: task-centric operations + open return obligations for the Driver.
 driverRoutes.openapi(createRoute({
   method: 'get', path: '/driver/operations',
+  request: { query: z.object({
+    cursor: z.string().max(500).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  }) },
   responses: { 200: { description: 'Trabalho ativo do entregador', content: { 'application/json': { schema: Out } } } },
-}), async (c) => c.json(await listDriverActiveOperations(c.get('db'), c.get('auth')!.sub), 200))
+}), async (c) => c.json(await listDriverActiveOperations(
+  c.get('db'), c.get('auth')!.sub, c.req.valid('query'),
+).catch(rethrow), 200))
 
 // Drafting has no operational effect. Evidence and custody changes happen atomically at submit.
 const DamageBody = z.object({

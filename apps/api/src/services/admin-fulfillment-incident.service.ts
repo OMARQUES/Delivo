@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lt } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import {
   deliveryAssignments,
@@ -19,6 +19,11 @@ import { IncidentError } from './incident.service'
 import { closeFulfillmentIncident, recordFulfillmentIncidentEvent } from './fulfillment-incident.service'
 import { storeResolveTaskCargoDamage } from './cargo-damage.service'
 import { storeDecideTaskClaim } from './fulfillment-item-claim.service'
+import {
+  boundedPageLimit,
+  decodeCompositeTimestampCursor,
+  encodeCompositeTimestampCursor,
+} from './keyset-pagination'
 
 /**
  * OPS-EXCEPTIONS-01 phase 10: the ADMIN queue over the unified incident envelope.
@@ -50,13 +55,19 @@ export type AdminIncidentRow = {
 export type ListAdminIncidentsInput = {
   family?: IncidentFamily
   open?: boolean
-  before?: Date
+  cursor?: string
   limit?: number
 }
 
 /** The ADMIN incident queue, newest first, keyset-paginated by createdAt. */
-export async function listAdminFulfillmentIncidents(db: Db, input: ListAdminIncidentsInput = {}): Promise<AdminIncidentRow[]> {
-  const limit = Math.min(Math.max(input.limit ?? 50, 1), 100)
+export async function listAdminFulfillmentIncidents(
+  db: Db,
+  input: ListAdminIncidentsInput = {},
+): Promise<{ items: AdminIncidentRow[]; nextCursor: string | null }> {
+  const limit = boundedPageLimit(input.limit)
+  const cursor = input.cursor
+    ? decodeCompositeTimestampCursor(input.cursor, ['incidents']).incidents
+    : undefined
   const rows = await db
     .select({
       id: fulfillmentIncidents.id,
@@ -81,17 +92,33 @@ export async function listAdminFulfillmentIncidents(db: Db, input: ListAdminInci
     .where(and(
       input.family ? eq(fulfillmentIncidents.family, input.family) : undefined,
       input.open === true ? isNull(fulfillmentIncidents.closedAt) : undefined,
-      input.before ? lt(fulfillmentIncidents.createdAt, input.before) : undefined,
+      cursor === null
+        ? sql`false`
+        : cursor
+          ? or(
+            lt(fulfillmentIncidents.createdAt, cursor.at),
+            and(eq(fulfillmentIncidents.createdAt, cursor.at), lt(fulfillmentIncidents.id, cursor.id)),
+          )
+          : undefined,
     ))
-    .orderBy(desc(fulfillmentIncidents.createdAt))
-    .limit(limit)
+    .orderBy(desc(fulfillmentIncidents.createdAt), desc(fulfillmentIncidents.id))
+    .limit(limit + 1)
 
-  return rows.map((r) => ({
+  const hasMore = rows.length > limit
+  const page = rows.slice(0, limit)
+  const items = page.map((r) => ({
     ...r,
     currentDeadlineAt: r.currentDeadlineAt?.toISOString() ?? null,
     createdAt: r.createdAt.toISOString(),
     closedAt: r.closedAt?.toISOString() ?? null,
   }))
+  const last = page.at(-1)
+  return {
+    items,
+    nextCursor: hasMore && last
+      ? encodeCompositeTimestampCursor({ incidents: { at: last.createdAt, id: last.id } })
+      : null,
+  }
 }
 
 export type AdminIncidentDetail = {
@@ -335,12 +362,12 @@ export async function adminResolveCargoDamage(
 /** Open incident counters by family, for the admin dashboard. */
 export async function countOpenIncidentsByFamily(db: Db): Promise<Record<string, number>> {
   const rows = await db
-    .select({ family: fulfillmentIncidents.family, id: fulfillmentIncidents.id })
+    .select({ family: fulfillmentIncidents.family, count: sql<number>`count(*)::int` })
     .from(fulfillmentIncidents)
     .where(isNull(fulfillmentIncidents.closedAt))
-    .limit(1000)
+    .groupBy(fulfillmentIncidents.family)
   const out: Record<string, number> = {}
-  for (const r of rows) out[r.family] = (out[r.family] ?? 0) + 1
+  for (const r of rows) out[r.family] = Number(r.count)
   return out
 }
 

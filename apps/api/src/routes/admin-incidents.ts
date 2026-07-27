@@ -16,6 +16,7 @@ import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
 import { requireIdempotencyKey } from '../security/idempotency-key'
 import type { Context } from 'hono'
 import type { AppContext } from '../env'
+import { PaginationCursorError } from '../services/keyset-pagination'
 
 export const adminIncidentRoutes = createRouter()
 
@@ -23,6 +24,7 @@ const UUID = z.string().uuid()
 
 function mapError(error: unknown): never {
   if (error instanceof IncidentError) throw new HTTPException(error.status, { message: JSON.stringify({ error: error.message, code: error.code }) })
+  if (error instanceof PaginationCursorError) throw new HTTPException(400, { message: error.message })
   throw error
 }
 
@@ -57,13 +59,16 @@ adminIncidentRoutes.get('/admin/fulfillment-incidents', async (c) => {
   }
   const limitRaw = Number(c.req.query('limit') ?? '50')
   if (!Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 100) throw new HTTPException(400, { message: 'Limite inválido' })
-  const beforeRaw = c.req.query('before')
-  const before = beforeRaw ? new Date(beforeRaw) : undefined
-  if (beforeRaw && (!before || Number.isNaN(before.getTime()))) throw new HTTPException(400, { message: 'Cursor inválido' })
-  const incidents = await listAdminFulfillmentIncidents(c.get('db'), {
-    family, open: c.req.query('open') === 'true', before, limit: limitRaw,
+  const cursor = c.req.query('cursor')
+  if (cursor && cursor.length > 500) throw new HTTPException(400, { message: 'Cursor inválido' })
+  const page = await listAdminFulfillmentIncidents(c.get('db'), {
+    family, open: c.req.query('open') === 'true', cursor, limit: limitRaw,
   }).catch(mapError)
-  return c.json({ incidents, openByFamily: await countOpenIncidentsByFamily(c.get('db')) }, 200)
+  return c.json({
+    incidents: page.items,
+    nextCursor: page.nextCursor,
+    openByFamily: await countOpenIncidentsByFamily(c.get('db')),
+  }, 200)
 })
 
 adminIncidentRoutes.get('/admin/fulfillment-incidents/:incidentId', async (c) => {

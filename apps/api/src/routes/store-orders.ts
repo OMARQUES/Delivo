@@ -33,6 +33,7 @@ import { reportDriverNoShow } from '../services/assignment-interruption.service'
 import { retargetRescueTransfer } from '../services/rescue.service'
 import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
 import { requireIdempotencyKey } from '../security/idempotency-key'
+import { PaginationCursorError } from '../services/keyset-pagination'
 
 export const storeOrderRoutes = createRouter()
 
@@ -62,6 +63,7 @@ function rethrow(e: unknown): never {
   if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof FulfillmentGenerationError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof IncidentError) throw new HTTPException(e.status === 422 ? 409 : e.status, { message: e.message })
+  if (e instanceof PaginationCursorError) throw new HTTPException(400, { message: e.message })
   throw e
 }
 
@@ -117,10 +119,19 @@ storeOrderRoutes.openapi(
   createRoute({
     method: 'get',
     path: '/store/me/orders',
-    request: { query: z.object({ scope: z.enum(['active', 'done', 'returns']).default('active') }) },
-    responses: { 200: { description: 'Fila', content: { 'application/json': { schema: z.array(Out) } } } },
+    request: { query: z.object({
+      scope: z.enum(['active', 'done', 'returns']).default('active'),
+      cursor: z.string().max(500).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+    }) },
+    responses: { 200: { description: 'Fila', content: { 'application/json': { schema: z.object({ items: z.array(Out), nextCursor: z.string().nullable() }) } } } },
   }),
-  async (c) => c.json(await listStoreOrders(c.get('db'), requireStoreId(c), c.req.valid('query').scope, c.get('auth')!.sub), 200),
+  async (c) => {
+    const query = c.req.valid('query')
+    return c.json(await listStoreOrders(
+      c.get('db'), requireStoreId(c), query.scope, c.get('auth')!.sub, query,
+    ).catch(rethrow), 200)
+  },
 )
 
 storeOrderRoutes.openapi(
@@ -246,8 +257,14 @@ const RequestKeyBody = z.object({ requestId: z.string().min(8).max(200) })
 
 storeOrderRoutes.openapi(createRoute({
   method: 'get', path: '/store/me/fulfillment',
+  request: { query: z.object({
+    cursor: z.string().max(500).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  }) },
   responses: { 200: { description: 'Entregas, devoluções e incidentes da loja', content: { 'application/json': { schema: PickupOut } } } },
-}), async (c) => c.json(await getStoreFulfillment(c.get('db'), requireStoreId(c)), 200))
+}), async (c) => c.json(await getStoreFulfillment(
+  c.get('db'), requireStoreId(c), c.req.valid('query'),
+).catch(rethrow), 200))
 
 storeOrderRoutes.openapi(createRoute({
   method: 'post', path: '/store/me/delivery-jobs',

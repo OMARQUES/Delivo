@@ -5,7 +5,7 @@ import StoreFulfillmentView from './StoreFulfillmentView.vue'
 const api = vi.hoisted(() => vi.fn<(path: string, init?: RequestInit) => Promise<unknown>>())
 vi.mock('../../lib/api', () => ({ api }))
 
-const EMPTY = { tasks: [], returns: [], incidents: [] }
+const EMPTY = { tasks: [], returns: [], incidents: [], nextCursor: null }
 
 function task(over: Record<string, unknown> = {}) {
   return {
@@ -38,6 +38,29 @@ it('reads the store fulfillment snapshot once on mount', async () => {
   const wrapper = mount(StoreFulfillmentView)
   await flushPromises()
   expect(api).toHaveBeenCalledWith('/store/me/fulfillment')
+  wrapper.unmount()
+})
+
+it('loads the next operational page without replacing the current cards', async () => {
+  api.mockImplementation(async (path: string) => {
+    if (path === '/store/me/fulfillment') {
+      return { ...EMPTY, tasks: [task()], nextCursor: 'page-2' }
+    }
+    if (path === '/store/me/fulfillment?cursor=page-2') {
+      return { ...EMPTY, tasks: [task({ taskId: 'task-2', customerName: 'Bia' })] }
+    }
+    if (path === '/store/me/driver-management') return { links: [] }
+    return {}
+  })
+
+  const wrapper = mount(StoreFulfillmentView)
+  await flushPromises()
+  await wrapper.get('[data-testid="load-more-fulfillment"]').trigger('click')
+  await flushPromises()
+
+  expect(api).toHaveBeenCalledWith('/store/me/fulfillment?cursor=page-2')
+  expect(wrapper.text()).toContain('Ana')
+  expect(wrapper.text()).toContain('Bia')
   wrapper.unmount()
 })
 

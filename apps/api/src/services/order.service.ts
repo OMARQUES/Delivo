@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import type { CheckoutInput } from '@delivery/shared/schemas'
 import {
   calcDeliveryFee,
@@ -37,6 +37,11 @@ import { getOrderProgress } from './order-progress.service'
 import { ensureCustomerStoreConversation, unreadCountsByOrder } from './order-communication.service'
 import { listReturnEvidenceDescriptors } from './return.service'
 import { enqueueStoreOrderAvailable } from '../push/enqueue.service'
+import {
+  boundedPageLimit,
+  decodeCompositeTimestampCursor,
+  encodeCompositeTimestampCursor,
+} from './keyset-pagination'
 
 export class OrderError extends Error {
   constructor(
@@ -329,10 +334,37 @@ export async function createOrder(
   return { order, payment: null }
 }
 
-export async function listCustomerOrders(db: Db, customerId: string) {
-  const rows = await db.select().from(orders).where(eq(orders.customerId, customerId)).orderBy(desc(orders.createdAt)).limit(30)
-  const unread = await unreadCountsByOrder(db, { userId: customerId, role: 'CUSTOMER', storeId: null }, rows.map((row) => row.id), new Date())
-  return rows.map((row) => ({ ...row, conversationUnreadCount: unread[row.id] ?? 0 }))
+type PageQuery = { cursor?: string; limit?: number }
+
+function orderCursorCondition(cursor: { at: Date; id: string } | null | undefined) {
+  if (cursor === undefined) return undefined
+  if (cursor === null) return sql`false`
+  return or(
+    lt(orders.createdAt, cursor.at),
+    and(eq(orders.createdAt, cursor.at), lt(orders.id, cursor.id)),
+  )
+}
+
+export async function listCustomerOrders(db: Db, customerId: string, query: PageQuery = {}) {
+  const limit = boundedPageLimit(query.limit)
+  const cursor = query.cursor
+    ? decodeCompositeTimestampCursor(query.cursor, ['orders']).orders
+    : undefined
+  const rows = await db.select().from(orders)
+    .where(and(eq(orders.customerId, customerId), orderCursorCondition(cursor)))
+    .orderBy(desc(orders.createdAt), desc(orders.id))
+    .limit(limit + 1)
+  const hasMore = rows.length > limit
+  const page = rows.slice(0, limit)
+  const unread = await unreadCountsByOrder(db, { userId: customerId, role: 'CUSTOMER', storeId: null }, page.map((row) => row.id), new Date())
+  const items = page.map((row) => ({ ...row, conversationUnreadCount: unread[row.id] ?? 0 }))
+  const last = page.at(-1)
+  return {
+    items,
+    nextCursor: hasMore && last
+      ? encodeCompositeTimestampCursor({ orders: { at: last.createdAt, id: last.id } })
+      : null,
+  }
 }
 
 /**
@@ -431,7 +463,17 @@ export async function getCustomerOrder(
 
 const ACTIVE_STATUSES = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER', 'OUT_FOR_DELIVERY'] as const
 
-export async function listStoreOrders(db: Db, storeId: string, scope: 'active' | 'done' | 'returns', viewerUserId?: string) {
+export async function listStoreOrders(
+  db: Db,
+  storeId: string,
+  scope: 'active' | 'done' | 'returns',
+  viewerUserId?: string,
+  query: PageQuery = {},
+) {
+  const limit = boundedPageLimit(query.limit)
+  const cursor = query.cursor
+    ? decodeCompositeTimestampCursor(query.cursor, ['orders']).orders
+    : undefined
   const rows = await db
     .select({
       order: orders,
@@ -447,12 +489,16 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
         : scope === 'done'
           ? inArray(orders.status, ['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED'])
           : and(inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']), isNotNull(orders.returnPendingAt), isNull(orders.returnedAt)),
+      orderCursorCondition(cursor),
     ))
-    .orderBy(desc(orders.createdAt))
-    .limit(scope === 'active' ? 100 : scope === 'done' ? 30 : 500)
+    .orderBy(desc(orders.createdAt), desc(orders.id))
+    .limit(limit + 1)
+
+  const hasMore = rows.length > limit
+  const page = rows.slice(0, limit)
 
   // SEC-MEDIA-01: só descritores seguros de evidência, em uma query (sem N+1).
-  const orderIds = rows.map((r) => r.order.id)
+  const orderIds = page.map((r) => r.order.id)
   const [evidence, unread] = await Promise.all([
     listReturnEvidenceDescriptors(db, orderIds),
     viewerUserId
@@ -464,7 +510,7 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
   // customer (platform-wide, matching the prior per-row lookup). An order is the
   // customer's first when no strictly-earlier non-cancelled order exists — i.e. the
   // earliest non-cancelled timestamp is not before this order's createdAt.
-  const customerIds = [...new Set(rows.map((r) => r.order.customerId))]
+  const customerIds = [...new Set(page.map((r) => r.order.customerId))]
   const firstByCustomer = new Map<string, number>()
   if (customerIds.length > 0) {
     const firsts = await db
@@ -477,7 +523,7 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
     }
   }
 
-  return rows.map((r) => {
+  const items = page.map((r) => {
     const firstAt = firstByCustomer.get(r.order.customerId)
     const isFirstOrder = firstAt === undefined || firstAt >= r.order.createdAt.getTime()
     return {
@@ -489,6 +535,13 @@ export async function listStoreOrders(db: Db, storeId: string, scope: 'active' |
       conversationUnreadCount: unread[r.order.id] ?? 0,
     }
   })
+  const last = page.at(-1)?.order
+  return {
+    items,
+    nextCursor: hasMore && last
+      ? encodeCompositeTimestampCursor({ orders: { at: last.createdAt, id: last.id } })
+      : null,
+  }
 }
 
 export async function getStoreOrder(db: Db, storeId: string, orderId: string, viewerUserId?: string) {

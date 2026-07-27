@@ -2938,6 +2938,30 @@ Shared **292/292**, API **1574/1574**, Web **159/159**, Driver **65/65**; reposi
 typecheck, lint and `git diff --check` pass. Branch-local migrations `0070`–`0071`
 remain reset-only deltas to fold into consolidated `0052`. Performance/privacy bounds
 and destructive legacy cutover remain steps 11–12, so the task stays `IN_PROGRESS`.
+**Correction progress — bounded production reads and location retention (2026-07-27):**
+Customer and Store order histories, Store operations, Driver operations and the ADMIN
+incident queue now use opaque, validated `(created_at, id)` keyset cursors with a default
+page of 50 and hard maximum of 100. Store/Driver composite cursors advance tasks/jobs,
+returns and rescue/incident queues independently; Driver pages select complete jobs before
+loading their tasks, so a multi-order package is never split. All page enrichment is
+set-based and ADMIN family counters use one grouped aggregate. Assignment-scoped location
+proofs now carry an indexed FK instead of relying on a textual target reference; closing
+the assignment hides them through existing authorization and schedules exact coordinates
+for purge after 90 days. A disposable multi-Store fixture loaded **50,000 orders**,
+**50,000 tasks**, **50,000 incidents** and **5,000 returns**; all seven hot page plans used
+their tenant/global partial composite indexes and returned at most 50 rows per queue.
+The fixture rolls back and drops its fixed local-only database. PostCSS is pinned minimally
+to **8.5.18** through the pnpm 11 workspace override; `pnpm audit --prod --audit-level high`
+reports no known vulnerabilities. The Driver QR scanner is now lazy-loaded: the normal
+delivery screen chunk fell from **501.33 kB** to **22.27 kB**, while the camera-only
+scanner became a separate **479.17 kB** chunk. Focused pagination, retention, rescue and
+operation evidence passes; Shared **292/292**, API **1581/1581**, Web **160/160** and
+Driver **66/66** pass. Repository typecheck, lint, production build, dependency audit,
+`git diff --check`, the 50k fixture and two independent migration-from-zero/no-op reruns
+pass on the final step-11 schema.
+Branch-local migration `0072` remains reset-only and will be folded into consolidated
+`0052` during the destructive cutover. Legacy removal is still pending, so the task
+remains `IN_PROGRESS`.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

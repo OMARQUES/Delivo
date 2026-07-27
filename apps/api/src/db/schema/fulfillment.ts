@@ -106,6 +106,8 @@ export const fulfillmentTasks = pgTable(
     uniqueIndex('fulfillment_tasks_id_order_unique').on(t.id, t.orderId),
     uniqueIndex('fulfillment_tasks_id_order_store_unique').on(t.id, t.orderId, t.storeId),
     index('fulfillment_tasks_store_status_idx').on(t.storeId, t.status),
+    index('fulfillment_tasks_store_status_created_id_idx')
+      .on(t.storeId, t.status, t.createdAt, t.id),
     index('fulfillment_tasks_status_idx').on(t.status),
     index('fulfillment_tasks_replaces_idx').on(t.replacesTaskId).where(sql`${t.replacesTaskId} is not null`),
     // A closed task is terminal; an open one is not.
@@ -413,6 +415,12 @@ export const returnObligations = pgTable(
     uniqueIndex('return_obligations_open_task_unique').on(t.taskId).where(sql`${t.closedAt} is null`),
     index('return_obligations_store_status_idx').on(t.storeId, t.status),
     index('return_obligations_driver_idx').on(t.driverUserId, t.status),
+    index('return_obligations_open_store_created_id_idx')
+      .on(t.storeId, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.closedAt} is null`),
+    index('return_obligations_open_driver_created_id_idx')
+      .on(t.driverUserId, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.closedAt} is null`),
     // A closed obligation is in a terminal state; an open one is not.
     check(
       'return_obligations_closed_coherent',

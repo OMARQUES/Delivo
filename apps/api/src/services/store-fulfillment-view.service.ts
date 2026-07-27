@@ -1,5 +1,6 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import {
   deliveryAssignmentTasks,
   deliveryAssignments,
@@ -12,6 +13,12 @@ import {
   users,
 } from '../db/schema'
 import type { FulfillmentTaskStatus, OrderStatus, PickupConfirmationMode } from '@delivery/shared'
+import {
+  boundedPageLimit,
+  decodeCompositeTimestampCursor,
+  encodeCompositeTimestampCursor,
+  type TimestampCursor,
+} from './keyset-pagination'
 
 /**
  * OPS-EXCEPTIONS-01 phase 10: the Store's fulfillment read over the unified core.
@@ -88,6 +95,7 @@ export type StoreFulfillment = {
   tasks: StoreTaskCard[]
   returns: StoreReturnCard[]
   incidents: StoreIncidentCard[]
+  nextCursor: string | null
 }
 
 /** Open incidents per task, most recent first, for O(1) card enrichment. */
@@ -117,8 +125,26 @@ async function openIncidentsByTask(db: Db, taskIds: string[]) {
 }
 
 /** The Store's open fulfillment work: dispatchable + in-flight tasks, returns and incidents. */
-export async function getStoreFulfillment(db: Db, storeId: string): Promise<StoreFulfillment> {
-  const rows = await db
+export async function getStoreFulfillment(
+  db: Db,
+  storeId: string,
+  query: { cursor?: string; limit?: number } = {},
+): Promise<StoreFulfillment> {
+  const limit = boundedPageLimit(query.limit)
+  const cursors = query.cursor
+    ? decodeCompositeTimestampCursor(query.cursor, ['tasks', 'returns', 'incidents'])
+    : undefined
+  const after = (atColumn: AnyPgColumn, idColumn: AnyPgColumn, cursor: TimestampCursor | null | undefined) => {
+    if (cursor === null) return sql`false`
+    if (!cursor) return undefined
+    return or(gt(atColumn, cursor.at), and(eq(atColumn, cursor.at), gt(idColumn, cursor.id)))
+  }
+  const before = (atColumn: AnyPgColumn, idColumn: AnyPgColumn, cursor: TimestampCursor | null | undefined) => {
+    if (cursor === null) return sql`false`
+    if (!cursor) return undefined
+    return or(lt(atColumn, cursor.at), and(eq(atColumn, cursor.at), lt(idColumn, cursor.id)))
+  }
+  const taskRows = await db
     .select({
       taskId: fulfillmentTasks.id,
       orderId: fulfillmentTasks.orderId,
@@ -156,9 +182,12 @@ export async function getStoreFulfillment(db: Db, storeId: string): Promise<Stor
     .where(and(
       eq(fulfillmentTasks.storeId, storeId),
       inArray(fulfillmentTasks.status, ['PLANNED', 'READY', 'ACTIVE', 'AWAITING_RETURN', 'AWAITING_RESOLUTION']),
+      after(fulfillmentTasks.createdAt, fulfillmentTasks.id, cursors?.tasks),
     ))
-    .orderBy(fulfillmentTasks.createdAt)
-    .limit(200)
+    .orderBy(asc(fulfillmentTasks.createdAt), asc(fulfillmentTasks.id))
+    .limit(limit + 1)
+  const tasksHaveMore = taskRows.length > limit
+  const rows = taskRows.slice(0, limit)
 
   const driverIds = [...new Set(rows.map((r) => r.driverUserId).filter((id): id is string => id !== null))]
   const driverNames = new Map<string, string>()
@@ -206,14 +235,21 @@ export async function getStoreFulfillment(db: Db, storeId: string): Promise<Stor
       driverReturnedAt: returnObligations.driverReturnedAt,
       totalPayCents: returnObligations.totalPayCents,
       driverName: users.name,
+      createdAt: returnObligations.createdAt,
     })
     .from(returnObligations)
     .leftJoin(users, eq(returnObligations.driverUserId, users.id))
-    .where(and(eq(returnObligations.storeId, storeId), isNull(returnObligations.closedAt)))
-    .orderBy(desc(returnObligations.createdAt))
-    .limit(100)
+    .where(and(
+      eq(returnObligations.storeId, storeId),
+      isNull(returnObligations.closedAt),
+      before(returnObligations.createdAt, returnObligations.id, cursors?.returns),
+    ))
+    .orderBy(desc(returnObligations.createdAt), desc(returnObligations.id))
+    .limit(limit + 1)
+  const returnsHaveMore = returnRows.length > limit
+  const returnPage = returnRows.slice(0, limit)
 
-  const returns: StoreReturnCard[] = returnRows.map((r) => ({
+  const returns: StoreReturnCard[] = returnPage.map((r) => ({
     obligationId: r.obligationId,
     taskId: r.taskId,
     orderId: r.orderId,
@@ -224,7 +260,7 @@ export async function getStoreFulfillment(db: Db, storeId: string): Promise<Stor
     totalPayCents: r.totalPayCents,
   }))
 
-  const incidentRows = await db
+  const allIncidentRows = await db
     .select({
       id: fulfillmentIncidents.id,
       family: fulfillmentIncidents.family,
@@ -236,9 +272,24 @@ export async function getStoreFulfillment(db: Db, storeId: string): Promise<Stor
       createdAt: fulfillmentIncidents.createdAt,
     })
     .from(fulfillmentIncidents)
-    .where(and(eq(fulfillmentIncidents.storeId, storeId), isNull(fulfillmentIncidents.closedAt)))
-    .orderBy(desc(fulfillmentIncidents.createdAt))
-    .limit(100)
+    .where(and(
+      eq(fulfillmentIncidents.storeId, storeId),
+      isNull(fulfillmentIncidents.closedAt),
+      before(fulfillmentIncidents.createdAt, fulfillmentIncidents.id, cursors?.incidents),
+    ))
+    .orderBy(desc(fulfillmentIncidents.createdAt), desc(fulfillmentIncidents.id))
+    .limit(limit + 1)
+  const incidentsHaveMore = allIncidentRows.length > limit
+  const incidentRows = allIncidentRows.slice(0, limit)
+  const taskLast = rows.at(-1)
+  const returnLast = returnPage.at(-1)
+  const incidentLast = incidentRows.at(-1)
+  const nextState = {
+    tasks: tasksHaveMore && taskLast ? { at: taskLast.createdAt, id: taskLast.taskId } : null,
+    returns: returnsHaveMore && returnLast ? { at: returnLast.createdAt, id: returnLast.obligationId } : null,
+    incidents: incidentsHaveMore && incidentLast ? { at: incidentLast.createdAt, id: incidentLast.id } : null,
+  }
+  const hasMore = Object.values(nextState).some((value) => value !== null)
 
   return {
     tasks,
@@ -248,5 +299,6 @@ export async function getStoreFulfillment(db: Db, storeId: string): Promise<Stor
       affectedTaskId: r.affectedTaskId, currentDeadlineAt: r.currentDeadlineAt?.toISOString() ?? null,
       createdAt: r.createdAt.toISOString(),
     })),
+    nextCursor: hasMore ? encodeCompositeTimestampCursor(nextState) : null,
   }
 }

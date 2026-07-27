@@ -413,8 +413,8 @@ describe('POST /orders/quote + POST /orders', () => {
         requestId: res.headers.get('x-request-id'),
       })
       const list = await listCustomerOrders(testDb, customerId)
-      expect(list.length).toBe(1)
-      expect(list[0]!.status).toBe('AWAITING_PAYMENT')
+      expect(list.items).toHaveLength(1)
+      expect(list.items[0]!.status).toBe('AWAITING_PAYMENT')
     } finally {
       vi.restoreAllMocks()
     }
@@ -484,7 +484,7 @@ describe('GET /orders + /orders/:id', () => {
   it('lists own orders; detail includes items/events; 404 others order', async () => {
     const { order: created } = await createOrder(testDb, customerId, checkout())
     const list = await req('/orders')
-    expect(((await list.json()) as unknown[]).length).toBe(1)
+    expect(((await list.json()) as { items: unknown[] }).items).toHaveLength(1)
     const detail = await req(`/orders/${created.id}`)
     expect(detail.status).toBe(200)
     const body = (await detail.json()) as { items: unknown[]; events: unknown[] }

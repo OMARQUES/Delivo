@@ -66,7 +66,7 @@ type IncidentCard = {
   affectedTaskId: string | null
   currentDeadlineAt: string | null
 }
-type Fulfillment = { tasks: TaskCard[]; returns: ReturnCard[]; incidents: IncidentCard[] }
+type Fulfillment = { tasks: TaskCard[]; returns: ReturnCard[]; incidents: IncidentCard[]; nextCursor: string | null }
 type PickupProof = { mode: 'CLICK' | 'QR' | 'NONE'; pin: string; qrToken: string | null; qrExpiresAt: string | null }
 type DriverOption = { driverUserId: string; name: string }
 type AmendmentEditor = {
@@ -82,6 +82,8 @@ type AmendmentEditor = {
 const tasks = ref<TaskCard[]>([])
 const returns = ref<ReturnCard[]>([])
 const incidents = ref<IncidentCard[]>([])
+const nextCursor = ref<string | null>(null)
+const loadingMore = ref(false)
 const drivers = ref<DriverOption[]>([])
 const error = ref('')
 const busy = ref<string | null>(null)
@@ -112,11 +114,38 @@ async function load(ctx: RefreshRunContext): Promise<void> {
     tasks.value = snapshot.tasks
     returns.value = snapshot.returns
     incidents.value = snapshot.incidents
+    nextCursor.value = snapshot.nextCursor
     // Drop selections that are no longer dispatchable (accepted elsewhere, cancelled, …).
     const stillSelectable = new Set(snapshot.tasks.filter((t) => t.dispatchable).map((t) => t.taskId))
     selected.value = new Set([...selected.value].filter((id) => stillSelectable.has(id)))
   } catch (e) {
     if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro'
+  }
+}
+
+function appendUnique<T>(current: T[], incoming: T[], keyOf: (item: T) => string): T[] {
+  const known = new Set(current.map(keyOf))
+  return [...current, ...incoming.filter((item) => !known.has(keyOf(item)))]
+}
+
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value
+  if (!cursor || loadingMore.value) return
+  loadingMore.value = true
+  error.value = ''
+  try {
+    const snapshot = await api<Fulfillment>(
+      `/store/me/fulfillment?cursor=${encodeURIComponent(cursor)}`,
+    )
+    if (nextCursor.value !== cursor) return
+    tasks.value = appendUnique(tasks.value, snapshot.tasks, (task) => task.taskId)
+    returns.value = appendUnique(returns.value, snapshot.returns, (item) => item.obligationId)
+    incidents.value = appendUnique(incidents.value, snapshot.incidents, (incident) => incident.id)
+    nextCursor.value = snapshot.nextCursor
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível carregar mais operações.'
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -545,6 +574,17 @@ const addressOf = (t: TaskCard) => t.destAddressText ?? 'Retirada no balcão'
         </li>
       </ul>
     </section>
+
+    <button
+      v-if="nextCursor"
+      type="button"
+      data-testid="load-more-fulfillment"
+      class="w-full rounded border px-3 py-2 text-sm"
+      :disabled="loadingMore"
+      @click="loadMore"
+    >
+      {{ loadingMore ? 'Carregando…' : 'Carregar mais operações' }}
+    </button>
 
     <div
       v-if="amendmentEditor"

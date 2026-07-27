@@ -37,6 +37,33 @@ it('reads active work once and refreshes for deliveries and conversation topics 
   expect(api).toHaveBeenCalledTimes(3); wrapper.unmount()
 })
 
+it('loads more operations without replacing active work', async () => {
+  api.mockImplementation(async (path: string) => {
+    if (path === '/driver/operations') {
+      return { active: [activeTask()], returns: [], rescueSources: [], nextCursor: 'page-2' }
+    }
+    if (path === '/driver/operations?cursor=page-2') {
+      return {
+        active: [activeTask({ taskId: 'task-2', jobId: 'job-2', customerName: 'Bia' })],
+        returns: [],
+        rescueSources: [],
+        nextCursor: null,
+      }
+    }
+    return {}
+  })
+
+  const wrapper = mount(DeliveriesView)
+  await flushPromises()
+  await wrapper.get('[data-testid="load-more-driver-operations"]').trigger('click')
+  await flushPromises()
+
+  expect(api).toHaveBeenCalledWith('/driver/operations?cursor=page-2')
+  expect(wrapper.text()).toContain('Cliente')
+  expect(wrapper.text()).toContain('Bia')
+  wrapper.unmount()
+})
+
 it('delivers an active task with the customer code', async () => {
   api.mockImplementation(async (path: string) => path === '/driver/operations' ? { active: [activeTask()], returns: [] } : {})
   const wrapper = mount(DeliveriesView); await flushPromises()

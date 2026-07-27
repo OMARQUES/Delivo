@@ -26,6 +26,7 @@ type OrderRow = {
   createdAt: string
   conversationUnreadCount?: number
 }
+type OrderPage = { items: OrderRow[]; nextCursor: string | null }
 
 type OrderDetail = OrderRow & {
   addressText: string | null
@@ -45,6 +46,9 @@ type OrderDetail = OrderRow & {
 
 const active = ref<OrderRow[]>([])
 const done = ref<OrderRow[]>([])
+const activeCursor = ref<string | null>(null)
+const doneCursor = ref<string | null>(null)
+const loadingMore = ref<'active' | 'done' | null>(null)
 const historyLoaded = ref(false)
 const detail = ref<OrderDetail | null>(null)
 const detailLoading = ref(false)
@@ -56,9 +60,10 @@ const push = webPushFor('STORE')
 
 async function load(ctx: RefreshRunContext) {
   try {
-    const rows = await api<OrderRow[]>('/store/me/orders?scope=active')
+    const page = await api<OrderPage>('/store/me/orders?scope=active')
     if (ctx.isStale()) return
-    active.value = rows
+    active.value = page.items
+    activeCursor.value = page.nextCursor
     error.value = ''
     if (detail.value) void openDetail(detail.value.id)
   } catch (cause) {
@@ -74,10 +79,31 @@ async function loadHistory(event: Event) {
   const disclosure = event.currentTarget as HTMLDetailsElement
   if (!disclosure.open || historyLoaded.value) return
   try {
-    done.value = await api<OrderRow[]>('/store/me/orders?scope=done')
+    const page = await api<OrderPage>('/store/me/orders?scope=done')
+    done.value = page.items
+    doneCursor.value = page.nextCursor
     historyLoaded.value = true
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Não foi possível carregar o histórico.'
+  }
+}
+
+async function loadMore(scope: 'active' | 'done') {
+  const cursor = scope === 'active' ? activeCursor.value : doneCursor.value
+  if (!cursor || loadingMore.value) return
+  loadingMore.value = scope
+  try {
+    const page = await api<OrderPage>(
+      `/store/me/orders?scope=${scope}&cursor=${encodeURIComponent(cursor)}`,
+    )
+    const current = scope === 'active' ? activeCursor : doneCursor
+    if (current.value !== cursor) return
+    ;(scope === 'active' ? active.value : done.value).push(...page.items)
+    current.value = page.nextCursor
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Não foi possível carregar mais pedidos.'
+  } finally {
+    loadingMore.value = null
   }
 }
 
@@ -187,6 +213,9 @@ const createdLabel = (iso: string) => new Date(iso).toLocaleString('pt-BR')
           </RouterLink>
         </li>
       </ul>
+      <button v-if="activeCursor" type="button" class="mt-2 rounded border px-3 py-1 text-sm underline" :disabled="loadingMore !== null" @click="loadMore('active')">
+        Carregar mais pedidos atuais
+      </button>
     </section>
 
     <details @toggle="loadHistory">
@@ -208,6 +237,9 @@ const createdLabel = (iso: string) => new Date(iso).toLocaleString('pt-BR')
           </button>
         </li>
       </ul>
+      <button v-if="doneCursor" type="button" class="mt-2 rounded border px-3 py-1 text-sm underline" :disabled="loadingMore !== null" @click="loadMore('done')">
+        Carregar mais histórico
+      </button>
     </details>
 
     <div v-if="detail" class="fixed inset-0 z-40 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" @click.self="closeDetail">
