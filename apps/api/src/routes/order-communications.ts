@@ -4,7 +4,6 @@ import { HTTPException } from 'hono/http-exception'
 import {
   MarkConversationReadSchema,
   MessageHistoryQuerySchema,
-  ORDER_CONVERSATION_KINDS,
   OpenSupportEscalationSchema,
   SendOrderMessageSchema,
 } from '@delivery/shared'
@@ -48,7 +47,7 @@ function rethrow(error: unknown): never {
 
 const Out = z.object({}).passthrough()
 const OrderParam = z.object({ orderId: z.uuid() })
-const ChannelParam = z.object({ orderId: z.uuid(), kind: z.enum(ORDER_CONVERSATION_KINDS) })
+const ChannelParam = z.object({ orderId: z.uuid(), conversationId: z.uuid() })
 
 communicationRoutes.openapi(createRoute({
   method: 'get', path: '/order-communications/orders/{orderId}/channels',
@@ -60,60 +59,60 @@ communicationRoutes.openapi(createRoute({
 })
 
 communicationRoutes.openapi(createRoute({
-  method: 'get', path: '/order-communications/orders/{orderId}/channels/{kind}/messages',
+  method: 'get', path: '/order-communications/orders/{orderId}/channels/{conversationId}/messages',
   request: { params: ChannelParam, query: MessageHistoryQuerySchema },
   responses: { 200: { description: 'Histórico da conversa', content: { 'application/json': { schema: Out } } } },
 }), async (c) => {
-  const { orderId, kind } = c.req.valid('param')
+  const { orderId, conversationId } = c.req.valid('param')
   const query = c.req.valid('query')
-  const history = await getChannelHistory(c.get('db'), actorOf(c), orderId, kind, query, new Date()).catch(rethrow)
+  const history = await getChannelHistory(c.get('db'), actorOf(c), orderId, conversationId, query, new Date()).catch(rethrow)
   return c.json(history, 200)
 })
 
 communicationRoutes.openapi(createRoute({
-  method: 'post', path: '/order-communications/orders/{orderId}/channels/{kind}/messages',
+  method: 'post', path: '/order-communications/orders/{orderId}/channels/{conversationId}/messages',
   request: { params: ChannelParam, body: { content: { 'application/json': { schema: SendOrderMessageSchema } } } },
   responses: {
     200: { description: 'Mensagem idempotente', content: { 'application/json': { schema: Out } } },
     201: { description: 'Mensagem criada', content: { 'application/json': { schema: Out } } },
   },
 }), async (c) => {
-  const { orderId, kind } = c.req.valid('param')
+  const { orderId, conversationId } = c.req.valid('param')
   const actor = actorOf(c)
   // Authorize the channel before consuming its rate-limit subject.
-  await assertChannelAccessible(c.get('db'), actor, orderId, kind, new Date()).catch(rethrow)
-  await consumeAll(c, [POLICIES.orderMessageSendChannelMinute], `${actor.userId}:${orderId}:${kind}`)
+  await assertChannelAccessible(c.get('db'), actor, orderId, conversationId, new Date()).catch(rethrow)
+  await consumeAll(c, [POLICIES.orderMessageSendChannelMinute], `${actor.userId}:${conversationId}`)
   await consumeAll(c, [POLICIES.orderMessageSendGlobalMinute], actor.userId)
-  const result = await sendChannelMessage(c.get('db'), actor, orderId, kind, c.req.valid('json'), new Date()).catch(rethrow)
+  const result = await sendChannelMessage(c.get('db'), actor, orderId, conversationId, c.req.valid('json'), new Date()).catch(rethrow)
   return c.json(result.message, result.created ? 201 : 200)
 })
 
 communicationRoutes.openapi(createRoute({
-  method: 'post', path: '/order-communications/orders/{orderId}/channels/{kind}/read',
+  method: 'post', path: '/order-communications/orders/{orderId}/channels/{conversationId}/read',
   request: { params: ChannelParam, body: { content: { 'application/json': { schema: MarkConversationReadSchema } } } },
   responses: { 204: { description: 'Leitura registrada' } },
 }), async (c) => {
-  const { orderId, kind } = c.req.valid('param')
-  await markChannelRead(c.get('db'), actorOf(c), orderId, kind, c.req.valid('json').messageId, new Date()).catch(rethrow)
+  const { orderId, conversationId } = c.req.valid('param')
+  await markChannelRead(c.get('db'), actorOf(c), orderId, conversationId, c.req.valid('json').messageId, new Date()).catch(rethrow)
   return c.body(null, 204)
 })
 
 communicationRoutes.openapi(createRoute({
-  method: 'post', path: '/order-communications/orders/{orderId}/channels/{kind}/escalations',
+  method: 'post', path: '/order-communications/orders/{orderId}/channels/{conversationId}/escalations',
   request: { params: ChannelParam, body: { content: { 'application/json': { schema: OpenSupportEscalationSchema } } } },
   responses: {
     200: { description: 'Atendimento já aberto', content: { 'application/json': { schema: Out } } },
     201: { description: 'Atendimento aberto', content: { 'application/json': { schema: Out } } },
   },
 }), async (c) => {
-  const { orderId, kind } = c.req.valid('param')
+  const { orderId, conversationId } = c.req.valid('param')
   const actor = actorOf(c)
-  await assertChannelAccessible(c.get('db'), actor, orderId, kind, new Date()).catch(rethrow)
+  await assertChannelAccessible(c.get('db'), actor, orderId, conversationId, new Date()).catch(rethrow)
   // The description is persisted as a message, so it consumes the same channel/global
   // message budgets in addition to the bounded escalation-open budget.
-  await consumeAll(c, [POLICIES.orderMessageSendChannelMinute], `${actor.userId}:${orderId}:${kind}`)
+  await consumeAll(c, [POLICIES.orderMessageSendChannelMinute], `${actor.userId}:${conversationId}`)
   await consumeAll(c, [POLICIES.orderMessageSendGlobalMinute], actor.userId)
   await consumeAll(c, [POLICIES.orderEscalationOpenPrincipalHour], actor.userId)
-  const result = await openSupportEscalation(c.get('db'), actor, orderId, kind, c.req.valid('json'), new Date()).catch(rethrow)
+  const result = await openSupportEscalation(c.get('db'), actor, orderId, conversationId, c.req.valid('json'), new Date()).catch(rethrow)
   return c.json({ escalationId: result.escalation.id, status: result.escalation.status }, result.created ? 201 : 200)
 })

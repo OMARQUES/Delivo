@@ -24,7 +24,10 @@ import ConversationPanel from './ConversationPanel.vue'
 const MALICIOUS = '<script>alert(1)</script><img src=x onerror="alert(2)"> visite http://evil.example agora 😀\nlinha 2'
 
 beforeEach(() => {
-  mocks.listChannels.mockResolvedValue([{ kind: 'CUSTOMER_STORE', writable: true, unreadCount: 0, lastMessageAt: null, escalationOpen: false }])
+  mocks.listChannels.mockResolvedValue([{
+    id: 'channel-1', kind: 'CUSTOMER_STORE', taskId: null, assignmentId: null,
+    generationLabel: null, writable: true, unreadCount: 0, lastMessageAt: null, escalationOpen: false,
+  }])
   mocks.getChannelMessages.mockResolvedValue({
     messages: [{ id: 'm1', senderRole: 'STORE', own: false, text: MALICIOUS, purged: false, createdAt: '2026-07-21T12:00:00Z' }],
     nextCursor: null,
@@ -52,12 +55,15 @@ describe('ConversationPanel', () => {
   it('marks the channel read through the last displayed message id on a visible load', async () => {
     const wrapper = mount(ConversationPanel, { props: { orderId: 'order-1', audience: 'CUSTOMER' } })
     await flushPromises()
-    expect(mocks.markChannelRead).toHaveBeenCalledWith('order-1', 'CUSTOMER_STORE', 'm1')
+    expect(mocks.markChannelRead).toHaveBeenCalledWith('order-1', 'channel-1', 'm1')
     wrapper.unmount()
   })
 
   it('shows a read-only note when the channel is not writable', async () => {
-    mocks.listChannels.mockResolvedValue([{ kind: 'CUSTOMER_STORE', writable: false, unreadCount: 0, lastMessageAt: null, escalationOpen: false }])
+    mocks.listChannels.mockResolvedValue([{
+      id: 'channel-1', kind: 'CUSTOMER_STORE', taskId: null, assignmentId: null,
+      generationLabel: null, writable: false, unreadCount: 0, lastMessageAt: null, escalationOpen: false,
+    }])
     const wrapper = mount(ConversationPanel, { props: { orderId: 'order-1', audience: 'CUSTOMER' } })
     await flushPromises()
     expect(wrapper.find('.composer').exists()).toBe(false)

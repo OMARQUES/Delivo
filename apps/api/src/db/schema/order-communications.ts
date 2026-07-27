@@ -3,6 +3,7 @@ import {
   bigint,
   bigserial,
   check,
+  foreignKey,
   index,
   pgEnum,
   pgTable,
@@ -22,6 +23,7 @@ import {
 } from '@delivery/shared'
 import { orders } from './orders'
 import { users } from './users'
+import { deliveryAssignments, deliveryAssignmentTasks, fulfillmentTasks } from './fulfillment'
 
 // FLOW-COMMS-01: secure, text-only, order-scoped communication. These tables never
 // store peer phone/e-mail/address snapshots, rendered HTML, device IDs, Push tokens,
@@ -38,10 +40,9 @@ export const supportResolutionCode = pgEnum('support_resolution_code', SUPPORT_R
 const ROLE_SNAPSHOT = sql`in ('CUSTOMER', 'STORE', 'DRIVER', 'ADMIN')`
 
 /**
- * One lifecycle record per exposed channel. Driver channels are bound to an explicit
- * communication generation so reassignment revokes the old participant without exposing
- * history to the replacement. Driver identity/access columns are null exactly for
- * CUSTOMER_STORE.
+ * One lifecycle record per exposed channel. Driver channels are bound to the exact
+ * fulfillment task + immutable assignment generation. Reassignment revokes only that
+ * assignment's channels, without exposing its history to the replacement Driver.
  */
 export const orderConversations = pgTable(
   'order_conversations',
@@ -49,8 +50,9 @@ export const orderConversations = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'restrict' }),
     kind: orderConversationKind('kind').notNull(),
+    taskId: uuid('fulfillment_task_id'),
+    assignmentId: uuid('delivery_assignment_id'),
     driverUserId: uuid('driver_user_id').references(() => users.id, { onDelete: 'restrict' }),
-    driverGeneration: uuid('driver_generation'),
     driverAccess: driverConversationAccess('driver_access'),
     accessEndedAt: timestamp('access_ended_at', { withTimezone: true }),
     accessEndedReason: text('access_ended_reason'),
@@ -61,18 +63,35 @@ export const orderConversations = pgTable(
   },
   (t) => [
     index('order_conversations_order_idx').on(t.orderId),
+    index('order_conversations_task_idx').on(t.taskId).where(sql`${t.taskId} is not null`),
+    index('order_conversations_assignment_idx').on(t.assignmentId).where(sql`${t.assignmentId} is not null`),
     index('order_conversations_driver_idx').on(t.driverUserId).where(sql`${t.driverUserId} is not null`),
     index('order_conversations_purge_idx').on(t.purgeAfter).where(sql`${t.purgeAfter} is not null`),
     uniqueIndex('order_conversations_customer_store_unique')
       .on(t.orderId)
       .where(sql`${t.kind} = 'CUSTOMER_STORE'`),
     uniqueIndex('order_conversations_driver_identity_unique')
-      .on(t.orderId, t.kind, t.driverGeneration)
-      .where(sql`${t.driverGeneration} is not null`),
+      .on(t.kind, t.taskId, t.assignmentId)
+      .where(sql`${t.assignmentId} is not null`),
+    foreignKey({
+      columns: [t.taskId, t.orderId],
+      foreignColumns: [fulfillmentTasks.id, fulfillmentTasks.orderId],
+      name: 'order_conversations_task_order_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.assignmentId, t.driverUserId],
+      foreignColumns: [deliveryAssignments.id, deliveryAssignments.driverUserId],
+      name: 'order_conversations_assignment_driver_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.assignmentId, t.taskId],
+      foreignColumns: [deliveryAssignmentTasks.assignmentId, deliveryAssignmentTasks.taskId],
+      name: 'order_conversations_assignment_task_fk',
+    }).onDelete('restrict'),
     check(
       'order_conversations_driver_fields_coherent',
-      sql`(${t.kind} = 'CUSTOMER_STORE' and ${t.driverUserId} is null and ${t.driverGeneration} is null and ${t.driverAccess} is null)
-        or (${t.kind} <> 'CUSTOMER_STORE' and ${t.driverUserId} is not null and ${t.driverGeneration} is not null and ${t.driverAccess} is not null)`,
+      sql`(${t.kind} = 'CUSTOMER_STORE' and ${t.taskId} is null and ${t.assignmentId} is null and ${t.driverUserId} is null and ${t.driverAccess} is null)
+        or (${t.kind} <> 'CUSTOMER_STORE' and ${t.taskId} is not null and ${t.assignmentId} is not null and ${t.driverUserId} is not null and ${t.driverAccess} is not null)`,
     ),
     check(
       'order_conversations_access_ended_pair',

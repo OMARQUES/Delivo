@@ -5,32 +5,32 @@ import { getChannelMessages, listChannels, markChannelRead, openEscalation, send
 import { pushHealth, subscribePushHealth } from '../lib/push'
 
 const props = defineProps<{ orderId: string }>()
-const channels = ref<ChannelSummary[]>([]); const activeKind = ref<OrderConversationKind | null>(null)
+const channels = ref<ChannelSummary[]>([]); const activeChannelId = ref<string | null>(null)
 const messages = ref<ConversationMessage[]>([]); const nextCursor = ref<string | null>(null)
 const draft = ref(''); const error = ref(''); const status = ref(''); const sending = ref(false)
 const loadingOlder = ref(false); const openingEscalation = ref(false)
 const escalationText = ref(''); const escalationReason = ref<(typeof SUPPORT_ESCALATION_REASONS)[number]>('ORDER_DELAY'); const showEscalation = ref(false)
-const active = computed(() => channels.value.find((channel) => channel.kind === activeKind.value) ?? null)
-const activeLabel = computed(() => activeKind.value ? labels[activeKind.value] : '')
+const active = computed(() => channels.value.find((channel) => channel.id === activeChannelId.value) ?? null)
+const activeLabel = computed(() => active.value ? `${labels[active.value.kind]}${active.value.generationLabel === 'CORRECAO' ? ' · correção' : ''}` : '')
 const draftLength = computed(() => Array.from(draft.value.trim().normalize('NFC')).length)
 const escalationLength = computed(() => Array.from(escalationText.value.trim().normalize('NFC')).length)
 let coordinator: AdaptiveRefreshController | undefined; let disposeHealth: (() => void) | undefined
 const labels: Record<OrderConversationKind, string> = { CUSTOMER_STORE: 'Cliente e loja', CUSTOMER_DRIVER: 'Cliente', STORE_DRIVER: 'Loja' }
 
-async function loadMessages(kind: OrderConversationKind, ctx?: RefreshRunContext) {
-  const page = await getChannelMessages(props.orderId, kind); if (ctx?.isStale() || activeKind.value !== kind) return
+async function loadMessages(conversationId: string, ctx?: RefreshRunContext) {
+  const page = await getChannelMessages(props.orderId, conversationId); if (ctx?.isStale() || activeChannelId.value !== conversationId) return
   messages.value = page.messages; nextCursor.value = page.nextCursor
-  if (document.visibilityState === 'visible' && page.messages.at(-1)) await markChannelRead(props.orderId, kind, page.messages.at(-1)!.id).catch(() => {})
+  if (document.visibilityState === 'visible' && page.messages.at(-1)) await markChannelRead(props.orderId, conversationId, page.messages.at(-1)!.id).catch(() => {})
 }
 async function load(ctx: RefreshRunContext) {
-  try { const next = await listChannels(props.orderId); if (ctx.isStale()) return; channels.value = next; if (!activeKind.value || !next.some((channel) => channel.kind === activeKind.value)) { activeKind.value = next[0]?.kind ?? null; messages.value = []; nextCursor.value = null } if (activeKind.value) await loadMessages(activeKind.value, ctx); error.value = '' }
+  try { const next = await listChannels(props.orderId); if (ctx.isStale()) return; channels.value = next; if (!activeChannelId.value || !next.some((channel) => channel.id === activeChannelId.value)) { activeChannelId.value = next[0]?.id ?? null; messages.value = []; nextCursor.value = null } if (activeChannelId.value) await loadMessages(activeChannelId.value, ctx); error.value = '' }
   catch (cause) { if (!ctx.isStale()) error.value = cause instanceof Error ? cause.message : 'Erro ao carregar conversas' }
 }
 function refresh() { return coordinator?.refresh() ?? Promise.resolve() }
-async function select(kind: OrderConversationKind) { activeKind.value = kind; messages.value = []; nextCursor.value = null; await loadMessages(kind) }
-async function older() { if (!activeKind.value || !nextCursor.value || loadingOlder.value) return; const kind = activeKind.value; const cursor = nextCursor.value; loadingOlder.value = true; try { const page = await getChannelMessages(props.orderId, kind, cursor); if (activeKind.value !== kind || nextCursor.value !== cursor) return; messages.value = [...page.messages, ...messages.value]; nextCursor.value = page.nextCursor } finally { loadingOlder.value = false } }
-async function send() { if (!activeKind.value || sending.value || draftLength.value < 1 || draftLength.value > 1_000) return; sending.value = true; try { await sendChannelMessage(props.orderId, activeKind.value, crypto.randomUUID(), draft.value); draft.value = ''; status.value = 'Mensagem enviada.'; await loadMessages(activeKind.value) } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao enviar' } finally { sending.value = false } }
-async function escalate() { if (!activeKind.value || openingEscalation.value || escalationLength.value < 10 || escalationLength.value > 1_000) return; openingEscalation.value = true; try { await openEscalation(props.orderId, activeKind.value, crypto.randomUUID(), escalationReason.value, escalationText.value); showEscalation.value = false; escalationText.value = ''; status.value = 'Atendimento aberto.'; await refresh() } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao abrir atendimento' } finally { openingEscalation.value = false } }
+async function select(conversationId: string) { activeChannelId.value = conversationId; messages.value = []; nextCursor.value = null; await loadMessages(conversationId) }
+async function older() { if (!activeChannelId.value || !nextCursor.value || loadingOlder.value) return; const conversationId = activeChannelId.value; const cursor = nextCursor.value; loadingOlder.value = true; try { const page = await getChannelMessages(props.orderId, conversationId, cursor); if (activeChannelId.value !== conversationId || nextCursor.value !== cursor) return; messages.value = [...page.messages, ...messages.value]; nextCursor.value = page.nextCursor } finally { loadingOlder.value = false } }
+async function send() { if (!activeChannelId.value || sending.value || draftLength.value < 1 || draftLength.value > 1_000) return; sending.value = true; try { await sendChannelMessage(props.orderId, activeChannelId.value, crypto.randomUUID(), draft.value); draft.value = ''; status.value = 'Mensagem enviada.'; await loadMessages(activeChannelId.value) } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao enviar' } finally { sending.value = false } }
+async function escalate() { if (!activeChannelId.value || openingEscalation.value || escalationLength.value < 10 || escalationLength.value > 1_000) return; openingEscalation.value = true; try { await openEscalation(props.orderId, activeChannelId.value, crypto.randomUUID(), escalationReason.value, escalationText.value); showEscalation.value = false; escalationText.value = ''; status.value = 'Atendimento aberto.'; await refresh() } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Falha ao abrir atendimento' } finally { openingEscalation.value = false } }
 function onPush(event: Event) { const detail = (event as CustomEvent<{ topic?: string; orderId?: string }>).detail; if (detail?.topic === 'order-conversations' && detail.orderId === props.orderId) void refresh() }
 onMounted(() => { coordinator = createAdaptiveRefresh({ load, intervalMs: operationalPollingIntervalMs(import.meta.env.VITE_OPERATIONAL_POLL_INTERVAL_MS), pollingEnabled: operationalPollingEnabled(import.meta.env.VITE_DISABLE_POLLING), pushHealth }); void coordinator.start(); disposeHealth = subscribePushHealth(() => coordinator?.syncHealth()); window.addEventListener('delivery:push', onPush) })
 onBeforeUnmount(() => { coordinator?.dispose(); disposeHealth?.(); window.removeEventListener('delivery:push', onPush) })
@@ -39,7 +39,7 @@ onBeforeUnmount(() => { coordinator?.dispose(); disposeHealth?.(); window.remove
 <template>
   <section class="space-y-3" aria-label="Conversas do pedido">
     <p role="note" class="rounded bg-yellow-50 p-2 text-sm">Não compartilhe telefone, e-mail, senhas, dados de pagamento ou códigos.</p>
-    <div class="flex flex-wrap gap-2" role="tablist"><button v-for="channel in channels" :key="channel.kind" type="button" role="tab" :aria-selected="channel.kind === activeKind" :data-testid="`driver-channel-${channel.kind}`" class="rounded border p-2" :class="{ 'bg-black text-white': channel.kind === activeKind }" @click="select(channel.kind)">{{ labels[channel.kind] }}<span v-if="channel.unreadCount"> ({{ channel.unreadCount }})</span></button></div>
+    <div class="flex flex-wrap gap-2" role="tablist"><button v-for="channel in channels" :key="channel.id" type="button" role="tab" :aria-selected="channel.id === activeChannelId" :data-testid="`driver-channel-${channel.kind}`" class="rounded border p-2" :class="{ 'bg-black text-white': channel.id === activeChannelId }" @click="select(channel.id)">{{ labels[channel.kind] }}<template v-if="channel.generationLabel === 'CORRECAO'"> · correção</template><span v-if="channel.unreadCount"> ({{ channel.unreadCount }})</span></button></div>
     <h2 v-if="activeLabel" class="font-semibold" aria-live="polite">Conversa com: {{ activeLabel }}</h2>
     <p v-if="error" role="alert">{{ error }} <button type="button" class="underline" @click="refresh">Tentar novamente</button></p>
     <button v-if="nextCursor" type="button" class="underline" :disabled="loadingOlder" @click="older">Carregar mensagens anteriores</button>

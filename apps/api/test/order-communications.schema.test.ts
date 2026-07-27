@@ -10,6 +10,11 @@ import {
   truncateAll,
 } from './helpers/test-db'
 import {
+  deliveryAssignments,
+  deliveryAssignmentTasks,
+  deliveryJobs,
+  deliveryJobTasks,
+  fulfillmentTasks,
   orderConversationReads,
   orderConversations,
   orderMessages,
@@ -33,10 +38,12 @@ let storeId: string
 let customerId: string
 let driverId: string
 let orderId: string
+const scopes = new Map<string, { taskId: string; assignmentId: string }>()
 
 beforeAll(migrateTestDb)
 beforeEach(async () => {
   await truncateAll()
+  scopes.clear()
   const store = await createActiveStoreTestFixture(storeInput)
   storeId = store.id
   customerId = (await createVerifiedTestUser({ name: 'Ana', email: 'ana@comms-schema.test', role: 'CUSTOMER' })).id
@@ -63,21 +70,48 @@ async function insertCustomerStore() {
   return c!
 }
 async function insertDriverChannel(kind: 'CUSTOMER_DRIVER' | 'STORE_DRIVER', generation = crypto.randomUUID()) {
+  let scope = scopes.get(generation)
+  if (!scope) {
+    const [task] = await testDb.insert(fulfillmentTasks).values({
+      orderId,
+      storeId,
+      customerId,
+      status: 'ACTIVE',
+      fulfillment: 'DELIVERY',
+    }).returning({ id: fulfillmentTasks.id })
+    const [job] = await testDb.insert(deliveryJobs).values({
+      storeId,
+      status: 'IN_ROUTE',
+    }).returning({ id: deliveryJobs.id })
+    await testDb.insert(deliveryJobTasks).values({ jobId: job!.id, taskId: task!.id })
+    const [assignment] = await testDb.insert(deliveryAssignments).values({
+      jobId: job!.id,
+      driverUserId: driverId,
+      status: 'ACTIVE',
+      assignmentMode: 'GENERAL_POOL',
+      pickupConfirmationModeSnapshot: 'CLICK',
+    }).returning({ id: deliveryAssignments.id })
+    await testDb.insert(deliveryAssignmentTasks).values({
+      assignmentId: assignment!.id,
+      taskId: task!.id,
+      payCents: 500,
+    })
+    scope = { taskId: task!.id, assignmentId: assignment!.id }
+    scopes.set(generation, scope)
+  }
   const [c] = await testDb
     .insert(orderConversations)
-    .values({ orderId, kind, driverUserId: driverId, driverGeneration: generation, driverAccess: 'ACTIVE' })
+    .values({ orderId, kind, ...scope, driverUserId: driverId, driverAccess: 'ACTIVE' })
     .returning()
   return c!
 }
 
-describe('orders.communication_driver_generation', () => {
-  it('defaults to null and accepts a uuid', async () => {
-    const [before] = await testDb.select().from(orders).where(sql`${orders.id} = ${orderId}`)
-    expect(before!.communicationDriverGeneration).toBeNull()
-    const gen = crypto.randomUUID()
-    await testDb.update(orders).set({ communicationDriverGeneration: gen }).where(sql`${orders.id} = ${orderId}`)
-    const [after] = await testDb.select().from(orders).where(sql`${orders.id} = ${orderId}`)
-    expect(after!.communicationDriverGeneration).toBe(gen)
+describe('assignment-scoped communication identity', () => {
+  it('does not mutate order-level Driver ownership fields', async () => {
+    await insertDriverChannel('CUSTOMER_DRIVER')
+    const [order] = await testDb.select().from(orders).where(sql`${orders.id} = ${orderId}`)
+    expect(order!.driverId).toBeNull()
+    expect(order!.communicationDriverGeneration).toBeNull()
   })
 })
 
@@ -86,17 +120,20 @@ describe('order_conversations coherence + uniqueness', () => {
     const c = await insertCustomerStore()
     expect(c.kind).toBe('CUSTOMER_STORE')
     expect(c.driverUserId).toBeNull()
-    expect(c.driverGeneration).toBeNull()
+    expect(c.taskId).toBeNull()
+    expect(c.assignmentId).toBeNull()
     expect(c.driverAccess).toBeNull()
   })
 
   it('rejects CUSTOMER_STORE carrying Driver fields', async () => {
+    const driverChannel = await insertDriverChannel('CUSTOMER_DRIVER')
     await expect(
       testDb.insert(orderConversations).values({
         orderId,
         kind: 'CUSTOMER_STORE',
+        taskId: driverChannel.taskId,
+        assignmentId: driverChannel.assignmentId,
         driverUserId: driverId,
-        driverGeneration: crypto.randomUUID(),
         driverAccess: 'ACTIVE',
       }),
     ).rejects.toThrow()
@@ -120,7 +157,7 @@ describe('order_conversations coherence + uniqueness', () => {
     await expect(insertCustomerStore()).rejects.toThrow()
   })
 
-  it('enforces a unique (order, kind, generation) identity; a new generation is independent', async () => {
+  it('enforces a unique (kind, task, assignment) identity; a new assignment is independent', async () => {
     const gen = crypto.randomUUID()
     await insertDriverChannel('CUSTOMER_DRIVER', gen)
     await expect(insertDriverChannel('CUSTOMER_DRIVER', gen)).rejects.toThrow()

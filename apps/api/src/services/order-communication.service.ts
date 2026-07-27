@@ -8,7 +8,19 @@ import {
   type SupportEscalationStatus,
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
-import { incidentFulfillmentRuns, orderConversationReads, orderConversations, orderIncidentEvents, orderIncidents, orderMessages, orderSupportEscalations, orders } from '../db/schema'
+import {
+  deliveryAssignments,
+  deliveryAssignmentTasks,
+  fulfillmentTasks,
+  incidentFulfillmentRuns,
+  orderConversationReads,
+  orderConversations,
+  orderIncidentEvents,
+  orderIncidents,
+  orderMessages,
+  orderSupportEscalations,
+  orders,
+} from '../db/schema'
 import {
   enqueueConversationMessagePush,
   enqueueEscalationClosedPush,
@@ -86,7 +98,11 @@ function postgresUniqueConstraint(error: unknown): string | null {
 }
 
 export type ChannelSummary = {
+  id: string
   kind: OrderConversationKind
+  taskId: string | null
+  assignmentId: string | null
+  generationLabel: 'PEDIDO_ORIGINAL' | 'CORRECAO' | null
   writable: boolean
   unreadCount: number
   lastMessageAt: string | null
@@ -161,17 +177,32 @@ async function escalationOpenFor(exec: Exec, conversationId: string): Promise<bo
   return Boolean(row)
 }
 
+function conversationWritable(
+  order: OrderRow,
+  conversation: ConversationRow,
+  escalationOpen: boolean,
+  correctionActive: boolean,
+): boolean {
+  if (conversation.driverAccess === 'REVOKED') return false
+  const reopenedForCorrection = correctionActive
+    && (conversation.kind === 'CUSTOMER_STORE' || conversation.driverAccess === 'ACTIVE')
+  const terminal = !reopenedForCorrection && (conversation.terminalAt != null || isTerminal(order.status))
+  if (escalationOpen) return true
+  if (!terminal) return true
+  return conversation.kind === 'STORE_DRIVER'
+    && order.returnPendingAt != null
+    && order.returnConfirmedBy == null
+}
+
 /** Resolve one channel for an actor from DB state, or fail with a uniform NotFound. */
 async function authorizeChannel(
   exec: Exec,
   actor: CommActor,
   orderId: string,
-  kind: OrderConversationKind,
+  conversationId: string,
   now: Date,
   opts: { lock?: boolean; adminEscalationId?: string } = {},
 ): Promise<ResolvedChannel> {
-  if (!allowedKinds(actor.role).includes(kind)) notFound()
-
   const order = await loadOrder(exec, orderId, opts.lock ?? false)
   if (!order) notFound()
 
@@ -191,7 +222,7 @@ async function authorizeChannel(
       .innerJoin(orderSupportEscalations, eq(orderSupportEscalations.conversationId, orderConversations.id))
       .where(and(
         eq(orderConversations.orderId, orderId),
-        eq(orderConversations.kind, kind),
+        eq(orderConversations.id, conversationId),
         eq(orderSupportEscalations.id, opts.adminEscalationId),
         eq(orderSupportEscalations.status, 'OPEN'),
       ))
@@ -207,28 +238,27 @@ async function authorizeChannel(
     }
   }
 
-  if (kind === 'CUSTOMER_STORE') {
-    const q = exec.select().from(orderConversations)
-      .where(and(eq(orderConversations.orderId, orderId), eq(orderConversations.kind, kind)))
-      .limit(1)
-    const [row] = await (lockConv ? q.for('update') : q)
-    conversation = row
-  } else {
-    // Driver channel accessible to a participant: the current ACTIVE or the retained one.
-    const q = exec.select().from(orderConversations)
-      .where(and(
-        eq(orderConversations.orderId, orderId),
-        eq(orderConversations.kind, kind),
-        inArray(orderConversations.driverAccess, ['ACTIVE', 'TERMINAL_RETAINED']),
-      ))
-      .limit(1)
-    const [row] = await (lockConv ? q.for('update') : q)
-    conversation = row
-  }
+  const q = exec.select().from(orderConversations)
+    .where(and(
+      eq(orderConversations.id, conversationId),
+      eq(orderConversations.orderId, orderId),
+    ))
+    .limit(1)
+  const [row] = await (lockConv ? q.for('update') : q)
+  conversation = row
   if (!conversation) notFound()
+  if (!allowedKinds(actor.role).includes(conversation.kind)) notFound()
 
-  // Driver identity binds to the specific generation's participant.
-  if (actor.role === 'DRIVER' && conversation.driverUserId !== actor.userId) notFound()
+  // Driver identity binds to the exact immutable assignment generation. Revocation is an
+  // immediate authorization loss, including read access; Customer/Store keep the auditable
+  // history for their own order.
+  if (
+    actor.role === 'DRIVER'
+    && (
+      conversation.driverUserId !== actor.userId
+      || !['ACTIVE', 'TERMINAL_RETAINED'].includes(conversation.driverAccess ?? '')
+    )
+  ) notFound()
 
   // A retained Driver channel is readable only within the 90-day retention window.
   if (conversation.driverAccess === 'TERMINAL_RETAINED') {
@@ -245,26 +275,12 @@ async function authorizeChannel(
       .from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
     correctionActive = run?.kind === 'CORRECTIVE' && ['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)
   }
-  const reopenedForCorrection = correctionActive
-    && (conversation.kind === 'CUSTOMER_STORE' || conversation.driverAccess === 'ACTIVE')
-  const terminal = !reopenedForCorrection && (conversation.terminalAt != null || isTerminal(order.status))
-
-  let writable: boolean
-  if (escalationOpen) {
-    writable = true
-  } else if (!terminal) {
-    writable = true
-  } else if (
-    kind === 'STORE_DRIVER'
-    && order.returnPendingAt != null
-    && order.returnConfirmedBy == null
-  ) {
-    writable = true // pending-return exception keeps only STORE_DRIVER writable
-  } else {
-    writable = false
+  return {
+    order,
+    conversation,
+    writable: conversationWritable(order, conversation, escalationOpen, correctionActive),
+    escalationOpen,
   }
-
-  return { order, conversation, writable, escalationOpen }
 }
 
 async function unreadForConversations(exec: Exec, actorUserId: string, conversationIds: string[]): Promise<Map<string, number>> {
@@ -303,21 +319,73 @@ async function lastMessageAtFor(exec: Exec, conversationIds: string[]): Promise<
  * channel-scoped rate-limit subject, so an unauthorized probe never burns a bucket or
  * reveals that a channel exists.
  */
-export async function assertChannelAccessible(db: Db, actor: CommActor, orderId: string, kind: OrderConversationKind, now: Date): Promise<void> {
-  await authorizeChannel(db, actor, orderId, kind, now)
+export async function assertChannelAccessible(db: Db, actor: CommActor, orderId: string, conversationId: string, now: Date): Promise<void> {
+  await authorizeChannel(db, actor, orderId, conversationId, now)
 }
 
 export async function listAccessibleChannels(db: Db, actor: CommActor, orderId: string, now: Date): Promise<ChannelSummary[]> {
   if (actor.role === 'ADMIN') return []
-  const resolved: ResolvedChannel[] = []
-  for (const kind of allowedKinds(actor.role)) {
-    try {
-      resolved.push(await authorizeChannel(db, actor, orderId, kind, now))
-    } catch (error) {
-      if (error instanceof OrderCommunicationError && error.status === 404) continue
-      throw error
-    }
+  const order = await loadOrder(db, orderId, false)
+  if (!order) return []
+  if (actor.role === 'CUSTOMER' && actor.userId !== order.customerId) return []
+  if (actor.role === 'STORE' && (!actor.storeId || actor.storeId !== order.storeId)) return []
+
+  const rows = await db
+    .select({
+      conversation: orderConversations,
+      taskOrigin: fulfillmentTasks.origin,
+    })
+    .from(orderConversations)
+    .leftJoin(fulfillmentTasks, eq(orderConversations.taskId, fulfillmentTasks.id))
+    .where(and(
+      eq(orderConversations.orderId, orderId),
+      inArray(orderConversations.kind, allowedKinds(actor.role)),
+    ))
+  const candidateRows = rows.filter(({ conversation }) =>
+    actor.role !== 'DRIVER'
+    || (
+      conversation.driverUserId === actor.userId
+      && ['ACTIVE', 'TERMINAL_RETAINED'].includes(conversation.driverAccess ?? '')
+    ))
+  const visibleRows = candidateRows.filter(({ conversation }) =>
+    conversation.driverAccess !== 'TERMINAL_RETAINED'
+    || (
+      conversation.terminalAt != null
+      && now.getTime() < conversation.terminalAt.getTime() + COMMS_RETENTION_DAYS * DAY_MS
+    ))
+  const candidateIds = visibleRows.map(({ conversation }) => conversation.id)
+  const openEscalations = candidateIds.length === 0
+    ? []
+    : await db
+      .select({ conversationId: orderSupportEscalations.conversationId })
+      .from(orderSupportEscalations)
+      .where(and(
+        inArray(orderSupportEscalations.conversationId, candidateIds),
+        eq(orderSupportEscalations.status, 'OPEN'),
+      ))
+  const escalated = new Set(openEscalations.map((row) => row.conversationId))
+  let correctionActive = false
+  if (order.activeRecoveryRunId) {
+    const [run] = await db
+      .select({ kind: incidentFulfillmentRuns.kind, status: incidentFulfillmentRuns.status })
+      .from(incidentFulfillmentRuns)
+      .where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId))
+      .limit(1)
+    correctionActive = run?.kind === 'CORRECTIVE'
+      && ['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)
   }
+  const resolved = visibleRows.map(({ conversation, taskOrigin }) => ({
+    order,
+    conversation,
+    writable: conversationWritable(
+      order,
+      conversation,
+      escalated.has(conversation.id),
+      correctionActive,
+    ),
+    escalationOpen: escalated.has(conversation.id),
+    taskOrigin,
+  }))
   if (resolved.length === 0) return []
   const ids = resolved.map((r) => r.conversation.id)
   const readableIds = resolved
@@ -328,7 +396,13 @@ export async function listAccessibleChannels(db: Db, actor: CommActor, orderId: 
     lastMessageAtFor(db, ids),
   ])
   return resolved.map((r) => ({
+    id: r.conversation.id,
     kind: r.conversation.kind,
+    taskId: r.conversation.taskId,
+    assignmentId: r.conversation.assignmentId,
+    generationLabel: r.taskOrigin === 'ORIGINAL'
+      ? 'PEDIDO_ORIGINAL'
+      : r.taskOrigin === 'REMEDY' ? 'CORRECAO' : null,
     writable: r.writable,
     unreadCount: unread.get(r.conversation.id) ?? 0,
     lastMessageAt: lastAt.get(r.conversation.id) ?? null,
@@ -373,12 +447,12 @@ export async function getChannelHistory(
   db: Db,
   actor: CommActor,
   orderId: string,
-  kind: OrderConversationKind,
+  conversationId: string,
   query: { limit: number; cursor?: string },
   now: Date,
   adminEscalationId?: string,
 ): Promise<{ messages: HistoryMessage[]; nextCursor: string | null }> {
-  const { conversation } = await authorizeChannel(db, actor, orderId, kind, now, { adminEscalationId })
+  const { conversation } = await authorizeChannel(db, actor, orderId, conversationId, now, { adminEscalationId })
   const conditions = [eq(orderMessages.conversationId, conversation.id)]
   if (query.cursor) conditions.push(lt(orderMessages.sequence, decodeCursor(query.cursor)))
   const rows = await db
@@ -401,7 +475,7 @@ export async function sendChannelMessage(
   db: Db,
   actor: CommActor,
   orderId: string,
-  kind: OrderConversationKind,
+  conversationId: string,
   input: { clientMessageId: string; text: string },
   now: Date,
   adminEscalationId?: string,
@@ -414,7 +488,7 @@ export async function sendChannelMessage(
 
   return db.transaction(async (tx) => {
     // Re-authorize under the order + conversation row locks.
-    const { conversation, writable, escalationOpen } = await authorizeChannel(tx, actor, orderId, kind, now, {
+    const { conversation, writable, escalationOpen } = await authorizeChannel(tx, actor, orderId, conversationId, now, {
       lock: true,
       adminEscalationId,
     })
@@ -464,13 +538,13 @@ export async function markChannelRead(
   db: Db,
   actor: CommActor,
   orderId: string,
-  kind: OrderConversationKind,
+  conversationId: string,
   messageId: string,
   now: Date,
   adminEscalationId?: string,
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, {
+    const { conversation } = await authorizeChannel(tx, actor, orderId, conversationId, now, {
       lock: true,
       adminEscalationId,
     })
@@ -560,53 +634,112 @@ export async function reopenCustomerStoreConversation(tx: DbTransaction, orderId
     .where(and(eq(orderConversations.orderId, orderId), eq(orderConversations.kind, 'CUSTOMER_STORE')))
 }
 
-/**
- * Open both Driver channels for a new assignment with a fresh communication generation,
- * set atomically on the order. A retry (generation already set) converges without minting
- * a new generation or duplicating channels. The order row is locked to serialize concurrent
- * assignment attempts.
- */
-export async function openDriverConversations(tx: DbTransaction, orderId: string, driverUserId: string, now: Date): Promise<void> {
-  void now
-  const [order] = await tx
-    .select({ gen: orders.communicationDriverGeneration, driverId: orders.driverId, status: orders.status })
-    .from(orders)
-    .where(eq(orders.id, orderId))
-    .for('update')
-  if (!order) throw new OrderCommunicationError('Pedido não encontrado', 404)
-  if (order.driverId !== driverUserId || isTerminal(order.status)) {
-    throw new OrderCommunicationError('Atribuição de entrega mudou', 409)
+/** Open the two Driver channels for one exact immutable assignment-task generation. */
+export async function openAssignmentTaskConversations(
+  tx: DbTransaction,
+  input: {
+    orderId: string
+    taskId: string
+    assignmentId: string
+    driverUserId: string
+    now: Date
+  },
+): Promise<void> {
+  void input.now
+  const [scope] = await tx
+    .select({
+      orderId: fulfillmentTasks.orderId,
+      driverUserId: deliveryAssignments.driverUserId,
+    })
+    .from(deliveryAssignmentTasks)
+    .innerJoin(
+      deliveryAssignments,
+      eq(deliveryAssignmentTasks.assignmentId, deliveryAssignments.id),
+    )
+    .innerJoin(
+      fulfillmentTasks,
+      eq(deliveryAssignmentTasks.taskId, fulfillmentTasks.id),
+    )
+    .where(and(
+      eq(deliveryAssignmentTasks.assignmentId, input.assignmentId),
+      eq(deliveryAssignmentTasks.taskId, input.taskId),
+      eq(deliveryAssignments.status, 'ACTIVE'),
+    ))
+    .limit(1)
+  if (
+    !scope
+    || scope.orderId !== input.orderId
+    || scope.driverUserId !== input.driverUserId
+  ) {
+    throw new OrderCommunicationError('Atribuição de comunicação mudou', 409)
   }
-  if (order.gen != null) {
-    const active = await tx.select({ driverUserId: orderConversations.driverUserId })
-      .from(orderConversations)
-      .where(and(
-        eq(orderConversations.orderId, orderId),
-        eq(orderConversations.driverGeneration, order.gen),
-        eq(orderConversations.driverAccess, 'ACTIVE'),
-      ))
-    if (active.length === 2 && active.every((row) => row.driverUserId === driverUserId)) return
+
+  await tx.insert(orderConversations).values([
+    {
+      orderId: input.orderId,
+      kind: 'CUSTOMER_DRIVER',
+      taskId: input.taskId,
+      assignmentId: input.assignmentId,
+      driverUserId: input.driverUserId,
+      driverAccess: 'ACTIVE',
+    },
+    {
+      orderId: input.orderId,
+      kind: 'STORE_DRIVER',
+      taskId: input.taskId,
+      assignmentId: input.assignmentId,
+      driverUserId: input.driverUserId,
+      driverAccess: 'ACTIVE',
+    },
+  ]).onConflictDoNothing()
+
+  const channels = await tx
+    .select({ kind: orderConversations.kind, driverUserId: orderConversations.driverUserId })
+    .from(orderConversations)
+    .where(and(
+      eq(orderConversations.taskId, input.taskId),
+      eq(orderConversations.assignmentId, input.assignmentId),
+    ))
+  if (
+    channels.length !== 2
+    || channels.some((channel) => channel.driverUserId !== input.driverUserId)
+  ) {
     throw new OrderCommunicationError('Atribuição de comunicação incoerente', 409)
   }
-  const generation = crypto.randomUUID()
-  await tx.update(orders).set({ communicationDriverGeneration: generation }).where(eq(orders.id, orderId))
-  await tx.insert(orderConversations).values([
-    { orderId, kind: 'CUSTOMER_DRIVER', driverUserId, driverGeneration: generation, driverAccess: 'ACTIVE' },
-    { orderId, kind: 'STORE_DRIVER', driverUserId, driverGeneration: generation, driverAccess: 'ACTIVE' },
-  ])
 }
 
-/**
- * Ordinary pre-terminal release/reassignment: revoke the current Driver channels and clear
- * the order generation atomically. Any open escalation is intentionally left OPEN so ADMIN
- * retains audit access; no participant can reopen a REVOKED channel.
- */
-export async function revokeDriverConversations(tx: DbTransaction, orderId: string, reason: string, now: Date): Promise<void> {
+/** Revoke only the released generation; old Driver access disappears immediately. */
+export async function revokeAssignmentConversations(
+  tx: DbTransaction,
+  assignmentId: string,
+  reason: string,
+  now: Date,
+): Promise<void> {
   await tx
     .update(orderConversations)
     .set({ driverAccess: 'REVOKED', accessEndedAt: now, accessEndedReason: reason })
-    .where(and(eq(orderConversations.orderId, orderId), eq(orderConversations.driverAccess, 'ACTIVE')))
-  await tx.update(orders).set({ communicationDriverGeneration: null }).where(eq(orders.id, orderId))
+    .where(and(
+      eq(orderConversations.assignmentId, assignmentId),
+      eq(orderConversations.driverAccess, 'ACTIVE'),
+    ))
+}
+
+/** Retain a delivered task's exact channels read-only for the configured retention period. */
+export async function retainTaskAssignmentConversations(
+  tx: DbTransaction,
+  taskId: string,
+  assignmentId: string,
+  now: Date,
+): Promise<void> {
+  const purgeAfter = new Date(now.getTime() + COMMS_RETENTION_DAYS * DAY_MS)
+  await tx
+    .update(orderConversations)
+    .set({ driverAccess: 'TERMINAL_RETAINED', terminalAt: now, purgeAfter })
+    .where(and(
+      eq(orderConversations.taskId, taskId),
+      eq(orderConversations.assignmentId, assignmentId),
+      eq(orderConversations.driverAccess, 'ACTIVE'),
+    ))
 }
 
 /**
@@ -640,7 +773,6 @@ export async function markOrderConversationsTerminal(tx: DbTransaction, orderId:
           )),
       ),
     ))
-  await tx.update(orders).set({ communicationDriverGeneration: null }).where(eq(orders.id, orderId))
 }
 
 // --- Support escalation + ADMIN queue -----------------------------------------
@@ -656,7 +788,7 @@ export async function openSupportEscalation(
   db: Db,
   actor: CommActor,
   orderId: string,
-  kind: OrderConversationKind,
+  conversationId: string,
   input: OpenSupportEscalationInput,
   now: Date,
 ): Promise<{ escalation: SupportEscalationRow; openingMessage: HistoryMessage; created: boolean }> {
@@ -669,7 +801,7 @@ export async function openSupportEscalation(
   const description = normalized.text
 
   return db.transaction(async (tx) => {
-    const { conversation } = await authorizeChannel(tx, actor, orderId, kind, now, { lock: true })
+    const { conversation } = await authorizeChannel(tx, actor, orderId, conversationId, now, { lock: true })
     // Escalation allowed while active or within 30 days after terminal state.
     if (conversation.terminalAt
       && now.getTime() >= conversation.terminalAt.getTime() + COMMS_ESCALATION_WINDOW_DAYS * DAY_MS) {
@@ -761,7 +893,7 @@ export async function assertSupportEscalationAccessible(
 ): Promise<void> {
   if (adminActor.role !== 'ADMIN') notFound()
   const channel = await loadEscalationChannel(db, escalationId)
-  await authorizeChannel(db, adminActor, channel.orderId, channel.kind, now, { adminEscalationId: escalationId })
+  await authorizeChannel(db, adminActor, channel.orderId, channel.conversationId, now, { adminEscalationId: escalationId })
 }
 
 /** ADMIN closes an escalation with a resolution code and a private internal note. */
@@ -982,7 +1114,7 @@ export async function getSupportEscalationMessages(
   now: Date,
 ): Promise<{ messages: HistoryMessage[]; nextCursor: string | null }> {
   const channel = await loadEscalationChannel(db, escalationId)
-  return getChannelHistory(db, adminActor, channel.orderId, channel.kind, query, now, escalationId)
+  return getChannelHistory(db, adminActor, channel.orderId, channel.conversationId, query, now, escalationId)
 }
 
 /** ADMIN reply into the escalated channel (same normalization/idempotency/limits as participants). */
@@ -994,7 +1126,7 @@ export async function sendSupportEscalationMessage(
   now: Date,
 ): Promise<{ message: HistoryMessage; created: boolean }> {
   const channel = await loadEscalationChannel(db, escalationId)
-  return sendChannelMessage(db, adminActor, channel.orderId, channel.kind, input, now, escalationId)
+  return sendChannelMessage(db, adminActor, channel.orderId, channel.conversationId, input, now, escalationId)
 }
 
 export async function markSupportEscalationRead(
@@ -1005,5 +1137,5 @@ export async function markSupportEscalationRead(
   now: Date,
 ): Promise<void> {
   const channel = await loadEscalationChannel(db, escalationId)
-  await markChannelRead(db, adminActor, channel.orderId, channel.kind, messageId, now, escalationId)
+  await markChannelRead(db, adminActor, channel.orderId, channel.conversationId, messageId, now, escalationId)
 }

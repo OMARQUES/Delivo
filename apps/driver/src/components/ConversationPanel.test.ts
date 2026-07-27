@@ -12,7 +12,10 @@ vi.mock('../lib/push', () => ({ pushHealth: () => 'healthy', subscribePushHealth
 import ConversationPanel from './ConversationPanel.vue'
 
 beforeEach(() => {
-  mocks.listChannels.mockResolvedValue([{ kind: 'CUSTOMER_DRIVER', writable: true, unreadCount: 1, lastMessageAt: null, escalationOpen: false }])
+  mocks.listChannels.mockResolvedValue([{
+    id: 'customer-channel', kind: 'CUSTOMER_DRIVER', taskId: 'task-1', assignmentId: 'assignment-1',
+    generationLabel: 'PEDIDO_ORIGINAL', writable: true, unreadCount: 1, lastMessageAt: null, escalationOpen: false,
+  }])
   mocks.getChannelMessages.mockResolvedValue({ messages: [{ id: 'm1', senderRole: 'CUSTOMER', own: false, text: '<img src=x onerror=alert(1)> http://evil.example', purged: false, createdAt: '2026-07-21T12:00:00Z' }], nextCursor: null })
   mocks.markChannelRead.mockResolvedValue(undefined)
 })
@@ -24,7 +27,7 @@ it('renders hostile text inert and marks only displayed message read', async () 
   expect(wrapper.find('img').exists()).toBe(false)
   expect(wrapper.find('a').exists()).toBe(false)
   expect(wrapper.text()).toContain('<img src=x onerror=alert(1)>')
-  expect(mocks.markChannelRead).toHaveBeenCalledWith('order-1', 'CUSTOMER_DRIVER', 'm1')
+  expect(mocks.markChannelRead).toHaveBeenCalledWith('order-1', 'customer-channel', 'm1')
   wrapper.unmount()
 })
 
@@ -44,8 +47,8 @@ it('clears revoked channels without retrying their message endpoint', async () =
 
 it('identifies Customer and Store channels and highlights the selected peer', async () => {
   mocks.listChannels.mockResolvedValueOnce([
-    { kind: 'CUSTOMER_DRIVER', writable: true, unreadCount: 1, lastMessageAt: null, escalationOpen: false },
-    { kind: 'STORE_DRIVER', writable: true, unreadCount: 0, lastMessageAt: null, escalationOpen: false },
+    { id: 'customer-channel', kind: 'CUSTOMER_DRIVER', taskId: 'task-1', assignmentId: 'assignment-1', generationLabel: 'PEDIDO_ORIGINAL', writable: true, unreadCount: 1, lastMessageAt: null, escalationOpen: false },
+    { id: 'store-channel', kind: 'STORE_DRIVER', taskId: 'task-1', assignmentId: 'assignment-1', generationLabel: 'PEDIDO_ORIGINAL', writable: true, unreadCount: 0, lastMessageAt: null, escalationOpen: false },
   ])
   const wrapper = mount(ConversationPanel, { props: { orderId: 'order-1' } })
   await flushPromises()

@@ -6,7 +6,6 @@ import {
   operationalPollingIntervalMs,
   SUPPORT_ESCALATION_REASONS,
   type AdaptiveRefreshController,
-  type OrderConversationKind,
   type RefreshRunContext,
 } from '@delivery/shared'
 import { webPushFor, type WebPushAudience } from '../lib/push'
@@ -25,7 +24,7 @@ import {
 const props = defineProps<{ orderId: string; audience: Extract<WebPushAudience, 'CUSTOMER' | 'STORE'> }>()
 
 const channels = ref<ChannelSummary[]>([])
-const activeKind = ref<OrderConversationKind | null>(null)
+const activeChannelId = ref<string | null>(null)
 const messages = ref<ConversationMessage[]>([])
 const nextCursor = ref<string | null>(null)
 const draft = ref('')
@@ -44,7 +43,7 @@ const pollingIntervalMs = operationalPollingIntervalMs(import.meta.env.VITE_OPER
 let coordinator: AdaptiveRefreshController | undefined
 let disposeHealth: (() => void) | undefined
 
-const activeChannel = computed(() => channels.value.find((c) => c.kind === activeKind.value) ?? null)
+const activeChannel = computed(() => channels.value.find((c) => c.id === activeChannelId.value) ?? null)
 const writable = computed(() => activeChannel.value?.writable ?? false)
 const draftLength = computed(() => Array.from(draft.value.trim().normalize('NFC')).length)
 const draftValid = computed(() => draftLength.value >= 1 && draftLength.value <= 1_000)
@@ -55,9 +54,9 @@ const REASON_LABELS: Record<string, string> = {
   DRIVER_OR_DELIVERY_PROBLEM: 'Problema na entrega', SAFETY: 'Segurança', OTHER: 'Outro',
 }
 
-async function loadMessages(kind: OrderConversationKind, ctx?: RefreshRunContext): Promise<void> {
-  const page = await getChannelMessages(props.orderId, kind)
-  if (ctx?.isStale() || activeKind.value !== kind) return
+async function loadMessages(conversationId: string, ctx?: RefreshRunContext): Promise<void> {
+  const page = await getChannelMessages(props.orderId, conversationId)
+  if (ctx?.isStale() || activeChannelId.value !== conversationId) return
   messages.value = page.messages
   nextCursor.value = page.nextCursor
   await markReadIfVisible()
@@ -68,12 +67,12 @@ async function load(ctx: RefreshRunContext): Promise<void> {
     const next = await listChannels(props.orderId)
     if (ctx.isStale()) return
     channels.value = next
-    if (!activeKind.value || !next.some((channel) => channel.kind === activeKind.value)) {
-      activeKind.value = next[0]?.kind ?? null
+    if (!activeChannelId.value || !next.some((channel) => channel.id === activeChannelId.value)) {
+      activeChannelId.value = next[0]?.id ?? null
       messages.value = []
       nextCursor.value = null
     }
-    if (activeKind.value) await loadMessages(activeKind.value, ctx)
+    if (activeChannelId.value) await loadMessages(activeChannelId.value, ctx)
     error.value = ''
   } catch (e) {
     if (!ctx.isStale()) error.value = e instanceof Error ? e.message : 'Erro ao carregar conversas'
@@ -89,25 +88,25 @@ async function markReadIfVisible(): Promise<void> {
   // never merely because a Push arrived or a hidden tab fetched.
   if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
   const last = messages.value.at(-1)
-  if (!last || !activeKind.value) return
-  try { await markChannelRead(props.orderId, activeKind.value, last.id) } catch { /* best effort */ }
+  if (!last || !activeChannelId.value) return
+  try { await markChannelRead(props.orderId, activeChannelId.value, last.id) } catch { /* best effort */ }
 }
 
-async function selectChannel(kind: OrderConversationKind): Promise<void> {
-  activeKind.value = kind
+async function selectChannel(conversationId: string): Promise<void> {
+  activeChannelId.value = conversationId
   messages.value = []
   nextCursor.value = null
-  await loadMessages(kind)
+  await loadMessages(conversationId)
 }
 
 async function loadOlder(): Promise<void> {
-  if (!activeKind.value || !nextCursor.value || loadingOlder.value) return
-  const kind = activeKind.value
+  if (!activeChannelId.value || !nextCursor.value || loadingOlder.value) return
+  const conversationId = activeChannelId.value
   const cursor = nextCursor.value
   loadingOlder.value = true
   try {
-    const page = await getChannelMessages(props.orderId, kind, cursor)
-    if (activeKind.value !== kind || nextCursor.value !== cursor) return
+    const page = await getChannelMessages(props.orderId, conversationId, cursor)
+    if (activeChannelId.value !== conversationId || nextCursor.value !== cursor) return
     messages.value = [...page.messages, ...messages.value]
     nextCursor.value = page.nextCursor
   } finally { loadingOlder.value = false }
@@ -115,14 +114,14 @@ async function loadOlder(): Promise<void> {
 
 async function send(): Promise<void> {
   const text = draft.value
-  if (!draftValid.value || !activeKind.value || sending.value) return
+  if (!draftValid.value || !activeChannelId.value || sending.value) return
   sending.value = true
   error.value = ''
   try {
-    await sendChannelMessage(props.orderId, activeKind.value, crypto.randomUUID(), text)
+    await sendChannelMessage(props.orderId, activeChannelId.value, crypto.randomUUID(), text)
     draft.value = ''
     status.value = 'Mensagem enviada.'
-    await loadMessages(activeKind.value)
+    await loadMessages(activeChannelId.value)
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Falha ao enviar'
   } finally {
@@ -131,10 +130,10 @@ async function send(): Promise<void> {
 }
 
 async function submitEscalation(): Promise<void> {
-  if (!activeKind.value || openingEscalation.value || escalationLength.value < 10 || escalationLength.value > 1_000) return
+  if (!activeChannelId.value || openingEscalation.value || escalationLength.value < 10 || escalationLength.value > 1_000) return
   openingEscalation.value = true
   try {
-    await openEscalation(props.orderId, activeKind.value, crypto.randomUUID(), escalationReason.value, escalationText.value)
+    await openEscalation(props.orderId, activeChannelId.value, crypto.randomUUID(), escalationReason.value, escalationText.value)
     showEscalation.value = false
     escalationText.value = ''
     status.value = 'Atendimento aberto. O suporte foi acionado.'
@@ -168,10 +167,10 @@ onBeforeUnmount(() => {
 
     <div v-if="channels.length > 1" class="tabs" role="tablist">
       <button
-        v-for="c in channels" :key="c.kind" role="tab" :aria-selected="c.kind === activeKind"
-        class="tab" :class="{ active: c.kind === activeKind }" @click="selectChannel(c.kind)"
+        v-for="c in channels" :key="c.id" role="tab" :aria-selected="c.id === activeChannelId"
+        class="tab" :class="{ active: c.id === activeChannelId }" @click="selectChannel(c.id)"
       >
-        {{ CHANNEL_LABELS[c.kind] }}
+        {{ CHANNEL_LABELS[c.kind] }}<template v-if="c.generationLabel === 'CORRECAO'"> · correção</template>
         <span v-if="c.unreadCount > 0" class="badge" :aria-label="`${c.unreadCount} não lidas`">{{ c.unreadCount }}</span>
       </button>
     </div>

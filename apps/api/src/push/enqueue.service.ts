@@ -7,8 +7,11 @@ import {
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import {
+  deliveryAssignments,
+  deliveryJobTasks,
   driverShifts,
   drivers,
+  fulfillmentTasks,
   orders,
   pushDevices,
   pushOutbox,
@@ -284,17 +287,30 @@ export async function enqueueOrderPushEvent(
   const [order] = await tx.select({
     customerId: orders.customerId,
     storeOwnerId: stores.ownerUserId,
-    driverId: orders.driverId,
   }).from(orders)
     .innerJoin(stores, eq(stores.id, orders.storeId))
     .where(eq(orders.id, input.orderId))
     .limit(1)
   if (!order) throw new Error('Push order unavailable')
   const audiences = new Set(input.audiences)
+  const activeDrivers = audiences.has('DRIVER')
+    ? await tx
+      .selectDistinct({ userId: deliveryAssignments.driverUserId })
+      .from(deliveryAssignments)
+      .innerJoin(deliveryJobTasks, and(
+        eq(deliveryJobTasks.jobId, deliveryAssignments.jobId),
+        isNull(deliveryJobTasks.endedAt),
+      ))
+      .innerJoin(fulfillmentTasks, eq(fulfillmentTasks.id, deliveryJobTasks.taskId))
+      .where(and(
+        eq(fulfillmentTasks.orderId, input.orderId),
+        eq(deliveryAssignments.status, 'ACTIVE'),
+      ))
+    : []
   const candidates: PushRecipient[] = [
     ...(audiences.has('CUSTOMER') ? [{ userId: order.customerId, client: 'CUSTOMER_WEB' as const }] : []),
     ...(audiences.has('STORE') ? [{ userId: order.storeOwnerId, client: 'STORE_WEB' as const }] : []),
-    ...(audiences.has('DRIVER') && order.driverId ? [{ userId: order.driverId, client: 'DRIVER_WEB' as const }] : []),
+    ...activeDrivers.map(({ userId }) => ({ userId, client: 'DRIVER_WEB' as const })),
   ]
   return enqueuePushEvent(tx, {
     ...input,

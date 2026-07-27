@@ -9,15 +9,25 @@ import {
   testDb,
   truncateAll,
 } from './helpers/test-db'
-import { orderConversations, orderMessages, orderSupportEscalations, orders } from '../src/db/schema'
+import {
+  deliveryAssignments,
+  deliveryAssignmentTasks,
+  deliveryJobs,
+  deliveryJobTasks,
+  fulfillmentTasks,
+  orderConversations,
+  orderMessages,
+  orderSupportEscalations,
+  orders,
+} from '../src/db/schema'
 import type { OrderStatus } from '@delivery/shared/constants'
 import {
   OrderCommunicationError,
-  getChannelHistory,
+  getChannelHistory as getChannelHistoryById,
   getSupportEscalationMessages,
   listAccessibleChannels,
-  markChannelRead,
-  sendChannelMessage,
+  markChannelRead as markChannelReadById,
+  sendChannelMessage as sendChannelMessageById,
   unreadCountsByOrder,
 } from '../src/services/order-communication.service'
 
@@ -94,11 +104,83 @@ async function addCustomerStore(orderId: string) {
   return c!.id
 }
 async function addDriverChannels(orderId: string, driverUserId: string, generation: string, access: 'ACTIVE' | 'TERMINAL_RETAINED' | 'REVOKED' = 'ACTIVE', terminalAt: Date | null = null) {
+  void generation
+  const [task] = await testDb.insert(fulfillmentTasks).values({
+    orderId,
+    storeId,
+    customerId,
+    status: 'ACTIVE',
+    fulfillment: 'DELIVERY',
+  }).returning({ id: fulfillmentTasks.id })
+  const [job] = await testDb.insert(deliveryJobs).values({
+    storeId,
+    status: 'IN_ROUTE',
+  }).returning({ id: deliveryJobs.id })
+  await testDb.insert(deliveryJobTasks).values({ jobId: job!.id, taskId: task!.id })
+  const assignmentStatus = access === 'ACTIVE' ? 'ACTIVE' : access === 'REVOKED' ? 'RELEASED' : 'COMPLETED'
+  const [assignment] = await testDb.insert(deliveryAssignments).values({
+    jobId: job!.id,
+    driverUserId,
+    status: assignmentStatus,
+    assignmentMode: 'GENERAL_POOL',
+    pickupConfirmationModeSnapshot: 'CLICK',
+    closedAt: access === 'ACTIVE' ? null : NOW,
+    closeReasonCode: access === 'ACTIVE' ? null : 'TEST_CLOSED',
+  }).returning({ id: deliveryAssignments.id })
+  await testDb.insert(deliveryAssignmentTasks).values({
+    assignmentId: assignment!.id,
+    taskId: task!.id,
+    payCents: 500,
+  })
   const rows = await testDb.insert(orderConversations).values([
-    { orderId, kind: 'CUSTOMER_DRIVER', driverUserId, driverGeneration: generation, driverAccess: access, terminalAt, accessEndedAt: access === 'REVOKED' ? NOW : null, accessEndedReason: access === 'REVOKED' ? 'PARTICIPANT_REASSIGNED' : null },
-    { orderId, kind: 'STORE_DRIVER', driverUserId, driverGeneration: generation, driverAccess: access, terminalAt, accessEndedAt: access === 'REVOKED' ? NOW : null, accessEndedReason: access === 'REVOKED' ? 'PARTICIPANT_REASSIGNED' : null },
+    { orderId, taskId: task!.id, assignmentId: assignment!.id, kind: 'CUSTOMER_DRIVER', driverUserId, driverAccess: access, terminalAt, accessEndedAt: access === 'REVOKED' ? NOW : null, accessEndedReason: access === 'REVOKED' ? 'PARTICIPANT_REASSIGNED' : null },
+    { orderId, taskId: task!.id, assignmentId: assignment!.id, kind: 'STORE_DRIVER', driverUserId, driverAccess: access, terminalAt, accessEndedAt: access === 'REVOKED' ? NOW : null, accessEndedReason: access === 'REVOKED' ? 'PARTICIPANT_REASSIGNED' : null },
   ]).returning()
   return { customerDriver: rows[0]!.id, storeDriver: rows[1]!.id }
+}
+
+async function conversationIdFor(actor: Actor, orderId: string, kind: 'CUSTOMER_STORE' | 'CUSTOMER_DRIVER' | 'STORE_DRIVER') {
+  const rows = await testDb.select().from(orderConversations)
+    .where(eq(orderConversations.orderId, orderId))
+  const row = kind === 'CUSTOMER_STORE'
+    ? rows.find((candidate) => candidate.kind === kind)
+    : rows.find((candidate) =>
+      candidate.kind === kind
+      && (actor.role !== 'DRIVER' || candidate.driverUserId === actor.userId))
+  return row?.id ?? crypto.randomUUID()
+}
+
+async function getChannelHistory(
+  db: typeof testDb,
+  actor: Actor,
+  orderId: string,
+  kind: 'CUSTOMER_STORE' | 'CUSTOMER_DRIVER' | 'STORE_DRIVER',
+  query: { limit: number; cursor?: string },
+  now: Date,
+) {
+  return getChannelHistoryById(db, actor, orderId, await conversationIdFor(actor, orderId, kind), query, now)
+}
+
+async function sendChannelMessage(
+  db: typeof testDb,
+  actor: Actor,
+  orderId: string,
+  kind: 'CUSTOMER_STORE' | 'CUSTOMER_DRIVER' | 'STORE_DRIVER',
+  input: { clientMessageId: string; text: string },
+  now: Date,
+) {
+  return sendChannelMessageById(db, actor, orderId, await conversationIdFor(actor, orderId, kind), input, now)
+}
+
+async function markChannelRead(
+  db: typeof testDb,
+  actor: Actor,
+  orderId: string,
+  kind: 'CUSTOMER_STORE' | 'CUSTOMER_DRIVER' | 'STORE_DRIVER',
+  messageId: string,
+  now: Date,
+) {
+  return markChannelReadById(db, actor, orderId, await conversationIdFor(actor, orderId, kind), messageId, now)
 }
 
 describe('listAccessibleChannels — role visibility', () => {

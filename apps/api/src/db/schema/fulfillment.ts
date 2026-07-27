@@ -101,6 +101,7 @@ export const fulfillmentTasks = pgTable(
     foreignKey({ columns: [t.replacesTaskId], foreignColumns: [t.id], name: 'fulfillment_tasks_replaces_fk' })
       .onDelete('set null'),
     index('fulfillment_tasks_order_idx').on(t.orderId, t.createdAt),
+    uniqueIndex('fulfillment_tasks_id_order_unique').on(t.id, t.orderId),
     index('fulfillment_tasks_store_status_idx').on(t.storeId, t.status),
     index('fulfillment_tasks_status_idx').on(t.status),
     index('fulfillment_tasks_replaces_idx').on(t.replacesTaskId).where(sql`${t.replacesTaskId} is not null`),
@@ -240,6 +241,7 @@ export const deliveryAssignments = pgTable(
   (t) => [
     // Invariant: at most one active assignment per job. Reassign closes the old generation.
     uniqueIndex('delivery_assignments_active_job_unique').on(t.jobId).where(sql`${t.status} = 'ACTIVE'`),
+    uniqueIndex('delivery_assignments_id_driver_unique').on(t.id, t.driverUserId),
     index('delivery_assignments_driver_idx').on(t.driverUserId, t.status),
     index('delivery_assignments_shift_idx').on(t.shiftId).where(sql`${t.shiftId} is not null`),
     // closedAt is present exactly when the generation is closed (any non-ACTIVE status).

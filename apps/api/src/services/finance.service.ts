@@ -1,7 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import type { DriverAssignmentMode, LedgerEntryType, LedgerFundingSource } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
-import { driverShifts, ledgerEntries, orders, stores } from '../db/schema'
+import { ledgerEntries, orders, stores } from '../db/schema'
 
 type LedgerInput = {
   party: 'STORE' | 'DRIVER'
@@ -36,98 +36,38 @@ async function insertEntries(db: LedgerWriter, entries: LedgerInput[]) {
 export async function recordOrderLedger(db: LedgerDb, orderId: string) {
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1)
   if (!order) return []
-  if (order.status !== 'DELIVERED' && order.status !== 'DELIVERY_FAILED') return []
+  if (order.status !== 'DELIVERED') return []
 
   const [store] = await db.select({ commissionBps: stores.commissionBps }).from(stores).where(eq(stores.id, order.storeId)).limit(1)
   const commission = commissionCents(order.subtotalCents, store?.commissionBps ?? 0)
   const deliveryFee = order.deliveryFeeCents ?? 0
-  // A rescue leg is paid by finalizeRescueAfterDelivery. Suppress the ordinary
-  // delivery/shift compensation here so the canonical DELIVERED transition cannot
-  // double-credit the rescuer or double-debit the Store.
-  const recoveryActive = order.activeRecoveryRunId != null
-  const [loadedShift] = order.shiftId
-    ? await db.select().from(driverShifts).where(eq(driverShifts.id, order.shiftId)).limit(1)
-    : []
-  const shift = loadedShift
-    && loadedShift.storeId === order.storeId
-    && loadedShift.driverUserId === order.driverId
-    ? loadedShift
-    : null
   const entries: LedgerInput[] = []
 
-  if (order.status === 'DELIVERED') {
-    if (ONLINE.has(order.paymentMethod)) {
-      const storeCredit = order.subtotalCents - commission + (recoveryActive ? 0 : (order.driverId && !shift ? 0 : deliveryFee))
-      if (storeCredit > 0) {
-        entries.push({
-          party: 'STORE',
-          type: 'STORE_SALE_CREDIT',
-          amountCents: storeCredit,
-          description: 'Repasse líquido da venda online',
-          uniqueKey: `${order.id}:store-sale-credit`,
-          orderId: order.id,
-          storeId: order.storeId,
-        })
-      }
-    } else {
-      if (commission > 0) {
-        entries.push({
-          party: 'STORE',
-          type: 'STORE_COMMISSION_DEBIT',
-          amountCents: -commission,
-          description: 'Comissão da plataforma',
-          uniqueKey: `${order.id}:store-commission-debit`,
-          orderId: order.id,
-          storeId: order.storeId,
-        })
-      }
-      if (!recoveryActive && order.driverId && !shift && deliveryFee > 0) {
-        entries.push({
-          party: 'STORE',
-          type: 'STORE_DRIVER_FEE_DEBIT',
-          amountCents: -deliveryFee,
-          description: 'Frete do entregador',
-          uniqueKey: `${order.id}:store-driver-fee-debit`,
-          orderId: order.id,
-          storeId: order.storeId,
-        })
-      }
-    }
-  }
-
-  if (order.status === 'DELIVERED' && !recoveryActive && order.driverId && !shift && deliveryFee > 0) {
-    entries.push({
-      party: 'DRIVER',
-      type: 'DRIVER_DELIVERY_CREDIT',
-      amountCents: deliveryFee,
-      description: 'Frete do entregador',
-      uniqueKey: `${order.id}:driver-delivery-credit`,
-      orderId: order.id,
-      driverId: order.driverId,
-    })
-  }
-
-  if (order.status === 'DELIVERED' && !recoveryActive && shift && order.driverId && shift.perDeliveryCents > 0) {
-    entries.push(
-      {
-        party: 'DRIVER',
-        type: 'DRIVER_PER_DELIVERY_CREDIT',
-        amountCents: shift.perDeliveryCents,
-        description: 'Extra por entrega',
-        uniqueKey: `${order.id}:driver-per-delivery`,
-        orderId: order.id,
-        driverId: order.driverId,
-      },
-      {
+  if (ONLINE.has(order.paymentMethod)) {
+    // Assignment-task compensation is a separate conserved Store debit/Driver credit pair.
+    // Therefore the online commercial credit includes the delivery fee collected from Customer.
+    const storeCredit = order.subtotalCents + deliveryFee - commission
+    if (storeCredit > 0) {
+      entries.push({
         party: 'STORE',
-        type: 'STORE_PER_DELIVERY_DEBIT',
-        amountCents: -shift.perDeliveryCents,
-        description: 'Extra por entrega (entregador fixo)',
-        uniqueKey: `${order.id}:store-per-delivery`,
+        type: 'STORE_SALE_CREDIT',
+        amountCents: storeCredit,
+        description: 'Repasse líquido da venda online',
+        uniqueKey: `${order.id}:store-sale-credit`,
         orderId: order.id,
         storeId: order.storeId,
-      },
-    )
+      })
+    }
+  } else if (commission > 0) {
+    entries.push({
+      party: 'STORE',
+      type: 'STORE_COMMISSION_DEBIT',
+      amountCents: -commission,
+      description: 'Comissão da plataforma',
+      uniqueKey: `${order.id}:store-commission-debit`,
+      orderId: order.id,
+      storeId: order.storeId,
+    })
   }
 
   await insertEntries(db, entries)

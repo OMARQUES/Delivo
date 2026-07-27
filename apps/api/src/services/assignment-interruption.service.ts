@@ -11,7 +11,7 @@ import {
 import type { AppEnv } from '@delivery/shared'
 import { IncidentError } from './incident.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
-import { revokeDriverConversationsForJob } from './delivery-job.service'
+import { revokeAssignmentConversations } from './order-communication.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
 import { closeAssignment, deliveryAssignmentsActiveForJob } from './delivery-assignment.service'
 import { createTaskReturnObligation } from './return-obligation.service'
@@ -69,7 +69,7 @@ export async function reportDriverNoShow(
     await tx.insert(incidentAssignmentInterruptions).values({ incidentId: incident.id, jobId: input.jobId, assignmentId: assignment.id, kind: 'NO_SHOW' })
 
     await closeAssignment(tx, assignment.id, 'RELEASED', 'DRIVER_NO_SHOW')
-    await revokeDriverConversationsForJob(tx, input.jobId, 'DRIVER_NO_SHOW', input.now)
+    await revokeAssignmentConversations(tx, assignment.id, 'DRIVER_NO_SHOW', input.now)
     await tx.update(deliveryJobs).set({ status: 'PENDING' })
       .where(and(eq(deliveryJobs.id, input.jobId), eq(deliveryJobs.status, job.status)))
     await tx.update(pickupHandoffChallenges).set({ consumedAt: input.now })
@@ -104,7 +104,7 @@ export async function reportDriverCannotContinue(
     if (!postCustody) {
       await tx.insert(incidentAssignmentInterruptions).values({ incidentId: incident.id, jobId: input.jobId, assignmentId: assignment.id, kind: 'CANNOT_CONTINUE' })
       await closeAssignment(tx, assignment.id, 'RELEASED', 'DRIVER_CANNOT_CONTINUE')
-      await revokeDriverConversationsForJob(tx, input.jobId, 'DRIVER_CANNOT_CONTINUE', input.now)
+      await revokeAssignmentConversations(tx, assignment.id, 'DRIVER_CANNOT_CONTINUE', input.now)
       await tx.update(deliveryJobs).set({ status: 'PENDING' }).where(and(eq(deliveryJobs.id, input.jobId), eq(deliveryJobs.status, job.status)))
       await tx.update(pickupHandoffChallenges).set({ consumedAt: input.now }).where(and(eq(pickupHandoffChallenges.jobId, input.jobId), isNull(pickupHandoffChallenges.consumedAt)))
       await closeFulfillmentIncident(tx, incident.id, { outcome: 'RELEASED' })
@@ -122,7 +122,7 @@ export async function reportDriverCannotContinue(
         await createTaskReturnObligation(tx, { taskId, assignmentId: assignment.id, reason: 'DELIVERY_FAILED', now: input.now, zeroPay: true })
       }
       await closeAssignment(tx, assignment.id, 'FAILED', 'DRIVER_CANNOT_CONTINUE')
-      await revokeDriverConversationsForJob(tx, input.jobId, 'DRIVER_CANNOT_CONTINUE', input.now)
+      await revokeAssignmentConversations(tx, assignment.id, 'DRIVER_CANNOT_CONTINUE', input.now)
       await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: input.now }).where(and(eq(deliveryJobs.id, input.jobId), eq(deliveryJobs.status, 'IN_ROUTE')))
       await closeFulfillmentIncident(tx, incident.id, { outcome: 'RETURNED' })
       return { incidentId: incident.id, recoveryMode: mode }

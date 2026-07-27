@@ -2432,6 +2432,18 @@ commercial-order history while scoping Driver read/write/Push authority to the e
 fulfillment task and immutable assignment generation. This update authorizes local
 implementation and tests only; it does not authorize reset, deploy, provider action,
 or production mutation.
+**Implementation progress (2026-07-26):** Driver channels are now identified by opaque
+conversation UUID and constrained by composite FKs to the exact
+`(fulfillment_task, delivery_assignment, driver)` aggregate. Accept creates two channels
+per assignment-task; release/no-show/interruption revokes only that assignment; delivery
+retains the exact task channel read-only. A previous Driver cannot read a replacement
+generation, while Customer/Store retain read-only history with functional original/correction
+labels. Message/read/escalation routes and both clients use the conversation UUID, and
+order Push resolves current Drivers from active assignments instead of `orders.driver_id`.
+Focused API communication/push/schema plus kernel/finance evidence is **89/89**; focused
+Web communication is **5/5**, Driver communication **3/3**, and API/Web/Driver typechecks
+pass. The task remains `IN_PROGRESS` until every remaining non-communication legacy
+`orders.driver_id` reader is migrated and the field is removed in the destructive cutover.
 
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 
@@ -2812,6 +2824,20 @@ of silently skipping settlement. The duplicate local delivery-settlement helper 
 An architectural test prevents direct core-table writes from returning to the migrated facades.
 Focused evidence: generation architecture, job, pickup, handoff, concurrency, finance settlement,
 and prior audit regressions **45/45**; API typecheck and `git diff --check` pass.
+**Correction progress — atomic settlement and assignment-scoped communication (2026-07-26):**
+the final task delivery now writes assignment-task compensation, commercial Store
+settlement, order projection, custody/event rows, and conversation terminality in the same
+transaction. Commercial settlement no longer infers Driver pay from mutable order columns:
+online Store credit includes the collected delivery fee before the separately conserved
+Store-debit/Driver-credit assignment pair; cash/card-machine settlement records commission
+only. Communication is keyed by opaque conversation UUID and composite-FK scoped to the
+exact task, assignment and Driver. Releases revoke only that assignment, stale Drivers
+lose read/write/Push immediately, Customer/Store preserve read-only history, and order Push
+discovers all current Drivers from active memberships instead of `orders.driver_id`.
+Focused API evidence is **89/89**, Web communication **5/5**, Driver communication **3/3**;
+API/Web/Driver typechecks and `git diff --check` pass. Branch-local migration `0065` will
+be folded into consolidated `0052`; remaining legacy readers of `orders.driver_id` are
+owned by later return/cancellation/UI/cutover steps and prevent marking either task done.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

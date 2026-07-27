@@ -32,8 +32,13 @@ import {
 } from '../db/schema'
 import { resolveEffectivePickupMode } from '../security/handoff-crypto'
 import { isUniqueViolation } from './auth.service'
-import { recordAssignmentTaskDeliveryLedger } from './finance.service'
-import { revokeDriverConversations } from './order-communication.service'
+import { recordAssignmentTaskDeliveryLedger, recordOrderLedger } from './finance.service'
+import {
+  markOrderConversationsTerminal,
+  openAssignmentTaskConversations,
+  retainTaskAssignmentConversations,
+  revokeAssignmentConversations,
+} from './order-communication.service'
 import { syncOrderStatusFromTasks } from './order-progress.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
 
@@ -440,7 +445,7 @@ export async function offerJobGeneration(tx: GenerationTx, jobId: string): Promi
 
 export async function acceptJobGeneration(
   tx: GenerationTx,
-  input: { jobId: string; driverUserId: string },
+  input: { jobId: string; driverUserId: string; now: Date },
 ): Promise<{ jobId: string; assignmentId: string }> {
   const generation = await lockJobGeneration(tx, input.jobId)
   if (generation.job.status !== 'PENDING' && generation.job.status !== 'OFFERED') {
@@ -501,30 +506,19 @@ export async function acceptJobGeneration(
       pickupConfirmationModeSnapshot: pickupMode,
       taskPays,
     })
-    // Kept only until task/assignment-scoped communication lands in the next step.
-    for (const orderId of new Set(generation.tasks.map((task) => task.orderId))) {
-      await tx.update(orders).set({ driverId: input.driverUserId }).where(eq(orders.id, orderId))
+    for (const task of generation.tasks) {
+      await openAssignmentTaskConversations(tx as DbTransaction, {
+        orderId: task.orderId,
+        taskId: task.id,
+        assignmentId,
+        driverUserId: input.driverUserId,
+        now: input.now,
+      })
     }
     return { jobId: input.jobId, assignmentId }
   } catch (error) {
     if (isUniqueViolation(error)) throw new FulfillmentGenerationError('Job já foi pego', 409)
     throw error
-  }
-}
-
-async function revokeDriverConversationsForJob(
-  tx: GenerationTx,
-  jobId: string,
-  reason: string,
-  now: Date,
-): Promise<void> {
-  const rows = await tx
-    .select({ orderId: fulfillmentTasks.orderId })
-    .from(deliveryJobTasks)
-    .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
-    .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt)))
-  for (const orderId of new Set(rows.map((row) => row.orderId))) {
-    await revokeDriverConversations(tx as DbTransaction, orderId, reason, now)
   }
 }
 
@@ -563,7 +557,12 @@ export async function releaseAssignmentForRedispatch(
       eq(pickupHandoffChallenges.jobId, input.jobId),
       isNull(pickupHandoffChallenges.consumedAt),
     ))
-  await revokeDriverConversationsForJob(tx, input.jobId, input.reason, input.now)
+  await revokeAssignmentConversations(
+    tx as DbTransaction,
+    generation.assignment.id,
+    input.reason,
+    input.now,
+  )
 }
 
 export async function collectJobGeneration(
@@ -809,8 +808,18 @@ export async function completeTaskDelivery(
   if (!delivered) retryAggregate('task changed while completing delivery')
   if (job && assignment) {
     await settleDeliveredMembership(tx, { task: delivered, job, assignment, now: input.now })
+    await retainTaskAssignmentConversations(
+      tx as DbTransaction,
+      task.id,
+      assignment.id,
+      input.now,
+    )
   }
-  await syncOrderStatusFromTasks(tx as DbTransaction, task.orderId)
+  const projection = await syncOrderStatusFromTasks(tx as DbTransaction, task.orderId)
+  if (projection?.status === 'DELIVERED') {
+    await recordOrderLedger(tx, task.orderId)
+    await markOrderConversationsTerminal(tx as DbTransaction, task.orderId, input.now)
+  }
   await tx.insert(custodyHandoffs).values({
     taskId: task.id,
     jobId: job?.id ?? null,

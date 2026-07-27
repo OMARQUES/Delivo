@@ -1,11 +1,7 @@
-import { and, eq, isNull } from 'drizzle-orm'
-import type { Db, DbTransaction } from '../db/client'
+import type { Db } from '../db/client'
 import {
   deliveryJobRefusals,
-  deliveryJobTasks,
-  fulfillmentTasks,
 } from '../db/schema'
-import { revokeDriverConversations } from './order-communication.service'
 import {
   FulfillmentGenerationError,
   acceptJobGeneration,
@@ -37,7 +33,11 @@ export async function acceptDeliveryJob(
   driverUserId: string,
   jobId: string,
 ): Promise<AcceptDeliveryJobResult> {
-  return runFulfillmentTransaction(db, (tx) => acceptJobGeneration(tx, { jobId, driverUserId }))
+  return runFulfillmentTransaction(db, (tx) => acceptJobGeneration(tx, {
+    jobId,
+    driverUserId,
+    now: new Date(),
+  }))
 }
 
 export async function releaseDeliveryJob(
@@ -64,26 +64,6 @@ export async function refuseDeliveryJob(
     .insert(deliveryJobRefusals)
     .values({ jobId, driverUserId, requestKey })
     .onConflictDoNothing()
-}
-
-/**
- * Read the orders currently served by a generation and revoke its legacy conversation grants.
- * FLOW-COMMS-RUN-03 replaces this order-scoped facade in the next implementation step.
- */
-export async function revokeDriverConversationsForJob(
-  tx: DbTransaction,
-  jobId: string,
-  reason: string,
-  now: Date,
-): Promise<void> {
-  const rows = await tx
-    .select({ orderId: fulfillmentTasks.orderId })
-    .from(deliveryJobTasks)
-    .innerJoin(fulfillmentTasks, eq(deliveryJobTasks.taskId, fulfillmentTasks.id))
-    .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt)))
-  for (const orderId of new Set(rows.map((row) => row.orderId))) {
-    await revokeDriverConversations(tx, orderId, reason, now)
-  }
 }
 
 // Preserve the public error constructor identity used by route mappers.

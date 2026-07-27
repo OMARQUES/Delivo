@@ -4,9 +4,12 @@ import type { Db, DbTransaction } from '../db/client'
 import { COMMS_RETENTION_DAYS } from '../services/order-communication.service'
 import {
   deliveryBatches,
+  deliveryAssignments,
+  deliveryJobTasks,
   driverShifts,
   drivers,
   driverOffers,
+  fulfillmentTasks,
   incidentFulfillmentRuns,
   offerAcceptances,
   orderAmendments,
@@ -34,7 +37,6 @@ async function orderRow(tx: Db | DbTransaction, id: string) {
     customerId: orders.customerId,
     storeOwnerId: stores.ownerUserId,
     storeId: orders.storeId,
-    driverId: orders.driverId,
     requestedDriverId: orders.requestedDriverId,
     status: orders.status,
     batchId: orders.batchId,
@@ -79,12 +81,36 @@ async function driverMatchesTarget(
   return false
 }
 
+async function hasActiveOrderDriver(
+  tx: Db | DbTransaction,
+  orderId: string,
+  driverUserId?: string,
+): Promise<boolean> {
+  const conditions = [
+    eq(fulfillmentTasks.orderId, orderId),
+    eq(deliveryAssignments.status, 'ACTIVE'),
+  ]
+  if (driverUserId) conditions.push(eq(deliveryAssignments.driverUserId, driverUserId))
+  const [assignment] = await tx
+    .select({ id: deliveryAssignments.id })
+    .from(deliveryAssignments)
+    .innerJoin(deliveryJobTasks, and(
+      eq(deliveryJobTasks.jobId, deliveryAssignments.jobId),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .innerJoin(fulfillmentTasks, eq(fulfillmentTasks.id, deliveryJobTasks.taskId))
+    .where(and(...conditions))
+    .limit(1)
+  return Boolean(assignment)
+}
+
 async function referenceRelationship(tx: Db | DbTransaction, row: PushOutboxRow): Promise<boolean> {
   if (!row.referenceId || !row.referenceKind) return false
   if (row.referenceKind === 'ORDER') {
     const order = await orderRow(tx, row.referenceId)
     if (!order) return false
-    if ([order.customerId, order.storeOwnerId, order.driverId, order.requestedDriverId].includes(row.recipientUserId)) return true
+    if ([order.customerId, order.storeOwnerId, order.requestedDriverId].includes(row.recipientUserId)) return true
+    if (await hasActiveOrderDriver(tx, row.referenceId, row.recipientUserId)) return true
     if (!order.activeRecoveryRunId) return false
     const [run] = await tx.select({
       kind: incidentFulfillmentRuns.kind,
@@ -173,7 +199,11 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
   if (kind === 'DRIVER_OFFER') {
     if (row.referenceKind === 'ORDER') {
       const order = await orderRow(tx, row.referenceId)
-      return !!order && !!order.driverRequestedAt && !order.driverId && !order.batchId && !order.refusedAt
+      return !!order
+        && !!order.driverRequestedAt
+        && !(await hasActiveOrderDriver(tx, row.referenceId))
+        && !order.batchId
+        && !order.refusedAt
         && ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER'].includes(order.status)
         && await driverMatchesTarget(tx, row.recipientUserId, order.storeId, order.target, order.requestedDriverId)
     }

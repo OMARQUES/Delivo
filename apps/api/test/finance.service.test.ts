@@ -67,7 +67,7 @@ async function entries(orderId: string) {
 }
 
 describe('recordOrderLedger', () => {
-  it('online DELIVERED with driver credits store net subtotal and driver fee; idempotent', async () => {
+  it('settles only the online commercial sale, including collected delivery fee; idempotent', async () => {
     const order = await makeOrder()
     await testDb.update(orders).set({ paymentMethod: 'PIX_ONLINE', status: 'DELIVERED', driverId }).where(eq(orders.id, order.id))
 
@@ -75,12 +75,11 @@ describe('recordOrderLedger', () => {
     await recordOrderLedger(testDb, order.id)
 
     expect((await entries(order.id)).map((e) => ({ party: e.party, type: e.type, amountCents: e.amountCents }))).toEqual([
-      { party: 'STORE', type: 'STORE_SALE_CREDIT', amountCents: 9000 },
-      { party: 'DRIVER', type: 'DRIVER_DELIVERY_CREDIT', amountCents: 500 },
+      { party: 'STORE', type: 'STORE_SALE_CREDIT', amountCents: 9500 },
     ])
   })
 
-  it('cash DELIVERED with driver debits store commission and driver fee; credits driver', async () => {
+  it('settles only commission for cash; Driver compensation belongs to assignment-task', async () => {
     const order = await makeOrder()
     await testDb.update(orders).set({ status: 'DELIVERED', driverId }).where(eq(orders.id, order.id))
 
@@ -88,8 +87,6 @@ describe('recordOrderLedger', () => {
 
     expect((await entries(order.id)).map((e) => ({ party: e.party, type: e.type, amountCents: e.amountCents }))).toEqual([
       { party: 'STORE', type: 'STORE_COMMISSION_DEBIT', amountCents: -1000 },
-      { party: 'STORE', type: 'STORE_DRIVER_FEE_DEBIT', amountCents: -500 },
-      { party: 'DRIVER', type: 'DRIVER_DELIVERY_CREDIT', amountCents: 500 },
     ])
   })
 

@@ -5,7 +5,11 @@ import { api } from './api'
 // is always rendered with Vue text interpolation — never v-html — so it stays inert.
 
 export type ChannelSummary = {
+  id: string
   kind: OrderConversationKind
+  taskId: string | null
+  assignmentId: string | null
+  generationLabel: 'PEDIDO_ORIGINAL' | 'CORRECAO' | null
   writable: boolean
   unreadCount: number
   lastMessageAt: string | null
@@ -28,15 +32,15 @@ const qs = (params: Record<string, string | undefined>) => {
 }
 
 export const listChannels = (orderId: string) => api<ChannelSummary[]>(base(orderId))
-export const getChannelMessages = (orderId: string, kind: OrderConversationKind, cursor?: string) =>
-  api<ChannelHistory>(`${base(orderId)}/${kind}/messages${qs({ cursor })}`)
-export const sendChannelMessage = (orderId: string, kind: OrderConversationKind, clientMessageId: string, text: string) =>
-  api<ConversationMessage>(`${base(orderId)}/${kind}/messages`, { method: 'POST', body: JSON.stringify({ clientMessageId, text }) })
-export const markChannelRead = (orderId: string, kind: OrderConversationKind, messageId: string) =>
-  api<void>(`${base(orderId)}/${kind}/read`, { method: 'POST', body: JSON.stringify({ messageId }) })
+export const getChannelMessages = (orderId: string, conversationId: string, cursor?: string) =>
+  api<ChannelHistory>(`${base(orderId)}/${conversationId}/messages${qs({ cursor })}`)
+export const sendChannelMessage = (orderId: string, conversationId: string, clientMessageId: string, text: string) =>
+  api<ConversationMessage>(`${base(orderId)}/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ clientMessageId, text }) })
+export const markChannelRead = (orderId: string, conversationId: string, messageId: string) =>
+  api<void>(`${base(orderId)}/${conversationId}/read`, { method: 'POST', body: JSON.stringify({ messageId }) })
 export const openEscalation = (
-  orderId: string, kind: OrderConversationKind, clientRequestId: string, reason: SupportEscalationReason, description: string,
-) => api<{ escalationId: string; status: string }>(`${base(orderId)}/${kind}/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId, reason, description }) })
+  orderId: string, conversationId: string, clientRequestId: string, reason: SupportEscalationReason, description: string,
+) => api<{ escalationId: string; status: string }>(`${base(orderId)}/${conversationId}/escalations`, { method: 'POST', body: JSON.stringify({ clientRequestId, reason, description }) })
 
 // ADMIN support queue.
 export type SupportQueueItem = {
