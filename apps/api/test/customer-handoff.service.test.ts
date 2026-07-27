@@ -17,7 +17,7 @@ import {
   rotateFixedCustomerHandoffCode,
 } from '../src/services/customer-handoff.service'
 import { resolveHandoffCodeSecret } from '../src/security/handoff-crypto'
-import { incidentFulfillmentOrders, incidentFulfillmentRuns, orderIncidents, orders, users } from '../src/db/schema'
+import { fulfillmentTasks, orders, users } from '../src/db/schema'
 
 const secret = resolveHandoffCodeSecret(Buffer.from(new Uint8Array(32).fill(5)).toString('base64url'))
 
@@ -89,7 +89,7 @@ describe('rotation', () => {
   })
 
   it('rotation during an active order resolves only the new version for that order', async () => {
-    const order = await makeOrder('OUT_FOR_DELIVERY')
+    const order = await makeOrder('FULFILLING')
     const before = await resolveCustomerOrderHandoff(testDb, customerId, order, secret)
     await rotateFixedCustomerHandoffCode(testDb, customerId)
     const after = await resolveCustomerOrderHandoff(testDb, customerId, { ...order }, secret)
@@ -164,30 +164,19 @@ describe('concurrency and authorization', () => {
 })
 
 describe('order code visibility by status', () => {
-  it('keeps the code visible through every active corrective run phase after original delivery', async () => {
+  it('keeps the code visible through every active remedy task phase after original delivery', async () => {
     const order = await makeOrder('DELIVERED')
-    const [incident] = await testDb.insert(orderIncidents).values({
-      orderId: order.id, storeId, customerId, type: 'ITEM_MISSING', state: 'IN_CORRECTION',
-      originRole: 'CUSTOMER', originUserId: customerId, holdsStoreProceeds: true,
+    const [task] = await testDb.insert(fulfillmentTasks).values({
+      orderId: order.id,
+      storeId,
+      customerId,
+      fulfillment: 'DELIVERY',
+      origin: 'REMEDY',
+      status: 'PLANNED',
     }).returning()
-    const [run] = await testDb.insert(incidentFulfillmentRuns).values({
-      incidentId: incident!.id, kind: 'CORRECTIVE', storeId, status: 'PENDING', dispatchTarget: 'OWN',
-      payCents: 0, pickupMode: 'CUSTOMER_PICKUP', businessKey: crypto.randomUUID(),
-    }).returning()
-    await testDb.insert(incidentFulfillmentOrders).values({
-      runId: run!.id, orderId: order.id, incidentId: incident!.id, routeSequence: 0,
-    })
-    await testDb.update(orders).set({ activeRecoveryRunId: run!.id }).where(eq(orders.id, order.id))
-    const activeStatuses = [
-      'PENDING',
-      'OFFERED',
-      'ASSIGNED',
-      'ARRIVED_STORE',
-      'PICKED_UP',
-      'ARRIVED_CUSTOMER',
-    ] as const
+    const activeStatuses = ['PLANNED', 'READY', 'ACTIVE'] as const
     for (const status of activeStatuses) {
-      await testDb.update(incidentFulfillmentRuns).set({ status }).where(eq(incidentFulfillmentRuns.id, run!.id))
+      await testDb.update(fulfillmentTasks).set({ status }).where(eq(fulfillmentTasks.id, task!.id))
       const [reloaded] = await testDb.select().from(orders).where(eq(orders.id, order.id))
 
       expect(await resolveCustomerOrderHandoff(testDb, customerId, reloaded!, secret))
@@ -196,21 +185,29 @@ describe('order code visibility by status', () => {
   })
 
   it('is null for pre-approval and terminal statuses, present for active ones', async () => {
-    for (const status of ['AWAITING_PAYMENT', 'CANCELLED', 'DELIVERED', 'DELIVERY_FAILED'] as const) {
+    for (const status of ['AWAITING_PAYMENT', 'CANCELLED', 'DELIVERED', 'NOT_FULFILLED'] as const) {
       const order = await makeOrder(status)
       expect(await resolveCustomerOrderHandoff(testDb, customerId, order, secret)).toBeNull()
     }
-    for (const status of ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER', 'OUT_FOR_DELIVERY'] as const) {
+    for (const status of ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'FULFILLING'] as const) {
       const order = await makeOrder(status)
       const handoff = await resolveCustomerOrderHandoff(testDb, customerId, order, secret)
       expect(handoff!.code).toMatch(/^\d{6}$/)
     }
   })
 
-  it('reports customerMayConfirm from the order fallback marker', async () => {
-    const order = await makeOrder('OUT_FOR_DELIVERY')
+  it('reports customerMayConfirm from the active task capability', async () => {
+    const order = await makeOrder('FULFILLING')
+    const [task] = await testDb.insert(fulfillmentTasks).values({
+      orderId: order.id,
+      storeId,
+      customerId,
+      fulfillment: 'DELIVERY',
+      origin: 'ORIGINAL',
+      status: 'ACTIVE',
+    }).returning()
     expect((await resolveCustomerOrderHandoff(testDb, customerId, order, secret))!.customerMayConfirm).toBe(false)
-    await testDb.update(orders).set({ customerHandoffConfirmAvailableAt: new Date() }).where(eq(orders.id, order.id))
+    await testDb.update(fulfillmentTasks).set({ customerConfirmAvailableAt: new Date() }).where(eq(fulfillmentTasks.id, task!.id))
     const [reloaded] = await testDb.select().from(orders).where(eq(orders.id, order.id))
     expect((await resolveCustomerOrderHandoff(testDb, customerId, reloaded!, secret))!.customerMayConfirm).toBe(true)
   })

@@ -8,6 +8,7 @@ import {
   createJobGeneration,
   offerJobGeneration,
   releaseAssignmentForRedispatch,
+  withdrawJobOfferGeneration,
 } from './fulfillment-generation.service'
 import type { CreateDeliveryJobInput } from './fulfillment-generation.service'
 import { runFulfillmentTransaction } from './fulfillment-transaction.service'
@@ -24,6 +25,15 @@ export async function createDeliveryJob(tx: Tx, input: CreateDeliveryJobInput): 
 
 export async function offerDeliveryJob(tx: Tx, jobId: string): Promise<void> {
   return offerJobGeneration(tx as Db, jobId)
+}
+
+export async function withdrawDeliveryJob(
+  tx: Tx,
+  storeId: string,
+  jobId: string,
+  now: Date,
+): Promise<void> {
+  return withdrawJobOfferGeneration(tx as Db, { storeId, jobId, now })
 }
 
 export type AcceptDeliveryJobResult = { jobId: string; assignmentId: string }

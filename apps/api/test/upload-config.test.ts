@@ -119,7 +119,7 @@ describe('upload policies', () => {
     expect(UPLOAD_POLICIES.PRODUCT_PHOTO).toEqual({
       rawMaxBytes: 2_097_152, outputMaxBytes: 2_097_152, maxWidth: 1600, maxHeight: 1600, quality: 85,
     })
-    expect(UPLOAD_POLICIES.RETURN_EVIDENCE).toEqual({
+    expect(UPLOAD_POLICIES.INCIDENT_EVIDENCE).toEqual({
       rawMaxBytes: 5_242_880, outputMaxBytes: 5_242_880, maxWidth: 2048, maxHeight: 2048, quality: 100,
     })
   })
@@ -129,7 +129,7 @@ describe('createUploadObjectKey', () => {
   it('builds exact versioned lowercase-uuid webp keys', () => {
     expect(createUploadObjectKey('STORE_LOGO', UUID)).toBe(`logos/v1/${UUID}.webp`)
     expect(createUploadObjectKey('PRODUCT_PHOTO', UUID)).toBe(`products/v1/${UUID}.webp`)
-    expect(createUploadObjectKey('RETURN_EVIDENCE', UUID)).toBe(`return-evidence/v1/${UUID}.webp`)
+    expect(createUploadObjectKey('INCIDENT_EVIDENCE', UUID)).toBe(`incident-evidence/v1/${UUID}.webp`)
   })
 
   it('generates a fresh lowercase uuid key when no id is supplied', () => {
@@ -223,11 +223,11 @@ describe('upload schema contracts', () => {
     await testDb.insert(uploadOrphanScanState).values([
       { scope: 'PUBLIC_LOGOS_V1' },
       { scope: 'PUBLIC_PRODUCTS_V1' },
-      { scope: 'PRIVATE_RETURN_EVIDENCE_V1' },
+      { scope: 'PRIVATE_INCIDENT_EVIDENCE_V1' },
     ])
     const rows = await testDb.select().from(uploadOrphanScanState)
     expect(rows.map((r) => r.scope).sort()).toEqual(
-      ['PRIVATE_RETURN_EVIDENCE_V1', 'PUBLIC_LOGOS_V1', 'PUBLIC_PRODUCTS_V1'],
+      ['PRIVATE_INCIDENT_EVIDENCE_V1', 'PUBLIC_LOGOS_V1', 'PUBLIC_PRODUCTS_V1'],
     )
     await expectDbRejection(
       testDb.execute(sql`insert into upload_orphan_scan_state (scope) values ('BOGUS_SCOPE')`),

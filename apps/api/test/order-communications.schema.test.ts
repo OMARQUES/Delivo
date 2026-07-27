@@ -107,11 +107,17 @@ async function insertDriverChannel(kind: 'CUSTOMER_DRIVER' | 'STORE_DRIVER', gen
 }
 
 describe('assignment-scoped communication identity', () => {
-  it('does not mutate order-level Driver ownership fields', async () => {
+  it('has no order-level Driver ownership columns', async () => {
     await insertDriverChannel('CUSTOMER_DRIVER')
-    const [order] = await testDb.select().from(orders).where(sql`${orders.id} = ${orderId}`)
-    expect(order!.driverId).toBeNull()
-    expect(order!.communicationDriverGeneration).toBeNull()
+    const columns = await testDb.execute<{ column_name: string }>(sql`
+      select column_name
+      from information_schema.columns
+      where table_schema = current_schema() and table_name = 'orders'
+    `)
+    expect(columns.map((column) => column.column_name)).not.toEqual(expect.arrayContaining([
+      'driver_id',
+      'communication_driver_generation',
+    ]))
   })
 })
 

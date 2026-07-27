@@ -38,14 +38,7 @@ import {
 } from '../services/fulfillment-command.service'
 import { runFulfillmentTransaction } from '../services/fulfillment-transaction.service'
 
-/**
- * OPS-EXCEPTIONS-01 phase 10 step 5: what survives of the legacy incident router.
- *
- * Every corrective/rescue/claim route moved onto the unified core (driver.ts, store-orders.ts,
- * admin-incidents.ts, orders.ts) and was removed with its engine. Only the audited private
- * evidence read stays: it is SEC-MEDIA infrastructure with its own access audit, independent of
- * which engine wrote the row.
- */
+/** Draft submission plus audited private evidence upload/read endpoints. */
 export const incidentRoutes = createRouter()
 
 // Audited private evidence read (auth; unauthenticated → 404 like return evidence).

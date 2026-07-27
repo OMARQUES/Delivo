@@ -1,3 +1,0 @@
-ALTER TABLE "fulfillment_tasks" ADD COLUMN "replaces_task_id" uuid;--> statement-breakpoint
-ALTER TABLE "fulfillment_tasks" ADD CONSTRAINT "fulfillment_tasks_replaces_fk" FOREIGN KEY ("replaces_task_id") REFERENCES "public"."fulfillment_tasks"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "fulfillment_tasks_replaces_idx" ON "fulfillment_tasks" USING btree ("replaces_task_id") WHERE "fulfillment_tasks"."replaces_task_id" is not null;

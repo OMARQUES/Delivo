@@ -37,9 +37,8 @@ async function parseJson<T>(c: { req: { json: () => Promise<unknown> } }, schema
 }
 
 // ---------------------------------------------------------------------------
-// OPS-EXCEPTIONS-01 phase 10 — ADMIN queue over the unified incident envelope.
-// One inbox for every family; the legacy order_incidents routes above are
-// removed at the destructive step.
+// ADMIN queue over the canonical incident envelope. One inbox covers every
+// family; commands remain family-specific below.
 // ---------------------------------------------------------------------------
 
 adminIncidentRoutes.use('/admin/fulfillment-incidents', authMiddleware, requireRole('ADMIN'))

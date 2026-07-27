@@ -73,9 +73,6 @@ export const POLICIES = Object.freeze({
   productUploadPrincipalDay: policy({ scope: 'product-upload-principal-day', subjectKind: 'opaque', limit: 100, windowMs: DAY, retentionMs: 2 * DAY }),
   productUploadIpHour: policy({ scope: 'product-upload-ip-hour', subjectKind: 'opaque', limit: 100, windowMs: HOUR, retentionMs: DAY }),
 
-  returnUploadDriverHour: policy({ scope: 'return-upload-driver-hour', subjectKind: 'opaque', limit: 10, windowMs: HOUR, retentionMs: DAY }),
-  returnUploadDriverDay: policy({ scope: 'return-upload-driver-day', subjectKind: 'opaque', limit: 30, windowMs: DAY, retentionMs: 2 * DAY }),
-  returnUploadIpHour: policy({ scope: 'return-upload-ip-hour', subjectKind: 'opaque', limit: 50, windowMs: HOUR, retentionMs: DAY }),
   incidentDraftCreatePrincipalHour: policy({ scope: 'incident-draft-create-principal-hour', subjectKind: 'opaque', limit: 30, windowMs: HOUR, retentionMs: DAY }),
   incidentDraftUploadPrincipalHour: policy({ scope: 'incident-draft-upload-principal-hour', subjectKind: 'opaque', limit: 30, windowMs: HOUR, retentionMs: DAY }),
   incidentDraftUploadPrincipalDay: policy({ scope: 'incident-draft-upload-principal-day', subjectKind: 'opaque', limit: 90, windowMs: DAY, retentionMs: 2 * DAY }),

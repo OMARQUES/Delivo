@@ -1,12 +1,13 @@
-import { and, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lte } from 'drizzle-orm'
 import { haversineKm, SHIFT_START_RADIUS_KM } from '@delivery/shared/constants'
 import { addCivilDays, findStartOccurrence } from '@delivery/shared'
 import type { Db } from '../db/client'
-import { driverShifts, orders, shiftStartAuthorizations, shiftTermProposals, storeDrivers, stores, users } from '../db/schema'
+import { driverShifts, shiftStartAuthorizations, shiftTermProposals, storeDrivers, stores, users } from '../db/schema'
 import { recordShiftDaily } from './finance.service'
 import { isLinkExpired } from './store-driver.service'
 import { pendingTermsForShift } from './shift-proposal.service'
 import { enqueueDriverPushEvent, enqueueStorePushEvent } from '../push/enqueue.service'
+import { AssignmentError, assertCanEndShift, assertCanStartShift } from './delivery-assignment.service'
 
 export class ShiftError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 409) {
@@ -25,6 +26,15 @@ function uniqueConstraint(error: unknown) {
   return null
 }
 
+async function operationalGate(check: Promise<void>): Promise<void> {
+  try {
+    await check
+  } catch (error) {
+    if (error instanceof AssignmentError) throw new ShiftError(error.message, 409)
+    throw error
+  }
+}
+
 export async function startShift(db: Db, driverUserId: string, storeDriverId: string, gps: { lat: number; lng: number }) {
   const now = new Date()
   try {
@@ -40,12 +50,7 @@ export async function startShift(db: Db, driverUserId: string, storeDriverId: st
       const [store] = await tx.select({ lat: stores.lat, lng: stores.lng }).from(stores).where(eq(stores.id, link.storeId)).limit(1)
       if (!store) throw new ShiftError('Loja não encontrada', 404)
       if (haversineKm(store, gps) > SHIFT_START_RADIUS_KM) throw new ShiftError('Você está fora do raio da loja', 409)
-      const [generalAssignment] = await tx.select({ id: orders.id }).from(orders).where(and(
-        eq(orders.driverId, driverUserId),
-        isNull(orders.shiftId),
-        inArray(orders.status, ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER', 'OUT_FOR_DELIVERY', 'FULFILLING']),
-      )).limit(1)
-      if (generalAssignment) throw new ShiftError('Finalize as entregas do pool geral antes de iniciar o turno', 409)
+      await operationalGate(assertCanStartShift(tx, driverUserId))
 
       const regular = findStartOccurrence(link.schedule, now, 30)
       const authorizations = regular ? [] : await tx.select().from(shiftStartAuthorizations).where(and(
@@ -112,9 +117,7 @@ async function closeShift(db: Db, shiftId: string, owner: { driverUserId?: strin
     if (owner.storeId) filters.push(eq(driverShifts.storeId, owner.storeId))
     const [current] = await tx.select().from(driverShifts).where(and(...filters)).for('update')
     if (!current) throw new ShiftError('Turno ativo não encontrado', 404)
-    const assigned = await tx.select({ status: orders.status, returnedAt: orders.returnedAt }).from(orders)
-      .where(eq(orders.shiftId, shiftId)).for('update')
-    if (hasUnfinishedOrder(assigned)) throw new ShiftError('Finalize ou devolva todas as entregas antes de encerrar o turno', 409)
+    await operationalGate(assertCanEndShift(tx, shiftId))
     const endedAt = new Date()
     const [closed] = await tx.update(driverShifts).set({
       status: 'CLOSED', endedAt, closedBy,
@@ -137,11 +140,6 @@ async function closeShift(db: Db, shiftId: string, owner: { driverUserId?: strin
   })
 }
 
-function hasUnfinishedOrder(rows: Array<{ status: string; returnedAt: Date | null }>) {
-  return rows.some((order) => !['DELIVERED', 'CANCELLED'].includes(order.status)
-    && !(order.status === 'DELIVERY_FAILED' && order.returnedAt != null))
-}
-
 /** Encerramento operacional: libera o driver, mas a diária aguarda decisão da loja. */
 export async function endShift(db: Db, driverUserId: string, shiftId: string) {
   return db.transaction(async (tx) => {
@@ -149,9 +147,7 @@ export async function endShift(db: Db, driverUserId: string, shiftId: string) {
       eq(driverShifts.id, shiftId), eq(driverShifts.driverUserId, driverUserId), eq(driverShifts.status, 'ACTIVE'),
     )).for('update')
     if (!current) throw new ShiftError('Turno ativo não encontrado', 404)
-    const assigned = await tx.select({ status: orders.status, returnedAt: orders.returnedAt }).from(orders)
-      .where(eq(orders.shiftId, shiftId)).for('update')
-    if (hasUnfinishedOrder(assigned)) throw new ShiftError('Finalize ou devolva todas as entregas antes de encerrar o turno', 409)
+    await operationalGate(assertCanEndShift(tx, shiftId))
     const endedAt = new Date()
     const [pending] = await tx.update(driverShifts).set({
       status: 'PENDING_DAILY', endedAt, closedBy: 'DRIVER',
@@ -233,6 +229,7 @@ export async function reactivateShift(db: Db, driverUserId: string, shiftId: str
         eq(driverShifts.status, 'REOPEN_ALLOWED'), eq(driverShifts.dailyDecision, 'PENDING'),
       )).for('update')
       if (!shift) throw new ShiftError('Reativação não encontrada', 404)
+      await operationalGate(assertCanStartShift(tx, driverUserId))
       const now = new Date()
       if (!shift.reopenUntil || now > shift.reopenUntil) {
         await tx.update(driverShifts).set({ status: 'PENDING_DAILY', reopenUntil: null }).where(eq(driverShifts.id, shiftId))

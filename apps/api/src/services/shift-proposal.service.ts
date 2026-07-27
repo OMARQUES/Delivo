@@ -1,7 +1,16 @@
 import { and, desc, eq, gt, inArray, lte } from 'drizzle-orm'
 import { addCivilDays, datedScheduleExpiry, occurrenceForWorkDate, schedulesConflict, type ScheduleItem } from '@delivery/shared'
 import type { Db } from '../db/client'
-import { driverShifts, orders, shiftStartAuthorizations, shiftTermProposals, storeDrivers, users } from '../db/schema'
+import {
+  deliveryAssignments,
+  deliveryAssignmentTasks,
+  driverShifts,
+  fulfillmentTasks,
+  shiftStartAuthorizations,
+  shiftTermProposals,
+  storeDrivers,
+  users,
+} from '../db/schema'
 import { recordPerDeliveryAdjustment } from './finance.service'
 import { driverActiveSchedule, isLinkExpired } from './store-driver.service'
 import { enqueueDriverPushEvent, enqueueStorePushEvent } from '../push/enqueue.service'
@@ -207,9 +216,14 @@ export async function decideActiveShiftTerms(db: Db, driverUserId: string, shift
     }).where(and(eq(driverShifts.id, shiftId), eq(driverShifts.status, 'ACTIVE'))).returning()
     if (!updatedShift) throw new ShiftProposalError('Turno mudou — recarregue', 409)
     if (proposal.applyRetroactive) {
-      const delivered = await tx.select({ id: orders.id }).from(orders).where(and(
-        eq(orders.shiftId, shiftId), eq(orders.status, 'DELIVERED'),
-      )).for('update')
+      const delivered = await tx.selectDistinct({ id: fulfillmentTasks.orderId })
+        .from(deliveryAssignmentTasks)
+        .innerJoin(deliveryAssignments, eq(deliveryAssignments.id, deliveryAssignmentTasks.assignmentId))
+        .innerJoin(fulfillmentTasks, eq(fulfillmentTasks.id, deliveryAssignmentTasks.taskId))
+        .where(and(
+          eq(deliveryAssignments.shiftId, shiftId),
+          eq(fulfillmentTasks.status, 'DELIVERED'),
+        ))
       await recordPerDeliveryAdjustment(tx, { seq: adjustmentSeq, storeId: shift.storeId,
         driverUserId, orderIds: delivered.map((order) => order.id), targetPerDeliveryCents: proposal.perDeliveryCents,
       })

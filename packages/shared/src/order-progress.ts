@@ -67,15 +67,12 @@ function leafOutcome(tasks: readonly TaskProgressInput[]): FulfillmentOutcome {
   return leaves.every((t) => t.status === 'DELIVERED') ? 'DELIVERED' : 'NOT_FULFILLED'
 }
 
-/** Fallback for legacy raw statuses when no fulfillment task exists yet. */
-function legacyFallbackProgress(commercialStatus: OrderStatus): PublicOrderProgress {
+/** Fallback for a commercial order created before its task is persisted. */
+function fallbackProgress(commercialStatus: OrderStatus): PublicOrderProgress {
   switch (commercialStatus) {
     case 'DELIVERED':
       return 'DELIVERED'
-    case 'DELIVERY_FAILED':
-      return 'NOT_FULFILLED'
-    case 'AWAITING_DRIVER':
-    case 'OUT_FOR_DELIVERY':
+    case 'FULFILLING':
       return 'IN_PROGRESS'
     default:
       return EARLY_PROGRESS[commercialStatus] ?? 'PLACED'
@@ -98,7 +95,7 @@ export function deriveOrderProgress(input: {
   }
 
   if (tasks.length === 0) {
-    return { progress: legacyFallbackProgress(commercialStatus), fulfillmentOutcome: 'IN_PROGRESS' }
+    return { progress: fallbackProgress(commercialStatus), fulfillmentOutcome: 'IN_PROGRESS' }
   }
 
   // Still pre-dispatch: every task is planned or ready, so the commercial step is shown.

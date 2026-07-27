@@ -247,9 +247,7 @@ orderRoutes.openapi(
 )
 
 // ---------------------------------------------------------------------------
-// OPS-EXCEPTIONS-01 phase 10 — customer-facing surface over the unified core.
-// Task-scoped self-confirm, item claims and address changes; the legacy
-// order-scoped incident routes are removed at the destructive step.
+// Customer-facing task-scoped self-confirmation, item claims and address changes.
 // ---------------------------------------------------------------------------
 
 const TaskParam = z.object({ id: z.uuid(), taskId: z.uuid() })

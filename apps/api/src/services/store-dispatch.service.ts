@@ -1,23 +1,23 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import {
-  deliveryAssignments,
-  deliveryJobTasks,
-  deliveryJobs,
   fulfillmentTasks,
-  pickupHandoffChallenges,
   storeDrivers,
 } from '../db/schema'
-import { canTransitionDeliveryJob, type DriverRequestTarget } from '@delivery/shared'
-import { JobError, createDeliveryJob, offerDeliveryJob } from './delivery-job.service'
+import type { DriverRequestTarget } from '@delivery/shared'
+import {
+  JobError,
+  createDeliveryJob,
+  offerDeliveryJob,
+  withdrawDeliveryJob,
+} from './delivery-job.service'
 
 /**
- * OPS-EXCEPTIONS-01 phase 10: Store-side dispatch over the unified core.
+ * Store-side dispatch over the canonical fulfillment core.
  *
  * A "package" is not a separate model — the Store selects 1..N READY tasks and they become one
  * DeliveryJob offered to the chosen target (general pool, own drivers on shift, or one specific
- * own Driver). This replaces requestDriver/requestDriverOwn/requestDriverSpecific/withdraw and the
- * whole batch builder; the one-active-job-per-task unique index fails a double dispatch closed.
+ * own Driver). The one-active-job-per-task unique index fails a double dispatch closed.
  */
 
 export type StoreDispatchInput = {
@@ -78,29 +78,6 @@ export async function storeDispatchTasks(db: Db, input: StoreDispatchInput): Pro
  */
 export async function storeWithdrawJob(db: Db, storeId: string, jobId: string, now: Date): Promise<void> {
   return db.transaction(async (tx) => {
-    const [job] = await tx
-      .select({ id: deliveryJobs.id, storeId: deliveryJobs.storeId, status: deliveryJobs.status })
-      .from(deliveryJobs)
-      .where(eq(deliveryJobs.id, jobId))
-      .for('update')
-    if (!job || job.storeId !== storeId) throw new JobError('Job não encontrado', 404)
-
-    const [assignment] = await tx
-      .select({ id: deliveryAssignments.id })
-      .from(deliveryAssignments)
-      .where(and(eq(deliveryAssignments.jobId, jobId), eq(deliveryAssignments.status, 'ACTIVE')))
-      .limit(1)
-    if (assignment) throw new JobError('Um entregador já aceitou este job', 409)
-    if (!canTransitionDeliveryJob(job.status, 'CANCELLED')) throw new JobError('Job não pode ser cancelado', 409)
-
-    await tx.update(deliveryJobs)
-      .set({ status: 'CANCELLED', closedAt: now })
-      .where(and(eq(deliveryJobs.id, jobId), eq(deliveryJobs.status, job.status)))
-    await tx.update(deliveryJobTasks)
-      .set({ endedAt: now })
-      .where(and(eq(deliveryJobTasks.jobId, jobId), isNull(deliveryJobTasks.endedAt)))
-    await tx.update(pickupHandoffChallenges)
-      .set({ consumedAt: now })
-      .where(and(eq(pickupHandoffChallenges.jobId, jobId), isNull(pickupHandoffChallenges.consumedAt)))
+    await withdrawDeliveryJob(tx, storeId, jobId, now)
   })
 }

@@ -17,7 +17,7 @@ import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct, replaceProductOptions } from '../src/services/catalog.service'
 import { proposeAmendment } from '../src/services/amendment.service'
 import { createOrder, listCustomerOrders } from '../src/services/order.service'
-import { requestDriver, storeUpdateOrderStatus } from '../src/services/order-status.service'
+import { storeUpdateOrderStatus } from '../src/services/order-status.service'
 import { updateStore } from '../src/services/store.service'
 import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { POLICIES, type RateLimitPolicy } from '../src/security/rate-limit-policies'
@@ -498,7 +498,6 @@ describe('GET /orders + /orders/:id', () => {
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'ACCEPTED', customerId)
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'PREPARING', customerId)
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'READY', customerId)
-    await requestDriver(testDb, storeId, o.id)
     await assignOrderToDriver(testDb, o.id, driverUserId)
     const detail = await req(`/orders/${o.id}`)
     expect(((await detail.json()) as { driverName: string | null }).driverName).toBe('Duda')
@@ -595,7 +594,7 @@ describe('ORDER-HANDOFF-02 customer code visibility', () => {
     expect((await detail(order.id)).body.handoff).toBeNull()
     await testDb.update(orders).set({ status: 'PENDING' }).where(eq(orders.id, order.id))
     expect((await detail(order.id)).body.handoff!.code).toMatch(/^\d{6}$/)
-    for (const status of ['DELIVERED', 'CANCELLED', 'DELIVERY_FAILED'] as const) {
+    for (const status of ['DELIVERED', 'CANCELLED', 'NOT_FULFILLED'] as const) {
       await testDb.update(orders).set({ status }).where(eq(orders.id, order.id))
       expect((await detail(order.id)).body.handoff).toBeNull()
     }

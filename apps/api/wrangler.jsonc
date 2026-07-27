@@ -16,7 +16,6 @@
     "MP_APPLICATION_ID": "",
     "MP_ACCOUNT_ID": "",
     "MP_LIVE_MODE": "false",
-    "RETURN_EVIDENCE_RETENTION_DAYS": "90",
     // SEC-UPLOAD-01: quotas por Store (bytes). Ausente = padrão; inválido = fail closed.
     "PUBLIC_MEDIA_QUOTA_BYTES": "536870912",
     "PRIVATE_EVIDENCE_QUOTA_BYTES": "5368709120",
@@ -33,7 +32,7 @@
     },
     {
       "binding": "EVIDENCE_BUCKET",
-      // SEC-MEDIA-01: bucket privado de evidência de devolução (nunca servido por /media/*)
+      // Bucket privado de evidências de incidentes (nunca servido por /media/*)
       "bucket_name": "delivo-private-evidence"
     }
   ],
@@ -62,7 +61,6 @@
         "MP_APPLICATION_ID": "1151750362990457",
         "MP_ACCOUNT_ID": "3530416377",
         "MP_LIVE_MODE": "false",
-        "RETURN_EVIDENCE_RETENTION_DAYS": "90",
         "PUBLIC_MEDIA_QUOTA_BYTES": "536870912",
         "PRIVATE_EVIDENCE_QUOTA_BYTES": "5368709120",
         "INCIDENT_DRAFT_TTL_MINUTES": "30"

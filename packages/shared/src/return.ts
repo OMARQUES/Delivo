@@ -1,13 +1,7 @@
 export const DRIVER_ASSIGNMENT_MODES = ['GENERAL_POOL', 'SHIFT'] as const
 export type DriverAssignmentMode = (typeof DRIVER_ASSIGNMENT_MODES)[number]
-/**
- * Closed operational reasons for a physical return.
- *
- * `DELIVERY_FAILED` remains only until the destructive OPS migration folds all branch-local
- * migrations into the canonical 0052. Production commands must use one of the specific reasons.
- */
+/** Closed operational reasons for a physical return. */
 export const RETURN_REASONS = [
-  'DELIVERY_FAILED',
   'CUSTOMER_UNAVAILABLE',
   'WRONG_ADDRESS',
   'PAYMENT_REFUSED',

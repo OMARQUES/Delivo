@@ -13,7 +13,7 @@ import { z } from 'zod'
 // ---------------------------------------------------------------------------
 
 export const INCIDENT_TYPES = [
-  // Post-delivery item claims (also usable while OUT_FOR_DELIVERY for proactive correction).
+  // Post-delivery item claims (also usable during fulfillment for proactive correction).
   'ITEM_MISSING',
   'ITEM_WRONG',
   'ITEM_DAMAGED',
@@ -133,43 +133,9 @@ export function defaultIncidentVisibility(family: IncidentFamily): IncidentVisib
   return family === 'ITEM_CLAIM' ? 'CUSTOMER' : 'INTERNAL'
 }
 
-export const FULFILLMENT_RUN_KINDS = ['CORRECTIVE', 'RESCUE'] as const
-export type FulfillmentRunKind = (typeof FULFILLMENT_RUN_KINDS)[number]
-
-export const FULFILLMENT_RUN_STATUSES = [
-  'PENDING',
-  'OFFERED',
-  'ASSIGNED',
-  'ARRIVED_STORE',
-  'PICKED_UP',
-  'ARRIVED_CUSTOMER',
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-] as const
-export type FulfillmentRunStatus = (typeof FULFILLMENT_RUN_STATUSES)[number]
-
-/** How a corrective/rescue leg leaves the origin. */
-export const RECOVERY_PICKUP_MODES = ['STORE_PICKUP', 'CUSTOMER_PICKUP', 'DRIVER_TRANSFER'] as const
-export type RecoveryPickupMode = (typeof RECOVERY_PICKUP_MODES)[number]
-
 /** Mutually exclusive interrupted-route recovery paths (DRIVER_CANNOT_CONTINUE). */
 export const RECOVERY_MODES = ['STORE_RETURN', 'RESCUE'] as const
 export type RecoveryMode = (typeof RECOVERY_MODES)[number]
-
-export const FULFILLMENT_LEG_STATUSES = ['PENDING', 'IN_TRANSIT', 'DELIVERED', 'FAILED', 'RETURNED'] as const
-export type FulfillmentLegStatus = (typeof FULFILLMENT_LEG_STATUSES)[number]
-
-export const ROUTE_CHANGE_PROPOSAL_STATUSES = [
-  'PENDING',
-  'ACCEPTED',
-  'REFUSED',
-  'TIMED_OUT',
-  'REPLACED',
-  'CANCELLED',
-  'COMPLETED',
-] as const
-export type RouteChangeProposalStatus = (typeof ROUTE_CHANGE_PROPOSAL_STATUSES)[number]
 
 export const LOCATION_PROOF_PURPOSES = [
   'STORE_ARRIVAL',

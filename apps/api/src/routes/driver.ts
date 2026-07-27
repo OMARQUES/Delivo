@@ -46,28 +46,11 @@ import {
 } from '../services/store-driver.service'
 import { endShift, getActiveShift, listDriverRecentShifts, reactivateShift, ShiftError, startShift } from '../services/shift.service'
 import { PaymentError } from '../services/payment.service'
-import {
-  attachReturnEvidence,
-  countOrderReturnEvidence,
-  getDriverPendingReturn,
-  markDriverReturned,
-  ReturnError,
-} from '../services/return.service'
-import {
-  RETURN_EVIDENCE_MAX_SIZE_BYTES,
-  RETURN_EVIDENCE_SLOT_LIMIT,
-  resolveReturnEvidenceRetentionDays,
-} from '../services/return-evidence-config'
-import { createUploadObjectKey, resolveUploadQuotaConfig } from '../uploads/config'
-import { UploadError, createCloudflareImageProcessor, normalizeUserImage } from '../uploads/image-normalizer'
-import { deleteNewObjectIfDefinitelyUnreferenced } from '../uploads/upload-storage.service'
 import { acceptOffer, dismissOffer, listOpenOffers, OfferError } from '../services/offer.service'
 import { decideActiveShiftTerms, decideShiftAuthorization, listDriverAuthorizations, ShiftProposalError } from '../services/shift-proposal.service'
-import { toDriverActionResult } from '../services/driver-delivery.dto'
 import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
-import { readLimitedArrayBuffer } from '../security/request-body'
 import { requireIdempotencyKey } from '../security/idempotency-key'
 import { fulfillmentCommandMiddleware } from '../middleware/fulfillment-command'
 import { scheduleDuePush } from '../push/schedule'
@@ -94,7 +77,6 @@ function rethrow(e: unknown): never {
   if (e instanceof StoreDriverError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ShiftError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof PaymentError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof OfferError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof ShiftProposalError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof JobError) throw new HTTPException(e.status, { message: e.message })
@@ -133,10 +115,8 @@ const IdParam = z.object({ id: z.uuid() })
 const ShiftProposalParam = z.object({ id: z.uuid(), proposalId: z.uuid() })
 const RefuseJobBody = z.object({ requestId: z.string().min(8).max(200) })
 
-// OPS-EXCEPTIONS-01 phase 10: unified job-centric driver surface. One collection for
-// opportunities + active work, with the same accept/release/refuse actions for original,
-// corrective, and rescue jobs. The legacy order/batch endpoints below are removed in the
-// phase-10 destructive step once the Driver UI is flipped onto these.
+// One job-centric Driver surface for opportunities and active work. Original,
+// corrective and rescue jobs share the same accept/release/refuse actions.
 driverRoutes.openapi(createRoute({
   method: 'get', path: '/driver/delivery-jobs',
   responses: { 200: { description: 'Jobs do entregador', content: { 'application/json': { schema: Out } } } },
@@ -160,7 +140,7 @@ driverRoutes.openapi(createRoute({
   responses: { 200: { description: 'Job recusado', content: { 'application/json': { schema: Out } } } },
 }), async (c) => { await refuseDeliveryJob(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json').requestId).catch(rethrow); return c.json({ refused: true }, 200) })
 
-// --- Unified job-centric custody actions (additive; legacy order/batch equivalents removed at cutover) ---
+// --- Job-centric custody actions ---
 const AttemptBody = z.object({
   reason: z.enum(['CUSTOMER_UNAVAILABLE', 'WRONG_ADDRESS', 'REFUSED_PAYMENT']),
   requestId: z.string().min(8).max(200),
@@ -561,87 +541,3 @@ driverRoutes.openapi(
   }),
   async (c) => c.json(await setDriverPixKey(c.get('db'), c.get('auth')!.sub, c.req.valid('json').pixKey), 200),
 )
-
-driverRoutes.openapi(
-  createRoute({
-    method: 'post',
-    path: '/driver/orders/{id}/returned',
-    request: { params: IdParam },
-    responses: { 200: { description: 'Devolução declarada', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(toDriverActionResult(await markDriverReturned(
-    c.get('db'), c.get('auth')!.sub, c.req.valid('param').id,
-  ).catch(rethrow)), 200),
-)
-
-// SEC-MEDIA-01: evidência de devolução vive só no bucket privado
-// (EVIDENCE_BUCKET) sob chave interna jamais exposta em resposta, log ou erro.
-// A validação aqui é do Content-Type declarado + tamanho; magic bytes são
-// escopo do SEC-UPLOAD-01. Evidência é imutável: não há replace nem delete.
-const RETURN_DECLARED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-
-driverRoutes.put('/driver/orders/:id/return-photo', async (c) => {
-  const driverId = c.get('auth')!.sub
-  const orderId = c.req.param('id')
-  if (!z.uuid().safeParse(orderId).success) throw new HTTPException(400, { message: 'Pedido inválido' })
-  const declaredType = c.req.header('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
-  if (!RETURN_DECLARED_IMAGE_TYPES.includes(declaredType)) {
-    throw new HTTPException(400, { message: 'Envie uma imagem JPEG, PNG ou WebP válida' })
-  }
-
-  const declaredLength = Number(c.req.header('Content-Length') ?? 0)
-  if (declaredLength > RETURN_EVIDENCE_MAX_SIZE_BYTES) {
-    throw new HTTPException(413, { message: 'A imagem excede os limites permitidos' })
-  }
-
-  // Config fail-closed (retenção + quota privada) resolvida antes de Images/R2.
-  const retentionDays = resolveReturnEvidenceRetentionDays(c.env.RETURN_EVIDENCE_RETENTION_DAYS)
-  const quota = resolveUploadQuotaConfig(c.env)
-
-  const pending = await getDriverPendingReturn(c.get('db'), driverId, orderId).catch(rethrow)
-  // Pré-check barato do slot vitalício; o limite oficial é reconferido dentro
-  // da transação de attachReturnEvidence, que serializa a corrida.
-  if (await countOrderReturnEvidence(c.get('db'), orderId) >= RETURN_EVIDENCE_SLOT_LIMIT) {
-    throw new HTTPException(400, { message: `Devolução aceita no máximo ${RETURN_EVIDENCE_SLOT_LIMIT} imagens` })
-  }
-  await consumeAll(c, [POLICIES.returnUploadDriverHour, POLICIES.returnUploadDriverDay], driverId)
-  await consumeAll(c, [POLICIES.returnUploadIpHour], resolveClientIp(c.env.APP_ENV, c.req.raw.headers))
-  const body = await readLimitedArrayBuffer(c.req.raw, RETURN_EVIDENCE_MAX_SIZE_BYTES, 'A imagem excede os limites permitidos', 413)
-
-  const processor = createCloudflareImageProcessor(c.env.IMAGES)
-  const normalized = await normalizeUserImage({
-    processor, kind: 'RETURN_EVIDENCE', declaredContentType: declaredType, rawBytes: body,
-  }).catch((e: unknown) => {
-    if (e instanceof UploadError) throw new HTTPException(e.status, { message: e.message })
-    throw e
-  })
-
-  const evidenceId = crypto.randomUUID()
-  const objectKey = createUploadObjectKey('RETURN_EVIDENCE', evidenceId)
-  try {
-    await c.env.EVIDENCE_BUCKET.put(objectKey, normalized.bytes, { httpMetadata: { contentType: normalized.contentType } })
-  } catch {
-    // Nunca repassar/logar o erro do provedor: pode conter a chave do objeto.
-    throw new HTTPException(503, { message: 'Não foi possível salvar a imagem — tente novamente' })
-  }
-  try {
-    const descriptor = await attachReturnEvidence(c.get('db'), {
-      driverUserId: driverId, storeId: pending.storeId, orderId, evidenceId, objectKey,
-      contentType: normalized.contentType, sizeBytes: normalized.sizeBytes,
-      now: new Date(), retentionDays, privateQuotaBytes: quota.privateEvidenceBytes,
-    })
-    return c.json(descriptor, 201)
-  } catch (e) {
-    // Compensação reference-safe: só apaga a chave nova se ela comprovadamente
-    // não estiver referenciada (protege contra falha pós-COMMIT que apagaria
-    // evidência viva). Nunca loga a chave.
-    await deleteNewObjectIfDefinitelyUnreferenced({
-      db: c.get('db'), bucket: c.env.EVIDENCE_BUCKET, kind: 'RETURN_EVIDENCE', key: objectKey,
-    })
-    if (e instanceof ReturnError || e instanceof UploadError) throw new HTTPException(e.status, { message: e.message })
-    console.error('return evidence attach failed', {
-      orderId, errorClass: e instanceof Error ? e.name : typeof e,
-    })
-    throw new HTTPException(500, { message: 'Internal Server Error' })
-  }
-})

@@ -87,11 +87,6 @@ export const router = createRouter({
           component: () => import('../views/admin/AdminFinanceView.vue'),
         },
         {
-          path: 'devolucoes',
-          name: 'admin-returns',
-          component: () => import('../views/admin/AdminReturnsView.vue'),
-        },
-        {
           path: 'configuracoes',
           name: 'admin-settings',
           component: () => import('../views/admin/AdminSettingsView.vue'),

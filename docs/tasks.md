@@ -2444,6 +2444,14 @@ Focused API communication/push/schema plus kernel/finance evidence is **89/89**;
 Web communication is **5/5**, Driver communication **3/3**, and API/Web/Driver typechecks
 pass. The task remains `IN_PROGRESS` until every remaining non-communication legacy
 `orders.driver_id` reader is migrated and the field is removed in the destructive cutover.
+**Canonical cutover update (2026-07-27):** the destructive OPS cutover removed
+`orders.driver_id`, delivery batches, the old incident/fulfillment-run engine and all
+order-scoped return/evidence routes. Communication authority now resolves exclusively
+from task membership plus immutable assignment; opening a return revokes Driver writes
+immediately, and remedy tasks retain their own handoff capability even while commercial
+`DELIVERED` stays latched. The production zero-reference guard and consolidated migration
+gate pass. This incorporated task remains `IN_PROGRESS` only until the parent
+`OPS-EXCEPTIONS-01` final multi-package gates and smoke evidence are recorded.
 
 ### DSP-LIVE-02 — Live courier location, ETA, and navigation
 
@@ -2962,6 +2970,29 @@ pass on the final step-11 schema.
 Branch-local migration `0072` remains reset-only and will be folded into consolidated
 `0052` during the destructive cutover. Legacy removal is still pending, so the task
 remains `IN_PROGRESS`.
+**Correction progress — destructive canonical cutover (2026-07-27):**
+the unshipped OPS chain `0052`–`0072` is now one generated
+`0052_canonical_ops_fulfillment.sql` plus its final snapshot; migrations `0000`–`0051`
+are unchanged. The cutover deletes `delivery_batches`, `order_incidents`,
+`order_incident_events`, every `incident_fulfillment_*`/route-change table, the separate
+return-evidence subsystem, obsolete enums, order-level Driver/dispatch/return/recovery
+columns, routes, DTOs, services and UI links. The final schema has no drift according to
+`drizzle-kit generate`. Its strengthened disposable gate applies from zero, reruns as a
+no-op, verifies 19 canonical tables and seven invariant indexes, proves 11 legacy tables
+and eight legacy order columns absent, and verifies the exact nine-value commercial enum.
+Canonical job offers now use one eligibility resolver and job-scoped Push; accept,
+withdraw and cancellation invalidate the exact offer. Opening a return atomically makes
+the assignment conversation read-only. Store withdrawal delegates to the generation
+kernel, and the architectural guard recursively rejects core writers outside the kernel/
+task repository plus retired tables, fields, states, routes and engine symbols across all
+production packages. Customer handoff visibility rejects pre-payment/stale original tasks
+but preserves an active `REMEDY` capability over latched `DELIVERED`.
+Verification on the reset local test database: migration-from-zero/no-op PASS, schema/
+architecture **28/28**, focused cutover regressions **59/59**, handoff **39/39**, API
+typecheck, Shared typecheck and `git diff --check` PASS; the complete API gate is
+**140 files / 1482 tests** PASS. No dev/remote database, deploy, provider or production
+operation occurred. Step 13 full workspace gates and sanitized multi-actor smoke remain,
+so the task stays `IN_PROGRESS`.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

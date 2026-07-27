@@ -15,7 +15,6 @@ import {
   incidentDrafts,
   incidentEvidence,
   orders,
-  returnEvidence,
   rescueTransfers,
   stores,
 } from '../db/schema'
@@ -350,16 +349,7 @@ export async function attachIncidentDraftEvidence(
       eq(incidentEvidence.storeId, draft.storeId),
       isNull(incidentEvidence.deletedAt),
     ))
-    const [returnUsage] = await tx.select({
-      total: sql<string>`coalesce(sum(${returnEvidence.sizeBytes}), 0)`,
-    }).from(returnEvidence)
-      .innerJoin(orders, eq(returnEvidence.orderId, orders.id))
-      .where(and(
-        eq(orders.storeId, draft.storeId),
-        isNull(returnEvidence.deletedAt),
-      ))
     const projected = Number(incidentUsage?.total ?? 0)
-      + Number(returnUsage?.total ?? 0)
       - (existing?.sizeBytes ?? 0)
       + input.sizeBytes
     if (projected > input.privateQuotaBytes) throw quotaExceededError()

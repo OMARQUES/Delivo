@@ -1,16 +1,15 @@
 import { and, eq, inArray, isNotNull, isNull, lte, notInArray } from 'drizzle-orm'
-import { canTransition, type DriverRequestTarget, type OrderStatus } from '@delivery/shared/constants'
+import { canTransition, type OrderStatus } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
-import { driverShifts, orders, storeDrivers } from '../db/schema'
+import { orders } from '../db/schema'
 import { OrderError } from './order.service'
 import { addEvent } from './order-events'
 import { cancelCustomerOrderCanonical, cancelLockedOrder, cancelOrder } from './order-cancellation.service'
 import { getPendingAmendment } from './amendment.service'
 import { releaseFulfillmentTasksForOrder } from './fulfillment-task.service'
-import { recordOrderLedger } from './finance.service'
 import { getPlatformSettings } from './platform-settings.service'
 import { resolveCustomerCancellationPolicy } from './order-cancellation-policy'
-import { enqueueDriverOfferInvalidation, enqueueDriverOfferPush, enqueueOrderPushEvent } from '../push/enqueue.service'
+import { enqueueOrderPushEvent } from '../push/enqueue.service'
 
 export { addEvent } from './order-events'
 
@@ -19,7 +18,7 @@ export async function customerCancelOrder(db: Db, customerId: string, orderId: s
   return cancelCustomerOrderCanonical(db, customerId, orderId, new Date(), confirmInTransitCancellation)
 }
 
-const REQUESTABLE: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER']
+const REQUESTABLE: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'FULFILLING']
 
 /** Pós-aceite: vira solicitação pra loja decidir. */
 export async function customerRequestCancel(db: Db, customerId: string, orderId: string, note?: string) {
@@ -65,7 +64,6 @@ export async function cancelDueStoreAcceptanceOrders(db: Db, now: Date, limit = 
       const row = await db.transaction(async (tx) => {
         const conditions = [
           eq(orders.status, 'PENDING'),
-          isNull(orders.batchId),
           isNotNull(orders.storeAcceptanceDeadlineAt),
           lte(orders.storeAcceptanceDeadlineAt, now),
         ]
@@ -95,108 +93,14 @@ export async function cancelDueStoreAcceptanceOrders(db: Db, now: Date, limit = 
   }
   const [next] = await db.select({ id: orders.id }).from(orders)
     .where(and(
-      eq(orders.status, 'PENDING'), isNull(orders.batchId),
+      eq(orders.status, 'PENDING'),
       isNotNull(orders.storeAcceptanceDeadlineAt), lte(orders.storeAcceptanceDeadlineAt, now),
     ))
     .limit(1)
   return { cancelled, skipped, failed, backlog: Boolean(next) }
 }
 
-const STORE_ALLOWED: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']
-const REQUESTABLE_FOR_DRIVER: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER']
-
-async function setDriverRequestTarget(
-  db: Db,
-  storeId: string,
-  orderId: string,
-  target: DriverRequestTarget,
-  requestedDriverId?: string,
-) {
-  return db.transaction(async (tx) => {
-    const [order] = await tx.select().from(orders).where(and(
-      eq(orders.id, orderId), eq(orders.storeId, storeId),
-    )).for('update')
-    if (!order) throw new OrderError('Pedido não encontrado', 404)
-    if (order.fulfillment !== 'DELIVERY') throw new OrderError('Pedido é retirada — sem entrega', 400)
-    if (order.driverId) throw new OrderError('Pedido já tem entregador', 409)
-    if (order.batchId) throw new OrderError('Pedido já está em um pacote', 409)
-    if (!REQUESTABLE_FOR_DRIVER.includes(order.status)) {
-      throw new OrderError(order.status === 'PENDING' ? 'Aceite o pedido antes de solicitar entregador' : 'Pedido não está em andamento', 409)
-    }
-    if (order.driverRequestTarget === 'GENERAL' && target !== 'GENERAL') {
-      throw new OrderError('Pedido já foi enviado ao pool geral', 409)
-    }
-    if (target === 'GENERAL' && order.driverRequestTarget === 'GENERAL') return order
-    if (target === 'SPECIFIC') {
-      if (!requestedDriverId) throw new OrderError('Escolha o entregador', 400)
-      const [active] = await tx.select({ id: driverShifts.id }).from(driverShifts)
-        .innerJoin(storeDrivers, eq(storeDrivers.id, driverShifts.storeDriverId))
-        .where(and(
-        eq(driverShifts.storeId, storeId),
-        eq(driverShifts.driverUserId, requestedDriverId),
-        eq(driverShifts.status, 'ACTIVE'),
-        eq(storeDrivers.status, 'CONFIRMED'),
-      )).limit(1)
-      if (!active) throw new OrderError('Entregador não está em turno nesta loja', 409)
-    }
-    const [updated] = await tx.update(orders).set({
-      driverRequestedAt: new Date(),
-      driverRequestTarget: target,
-      requestedDriverId: target === 'SPECIFIC' ? requestedDriverId : null,
-      driverRequestRefusedAt: null,
-    }).where(and(eq(orders.id, orderId), isNull(orders.driverId))).returning()
-    if (!updated) throw new OrderError('Pedido mudou — recarregue', 409)
-    await enqueueDriverOfferPush(tx, {
-      storeId, target, driverUserId: requestedDriverId, orderId,
-      occurrenceId: `${orderId}:offer:${updated.driverRequestedAt!.toISOString()}:${target}`,
-    })
-    if (updated.status !== 'READY') return updated
-    const [awaiting] = await tx.update(orders).set({ status: 'AWAITING_DRIVER' }).where(and(
-      eq(orders.id, orderId), eq(orders.status, 'READY'), isNull(orders.driverId),
-    )).returning()
-    if (!awaiting) throw new OrderError('Pedido mudou — recarregue', 409)
-    await addEvent(tx, orderId, 'AWAITING_DRIVER', 'SYSTEM', null, 'aguardando entregador')
-    return awaiting
-  })
-}
-
-export function requestDriver(db: Db, storeId: string, orderId: string) {
-  return setDriverRequestTarget(db, storeId, orderId, 'GENERAL')
-}
-
-export function requestDriverOwn(db: Db, storeId: string, orderId: string) {
-  return setDriverRequestTarget(db, storeId, orderId, 'OWN')
-}
-
-export function requestDriverSpecific(db: Db, storeId: string, orderId: string, driverUserId: string) {
-  return setDriverRequestTarget(db, storeId, orderId, 'SPECIFIC', driverUserId)
-}
-
-/** Loja retira o chamado (qualquer alvo, inclusive pool geral) enquanto ninguém aceitou. AWAITING_DRIVER volta pra READY. */
-export async function withdrawDriverRequest(db: Db, storeId: string, orderId: string, actorId: string) {
-  return db.transaction(async (tx) => {
-    const [order] = await tx.select().from(orders).where(and(
-      eq(orders.id, orderId), eq(orders.storeId, storeId),
-    )).for('update')
-    if (!order) throw new OrderError('Pedido não encontrado', 404)
-    if (order.driverId) throw new OrderError('Um entregador já aceitou — peça pra ele liberar', 409)
-    if (!order.driverRequestedAt) throw new OrderError('Pedido não tem chamado ativo', 409)
-    const [updated] = await tx.update(orders).set({
-      driverRequestedAt: null,
-      driverRequestTarget: null,
-      requestedDriverId: null,
-      driverRequestRefusedAt: null,
-      ...(order.status === 'AWAITING_DRIVER' ? { status: 'READY' as const } : {}),
-    }).where(and(eq(orders.id, orderId), isNull(orders.driverId))).returning()
-    if (!updated) throw new OrderError('Pedido mudou — recarregue', 409)
-    if (order.status === 'AWAITING_DRIVER') await addEvent(tx, orderId, 'READY', 'STORE', actorId, 'chamado de entregador retirado')
-    await enqueueDriverOfferInvalidation(tx, {
-      occurrenceId: `${orderId}:withdrawn:${updated.updatedAt.toISOString()}`,
-      referenceKind: 'ORDER', referenceId: orderId, orderId, reasonCode: 'WITHDRAWN',
-    })
-    return updated
-  })
-}
+const STORE_ALLOWED: OrderStatus[] = ['ACCEPTED', 'PREPARING', 'READY', 'CANCELLED']
 
 export async function storeUpdateOrderStatus(
   db: Db,
@@ -206,7 +110,6 @@ export async function storeUpdateOrderStatus(
   actorId: string,
   reason?: string,
 ) {
-  if (to === 'AWAITING_DRIVER') throw new OrderError('Use o botão Solicitar entregador', 400)
   if (!STORE_ALLOWED.includes(to)) throw new OrderError('Transição não permitida para a loja', 403)
   if (to === 'CANCELLED' && !reason) throw new OrderError('Cancelamento exige motivo', 400)
 
@@ -215,10 +118,6 @@ export async function storeUpdateOrderStatus(
     const [order] = await tx.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, storeId)))
     if (!order) throw new OrderError('Pedido não encontrado', 404)
     if (to !== 'CANCELLED' && (await getPendingAmendment(tx, orderId))) throw new OrderError('Resolva a alteração pendente antes de avançar o pedido', 409)
-    if (order.fulfillment === 'DELIVERY' && to === 'DELIVERED') throw new OrderError('Entrega ao cliente só pode ser finalizada pelo entregador', 409)
-    // ORDER-HANDOFF-02: Customer pickup completion requires the verified code endpoint.
-    if (order.fulfillment === 'PICKUP' && to === 'DELIVERED') throw new OrderError('Retirada do cliente exige o código de confirmação', 409)
-    if (order.fulfillment === 'DELIVERY' && order.driverId && to === 'OUT_FOR_DELIVERY') throw new OrderError('Pedido com entregador deve ser coletado pelo app do entregador', 409)
     if (to === 'ACCEPTED' && order.status === 'PENDING' && order.storeAcceptanceDeadlineAt && order.storeAcceptanceDeadlineAt <= now) {
       const result = await cancelLockedOrder(tx, {
         orderId,
@@ -267,26 +166,7 @@ export async function storeUpdateOrderStatus(
         actorUserId: actorId,
       })
     }
-    if (to === 'READY' && rows[0]!.driverId) {
-      await enqueueOrderPushEvent(tx, {
-        kind: 'ORDER_READY_FOR_PICKUP', occurrenceId, orderId,
-        audiences: ['DRIVER'], actorUserId: actorId,
-      })
-    }
-    if (to === 'DELIVERED') await recordOrderLedger(tx, orderId)
-    let final = rows[0]!
-  if (to === 'READY' && final.driverRequestedAt && !final.driverId && !final.batchId) {
-    const auto = await tx
-      .update(orders)
-      .set({ status: 'AWAITING_DRIVER' })
-      .where(and(eq(orders.id, orderId), eq(orders.status, 'READY'), isNull(orders.driverId)))
-      .returning()
-    if (auto.length > 0) {
-      await addEvent(tx, orderId, 'AWAITING_DRIVER', 'SYSTEM', null, 'aguardando entregador')
-      final = auto[0]!
-    }
-  }
-    return final
+    return rows[0]!
   })
 }
 

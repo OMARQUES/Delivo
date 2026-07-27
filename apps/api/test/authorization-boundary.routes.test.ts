@@ -8,7 +8,7 @@ vi.mock('../src/db/client', async () => {
 })
 
 import { app } from '../src/app'
-import { orders, stores, users } from '../src/db/schema'
+import { ledgerEntries, orders, stores, users } from '../src/db/schema'
 import { createAddress } from '../src/services/address.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
@@ -167,7 +167,15 @@ describe('cross-tenant isolation — foreign resources are inaccessible', () => 
     const a = await seedOpenStore('a')
     const { order } = await seedOrderFor(a.store.id, a.store.slug)
     const driverA = await createVerifiedTestAccount(testDb, { name: 'DriverA', phone: '44911112222', password: 'senha123', role: 'DRIVER', acceptedTerms: true }, env.JWT_SECRET)
-    await testDb.update(orders).set({ driverId: driverA.user.id, status: 'OUT_FOR_DELIVERY' }).where(eq(orders.id, order.id))
+    await testDb.insert(ledgerEntries).values({
+      party: 'DRIVER',
+      type: 'DRIVER_DELIVERY_CREDIT',
+      amountCents: 500,
+      description: 'Frete',
+      uniqueKey: `${order.id}:driver-a`,
+      orderId: order.id,
+      driverId: driverA.user.id,
+    })
     const driverB = await createTestSession({ sub: crypto.randomUUID(), role: 'DRIVER', name: 'DriverB' }, env.JWT_SECRET)
 
     // Order-level isolation on a kept read; the unified job/task custody actions enforce the same

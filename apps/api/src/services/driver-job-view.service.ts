@@ -14,14 +14,10 @@ import {
 import { loadActiveShift } from './delivery-assignment.service'
 
 /**
- * OPS-EXCEPTIONS-01 phase 10: the driver's job-centric read surface.
- *
  * One shape for opportunities and active work — a delivery job with its task cards. Opportunities
  * respect the same eligibility as accept (pool off-shift; own/specific on an active shift at the
  * store), hide the Driver's refusals, and include rescue (Driver-sourced) jobs. Active work is
- * the jobs the Driver currently holds an active assignment for. The original order-centric driver
- * endpoints stay until their write actions + UI are flipped; the legacy routes are removed in the
- * phase-10 destructive step.
+ * the jobs the Driver currently holds an active assignment for.
  */
 
 export type DriverJobTaskCard = {

@@ -5,7 +5,7 @@ import { check, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
  * SEC-UPLOAD-01: estado de cursor/lease por escopo de varredura de órfãos.
  *
  * Exatamente uma linha por escopo. O cron avança o cursor opaco do R2 sobre os três
- * prefixos `v1` novos, com lease de 5 min; owner/deadline ausentes ou expirados são
+ * prefixos `v1`, com lease de 5 min; owner/deadline ausentes ou expirados são
  * recuperáveis. Nenhuma tabela de audit é necessária para deleção rotineira de órfão.
  */
 export const uploadOrphanScanState = pgTable(
@@ -25,7 +25,7 @@ export const uploadOrphanScanState = pgTable(
   (t) => [
     check(
       'upload_orphan_scan_scope_valid',
-      sql`${t.scope} in ('PUBLIC_LOGOS_V1', 'PUBLIC_PRODUCTS_V1', 'PRIVATE_RETURN_EVIDENCE_V1', 'PRIVATE_INCIDENT_EVIDENCE_V1')`,
+      sql`${t.scope} in ('PUBLIC_LOGOS_V1', 'PUBLIC_PRODUCTS_V1', 'PRIVATE_INCIDENT_EVIDENCE_V1')`,
     ),
     check(
       'upload_orphan_scan_last_failure_bounded',

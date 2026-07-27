@@ -6,7 +6,7 @@ import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
 import { updateStore } from '../src/services/store.service'
-import { ledgerEntries, orders, stores, users } from '../src/db/schema'
+import { ledgerEntries, orders, stores } from '../src/db/schema'
 import { recordOrderLedger } from '../src/services/finance.service'
 
 const storeInput: StoreFixtureInput = {
@@ -26,7 +26,6 @@ let storeId: string
 let customerId: string
 let addressId: string
 let productId: string
-let driverId: string
 
 beforeAll(migrateTestDb)
 beforeEach(async () => {
@@ -44,9 +43,6 @@ beforeEach(async () => {
   addressId = (await createAddress(testDb, customerId, { addressText: 'Rua B, 22', lat: -23.56, lng: -51.9 })).id
   const cat = await createCategory(testDb, storeId, { name: 'Itens' })
   productId = (await createProduct(testDb, storeId, { categoryId: cat.id, name: 'Pizza', basePriceCents: 10000, isAvailable: true })).id
-  const driver = await createVerifiedTestAccount(testDb, { ...ana, name: 'Duda', phone: '44911111111', role: 'DRIVER' }, 'test-secret')
-  driverId = driver.user.id
-  await testDb.update(users).set({ status: 'ACTIVE' }).where(eq(users.id, driverId))
 })
 afterAll(closeTestDb)
 
@@ -69,7 +65,7 @@ async function entries(orderId: string) {
 describe('recordOrderLedger', () => {
   it('settles only the online commercial sale, including collected delivery fee; idempotent', async () => {
     const order = await makeOrder()
-    await testDb.update(orders).set({ paymentMethod: 'PIX_ONLINE', status: 'DELIVERED', driverId }).where(eq(orders.id, order.id))
+    await testDb.update(orders).set({ paymentMethod: 'PIX_ONLINE', status: 'DELIVERED' }).where(eq(orders.id, order.id))
 
     await recordOrderLedger(testDb, order.id)
     await recordOrderLedger(testDb, order.id)
@@ -81,7 +77,7 @@ describe('recordOrderLedger', () => {
 
   it('settles only commission for cash; Driver compensation belongs to assignment-task', async () => {
     const order = await makeOrder()
-    await testDb.update(orders).set({ status: 'DELIVERED', driverId }).where(eq(orders.id, order.id))
+    await testDb.update(orders).set({ status: 'DELIVERED' }).where(eq(orders.id, order.id))
 
     await recordOrderLedger(testDb, order.id)
 
@@ -90,9 +86,9 @@ describe('recordOrderLedger', () => {
     ])
   })
 
-  it('DELIVERY_FAILED defers driver fee until return confirmation', async () => {
+  it('does not settle a commercially unfulfilled order', async () => {
     const order = await makeOrder()
-    await testDb.update(orders).set({ status: 'DELIVERY_FAILED', driverId }).where(eq(orders.id, order.id))
+    await testDb.update(orders).set({ status: 'NOT_FULFILLED' }).where(eq(orders.id, order.id))
 
     await recordOrderLedger(testDb, order.id)
 

@@ -74,71 +74,6 @@ export async function recordOrderLedger(db: LedgerDb, orderId: string) {
   return db.select().from(ledgerEntries).where(eq(ledgerEntries.orderId, order.id))
 }
 
-export async function recordReturnLedger(db: LedgerDb, order: typeof orders.$inferSelect) {
-  if (!order.driverId || order.returnTotalPayCents == null || order.returnTotalPayCents <= 0) return
-  const base = order.returnBasePayCents ?? 0
-  const bonus = order.returnBonusCents ?? 0
-  if (order.returnCompensationMode === 'GENERAL_POOL') {
-    await insertEntries(db, [{
-      party: 'DRIVER', type: 'DRIVER_DELIVERY_CREDIT', amountCents: base,
-      description: 'Frete liberado após devolução',
-      uniqueKey: `${order.id}:driver-delivery-credit-on-return`,
-      orderId: order.id, driverId: order.driverId,
-    }, {
-      party: 'STORE', type: 'STORE_DRIVER_FEE_DEBIT', amountCents: -base,
-      description: 'Frete da devolução (loja)',
-      uniqueKey: `${order.id}:store-driver-fee-debit-on-return`,
-      orderId: order.id, storeId: order.storeId,
-    }, {
-      party: 'DRIVER', type: 'DRIVER_RETURN_ROUTE_CREDIT', amountCents: bonus,
-      description: 'Bônus da rota de devolução',
-      uniqueKey: `${order.id}:driver-return-route-credit`,
-      orderId: order.id, driverId: order.driverId,
-    }, {
-      party: 'STORE', type: 'STORE_RETURN_ROUTE_DEBIT', amountCents: -bonus,
-      description: 'Bônus da rota de devolução (loja)',
-      uniqueKey: `${order.id}:store-return-route-debit`,
-      orderId: order.id, storeId: order.storeId,
-    }])
-    return
-  }
-  await insertEntries(db, [
-    {
-      party: 'DRIVER', type: 'DRIVER_PER_DELIVERY_CREDIT', amountCents: base,
-      description: 'Extra liberado após devolução',
-      uniqueKey: `${order.id}:driver-per-delivery-on-return`,
-      orderId: order.id, driverId: order.driverId,
-    },
-    {
-      party: 'STORE', type: 'STORE_PER_DELIVERY_DEBIT', amountCents: -base,
-      description: 'Extra após devolução (entregador fixo)',
-      uniqueKey: `${order.id}:store-per-delivery-on-return`,
-      orderId: order.id, storeId: order.storeId,
-    },
-  ])
-}
-
-export async function recordHalfFee(
-  db: LedgerWriter,
-  input: { orderId: string; storeId: string; driverUserId: string; amountCents: number },
-) {
-  if (input.amountCents <= 0) return
-  await insertEntries(db, [
-    {
-      party: 'DRIVER', type: 'DRIVER_HALF_FEE_CREDIT', amountCents: input.amountCents,
-      description: 'Meia-taxa por deslocamento',
-      uniqueKey: `${input.orderId}:half-fee:${input.driverUserId}:driver`,
-      orderId: input.orderId, driverId: input.driverUserId,
-    },
-    {
-      party: 'STORE', type: 'STORE_HALF_FEE_DEBIT', amountCents: -input.amountCents,
-      description: 'Meia-taxa do entregador por deslocamento',
-      uniqueKey: `${input.orderId}:half-fee:${input.driverUserId}:store`,
-      orderId: input.orderId, storeId: input.storeId,
-    },
-  ])
-}
-
 export async function recordShiftDaily(
   db: LedgerWriter,
   shift: { id: string; storeId: string; driverUserId: string; dailyRateCents: number },
@@ -221,12 +156,9 @@ export async function recordPerDeliveryAdjustment(
 }
 
 // ---------------------------------------------------------------------------
-// OPS-EXCEPTIONS-01 phase 5: fulfillment-correlated ledger writers.
-//
 // Delivery pay is credited once per assignment-task; return compensation is tied to the
 // obligation + assignment. Delivery entry TYPES stay generic (nothing reveals a redelivery).
-// All are Store-funded and idempotent via their business keys. Additive alongside the legacy
-// order-scoped writers until the phase-10 cutover.
+// All are Store-funded and idempotent via their business keys.
 // ---------------------------------------------------------------------------
 
 /** Driver delivery pay, credited once per assignment-task, Store-funded. Zero pay writes nothing. */

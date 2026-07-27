@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import type { CheckoutInput } from '@delivery/shared/schemas'
 import {
   calcDeliveryFee,
@@ -35,7 +35,6 @@ import { addEvent } from './order-events'
 import { createOriginalFulfillmentTask } from './fulfillment-task.service'
 import { getOrderProgress } from './order-progress.service'
 import { ensureCustomerStoreConversation, unreadCountsByOrder } from './order-communication.service'
-import { listReturnEvidenceDescriptors } from './return.service'
 import { enqueueStoreOrderAvailable } from '../push/enqueue.service'
 import {
   boundedPageLimit,
@@ -416,7 +415,7 @@ export async function getCustomerOrder(
     // only for the owning Customer, in visible statuses, and when the secret is set.
     handoffSecret ? resolveCustomerOrderHandoff(db, customerId, order, handoffSecret) : Promise.resolve(null),
     unreadCountsByOrder(db, { userId: customerId, role: 'CUSTOMER', storeId: null }, [order.id], new Date()),
-    // OPS-EXCEPTIONS-01 phase 10: task-derived commercial progress (generic; no internal state).
+    // Task-derived commercial progress is generic and exposes no internal incident state.
     getOrderProgress(db, order.id),
   ])
   const store = storeRow[0]
@@ -461,12 +460,12 @@ export async function getCustomerOrder(
   }
 }
 
-const ACTIVE_STATUSES = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER', 'OUT_FOR_DELIVERY'] as const
+const ACTIVE_STATUSES = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY', 'FULFILLING'] as const
 
 export async function listStoreOrders(
   db: Db,
   storeId: string,
-  scope: 'active' | 'done' | 'returns',
+  scope: 'active' | 'done',
   viewerUserId?: string,
   query: PageQuery = {},
 ) {
@@ -486,9 +485,7 @@ export async function listStoreOrders(
       eq(orders.storeId, storeId),
       scope === 'active'
         ? inArray(orders.status, [...ACTIVE_STATUSES])
-        : scope === 'done'
-          ? inArray(orders.status, ['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED'])
-          : and(inArray(orders.status, ['DELIVERY_FAILED', 'CANCELLED']), isNotNull(orders.returnPendingAt), isNull(orders.returnedAt)),
+        : inArray(orders.status, ['DELIVERED', 'NOT_FULFILLED', 'CANCELLED']),
       orderCursorCondition(cursor),
     ))
     .orderBy(desc(orders.createdAt), desc(orders.id))
@@ -497,14 +494,12 @@ export async function listStoreOrders(
   const hasMore = rows.length > limit
   const page = rows.slice(0, limit)
 
-  // SEC-MEDIA-01: só descritores seguros de evidência, em uma query (sem N+1).
   const orderIds = page.map((r) => r.order.id)
-  const [evidence, unread] = await Promise.all([
-    listReturnEvidenceDescriptors(db, orderIds),
+  const unread = await (
     viewerUserId
       ? unreadCountsByOrder(db, { userId: viewerUserId, role: 'STORE', storeId }, orderIds, new Date())
-      : Promise.resolve({} as Record<string, number>),
-  ])
+      : Promise.resolve({} as Record<string, number>)
+  )
 
   // isFirstOrder set-wise: one bulk query for the earliest non-cancelled order per
   // customer (platform-wide, matching the prior per-row lookup). An order is the
@@ -531,7 +526,6 @@ export async function listStoreOrders(
       customerName: r.customerName,
       customerPhone: r.customerPhone,
       isFirstOrder,
-      returnEvidence: evidence.get(r.order.id) ?? [],
       conversationUnreadCount: unread[r.order.id] ?? 0,
     }
   })

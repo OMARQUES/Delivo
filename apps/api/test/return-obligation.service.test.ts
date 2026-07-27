@@ -10,6 +10,7 @@ import {
   deliveryJobTasks,
   fulfillmentTasks,
   ledgerEntries,
+  orderConversations,
   orders,
   returnObligations,
 } from '../src/db/schema'
@@ -60,7 +61,29 @@ async function setup(mode: DriverAssignmentMode, payCents: number) {
     pickupConfirmationModeSnapshot: 'NONE',
   }).returning()
   await testDb.insert(deliveryAssignmentTasks).values({ assignmentId: assignment!.id, taskId: task!.id, payCents })
-  return { taskId: task!.id, assignmentId: assignment!.id }
+  const conversations = await testDb.insert(orderConversations).values([
+    {
+      orderId: order!.id,
+      taskId: task!.id,
+      assignmentId: assignment!.id,
+      kind: 'CUSTOMER_DRIVER',
+      driverUserId: driverId,
+      driverAccess: 'ACTIVE',
+    },
+    {
+      orderId: order!.id,
+      taskId: task!.id,
+      assignmentId: assignment!.id,
+      kind: 'STORE_DRIVER',
+      driverUserId: driverId,
+      driverAccess: 'ACTIVE',
+    },
+  ]).returning({ id: orderConversations.id })
+  return {
+    taskId: task!.id,
+    assignmentId: assignment!.id,
+    conversationIds: conversations.map((row) => row.id),
+  }
 }
 
 async function open(
@@ -99,6 +122,18 @@ describe('openTaskReturn', () => {
     expect(obligation!.totalPayCents).toBe(obligation!.basePayCents + obligation!.bonusCents)
     const [task] = await testDb.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId))
     expect(task!.status).toBe('AWAITING_RETURN')
+  })
+
+  it('revokes write capability for the exact assignment channels when custody returns', async () => {
+    const { conversationIds } = await open('CUSTOMER_UNAVAILABLE')
+    const conversations = await testDb.select().from(orderConversations)
+    expect(conversations.filter((row) => conversationIds.includes(row.id)).map((row) => ({
+      access: row.driverAccess,
+      terminal: row.terminalAt != null,
+    }))).toEqual([
+      { access: 'TERMINAL_RETAINED', terminal: true },
+      { access: 'TERMINAL_RETAINED', terminal: true },
+    ])
   })
 
   it('freezes shift pay without a return bonus', async () => {

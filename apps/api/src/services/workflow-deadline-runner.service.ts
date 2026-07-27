@@ -16,12 +16,9 @@ import { runFulfillmentTransaction } from './fulfillment-transaction.service'
 import { timeoutIncidentStoreResponse } from './fulfillment-incident.service'
 
 /**
- * OPS-EXCEPTIONS-01 phase 10 step 5: the cron stage that actually runs the unified deadline kernel.
- *
- * `workflow-deadline.service` schedules, leases and retries rows; nothing consumed them until now,
- * so deadlines the new engine set (delivery contact windows) never fired. This runner claims a
- * bounded batch with `FOR UPDATE SKIP LOCKED`, dispatches each row by `handlerKind`, and records
- * the outcome. One failing row never blocks the others, and a crashed run is recovered by lease
+ * `workflow-deadline.service` schedules, leases and retries rows. This runner claims a bounded
+ * batch with `FOR UPDATE SKIP LOCKED`, dispatches each row by `handlerKind`, and records the
+ * outcome. One failing row never blocks the others, and a crashed run is recovered by lease
  * expiry on the next tick.
  */
 

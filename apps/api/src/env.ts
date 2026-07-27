@@ -33,11 +33,9 @@ export type Env = PlatformBindings & {
   MP_TEST_PAYER_EMAIL?: string
   /** URL pública da API (webhook). Vazio em dev sem tunnel. */
   PUBLIC_API_URL?: string
-  /** SEC-MEDIA-01: retenção da evidência de devolução em dias (ausente = 90; inválido = fail closed). */
-  RETURN_EVIDENCE_RETENTION_DAYS?: string
   /** SEC-UPLOAD-01: quota pública por Store em bytes (ausente = 512 MiB; inválido = fail closed). */
   PUBLIC_MEDIA_QUOTA_BYTES?: string
-  /** SEC-UPLOAD-01: quota privada de evidência por Store em bytes (ausente = 5 GiB; inválido = fail closed). */
+  /** SEC-UPLOAD-01: quota privada de evidência de incidentes por Store em bytes. */
   PRIVATE_EVIDENCE_QUOTA_BYTES?: string
   /** OPS-EXCEPTIONS-01: TTL de drafts de claim/avaria em minutos (padrão 30; faixa 5–120). */
   INCIDENT_DRAFT_TTL_MINUTES?: string

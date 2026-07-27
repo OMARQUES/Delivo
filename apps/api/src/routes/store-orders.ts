@@ -18,8 +18,6 @@ import { consumeAll } from '../security/auth-abuse'
 import { resolveClientIp } from '../security/client-ip'
 import { POLICIES } from '../security/rate-limit-policies'
 import { scheduleDuePush } from '../push/schedule'
-import { confirmOrderReturn, ReturnError } from '../services/return.service'
-import { resolveReturnEvidenceRetentionDays } from '../services/return-evidence-config'
 import { getStoreFulfillment } from '../services/store-fulfillment-view.service'
 import { storeDispatchTasks, storeWithdrawJob } from '../services/store-dispatch.service'
 import { JobError } from '../services/delivery-job.service'
@@ -41,7 +39,7 @@ storeOrderRoutes.use('/store/*', authMiddleware, requireRole('STORE'))
 // Closed list for this router only. Hono middleware continues into sibling Store
 // routers, so a broad /store/me prefix would accidentally change unrelated APIs.
 storeOrderRoutes.use('/store/*', fulfillmentCommandMiddleware((path) =>
-  /^\/store\/me\/orders\/[^/]+\/(?:confirm-return|amendments|status)$/.test(path)
+  /^\/store\/me\/orders\/[^/]+\/(?:amendments|status)$/.test(path)
   || /^\/store\/me\/orders\/[^/]+\/amendments\/current$/.test(path)
   || /^\/store\/me\/orders\/[^/]+\/cancel-request\/(?:approve|deny)$/.test(path)
   || /^\/store\/me\/delivery-jobs(?:\/[^/]+\/(?:withdraw|pickup-proof|pickup-confirm|driver-no-show))?$/.test(path)
@@ -58,7 +56,6 @@ storeOrderRoutes.use('/store/*', async (c, next) => {
 function rethrow(e: unknown): never {
   if (e instanceof AmendmentError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof OrderError) throw new HTTPException(e.status, { message: e.message })
-  if (e instanceof ReturnError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof JobError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof CustodyHandoffError) throw new HTTPException(e.status, { message: e.message })
   if (e instanceof FulfillmentGenerationError) throw new HTTPException(e.status, { message: e.message })
@@ -102,25 +99,12 @@ function scheduleCancellationBackground(
   }
 }
 
-// SEC-MEDIA-01: order-scoped return confirmation renews the private evidence retention. This is
-// the evidence subsystem, independent of which engine produced the return.
-storeOrderRoutes.openapi(
-  createRoute({
-    method: 'post', path: '/store/me/orders/{id}/confirm-return', request: { params: IdParam },
-    responses: { 200: { description: 'Devolução confirmada', content: { 'application/json': { schema: Out } } } },
-  }),
-  async (c) => c.json(await confirmOrderReturn(
-    c.get('db'), requireStoreId(c), c.req.valid('param').id, c.get('auth')!.sub,
-    resolveReturnEvidenceRetentionDays(c.env.RETURN_EVIDENCE_RETENTION_DAYS),
-  ).catch(rethrow), 200),
-)
-
 storeOrderRoutes.openapi(
   createRoute({
     method: 'get',
     path: '/store/me/orders',
     request: { query: z.object({
-      scope: z.enum(['active', 'done', 'returns']).default('active'),
+      scope: z.enum(['active', 'done']).default('active'),
       cursor: z.string().max(500).optional(),
       limit: z.coerce.number().int().min(1).max(100).default(50),
     }) },
@@ -240,11 +224,9 @@ storeOrderRoutes.openapi(
 )
 
 // ---------------------------------------------------------------------------
-// OPS-EXCEPTIONS-01 phase 10 — unified Store fulfillment surface.
-//
 // The Store works on tasks: dispatch 1..N READY tasks as one job (a "package" is just a job with
 // several tasks), confirm pickup per job, settle customer counter-pickups, confirm/waive returns
-// and decide incidents. The legacy order/batch endpoints above are removed at the destructive step.
+// and decide incidents.
 // ---------------------------------------------------------------------------
 
 const TaskIdParam = z.object({ id: z.uuid() })

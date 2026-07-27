@@ -67,6 +67,16 @@ import {
 } from './incident-location.service'
 import { closeFulfillmentIncident } from './fulfillment-incident.service'
 import { settleIncidentsForChangedTask } from './incident-settlement.service'
+import {
+  loadActiveShift,
+  resolveDriverEligibility,
+  type ActiveShiftContext,
+  type DriverEligibility,
+} from './delivery-job-eligibility.service'
+import {
+  enqueueDeliveryJobOffer,
+  enqueueDriverOfferInvalidation,
+} from '../push/enqueue.service'
 
 type GenerationTx = Db | DbTransaction
 
@@ -310,44 +320,12 @@ export async function lockJobGeneration(
   return { job, tasks, assignment: assignment ?? null }
 }
 
-export type ActiveShiftContext = { id: string; storeId: string; perDeliveryCents: number }
-
-export type DriverEligibility =
-  | { eligible: true; mode: DriverAssignmentMode; shiftId: string | null }
-  | { eligible: false; reason: 'SHIFT_ACTIVE' | 'SHIFT_REQUIRED' | 'WRONG_STORE' | 'NOT_TARGETED' }
-
-export function resolveDriverEligibility(
-  driverUserId: string,
-  job: { storeId: string; target: DriverRequestTarget; requestedDriverId: string | null },
-  activeShift: ActiveShiftContext | null,
-): DriverEligibility {
-  if (job.target === 'GENERAL') {
-    if (activeShift) return { eligible: false, reason: 'SHIFT_ACTIVE' }
-    return { eligible: true, mode: 'GENERAL_POOL', shiftId: null }
-  }
-  if (!activeShift) return { eligible: false, reason: 'SHIFT_REQUIRED' }
-  if (activeShift.storeId !== job.storeId) return { eligible: false, reason: 'WRONG_STORE' }
-  if (job.target === 'SPECIFIC' && job.requestedDriverId !== driverUserId) {
-    return { eligible: false, reason: 'NOT_TARGETED' }
-  }
-  return { eligible: true, mode: 'SHIFT', shiftId: activeShift.id }
-}
-
-export async function loadActiveShift(
-  tx: GenerationTx,
-  driverUserId: string,
-): Promise<ActiveShiftContext | null> {
-  const [shift] = await tx
-    .select({
-      id: driverShifts.id,
-      storeId: driverShifts.storeId,
-      perDeliveryCents: driverShifts.perDeliveryCents,
-    })
-    .from(driverShifts)
-    .where(and(eq(driverShifts.driverUserId, driverUserId), eq(driverShifts.status, 'ACTIVE')))
-    .limit(1)
-  return shift ?? null
-}
+export {
+  loadActiveShift,
+  resolveDriverEligibility,
+  type ActiveShiftContext,
+  type DriverEligibility,
+} from './delivery-job-eligibility.service'
 
 export async function computeTaskPays(
   tx: GenerationTx,
@@ -607,10 +585,63 @@ export async function offerJobGeneration(tx: GenerationTx, jobId: string): Promi
     .update(deliveryJobs)
     .set({ status: 'OFFERED' })
     .where(and(eq(deliveryJobs.id, jobId), eq(deliveryJobs.status, 'PENDING')))
-    .returning({ id: deliveryJobs.id })
+    .returning({
+      id: deliveryJobs.id,
+      storeId: deliveryJobs.storeId,
+      target: deliveryJobs.target,
+      requestedDriverId: deliveryJobs.requestedDriverId,
+    })
   if (offered.length !== 1) {
     throw new FulfillmentGenerationError('Job não está disponível para oferta', 409)
   }
+  await enqueueDeliveryJobOffer(tx, offered[0]!)
+}
+
+export async function withdrawJobOfferGeneration(
+  tx: GenerationTx,
+  input: { jobId: string; storeId: string; now: Date },
+): Promise<void> {
+  const generation = await lockJobGeneration(tx, input.jobId)
+  if (generation.job.storeId !== input.storeId) {
+    throw new FulfillmentGenerationError('Job não encontrado', 404)
+  }
+  if (generation.assignment) {
+    throw new FulfillmentGenerationError('Um entregador já aceitou este job', 409)
+  }
+  if (!canTransitionDeliveryJob(generation.job.status, 'CANCELLED')) {
+    throw new FulfillmentGenerationError('Job não pode ser cancelado', 409)
+  }
+  const closed = await tx
+    .update(deliveryJobs)
+    .set({ status: 'CANCELLED', closedAt: input.now })
+    .where(and(
+      eq(deliveryJobs.id, input.jobId),
+      eq(deliveryJobs.status, generation.job.status),
+    ))
+    .returning({ id: deliveryJobs.id })
+  if (closed.length !== 1) retryAggregate('job changed while withdrawing offer')
+  const ended = await tx
+    .update(deliveryJobTasks)
+    .set({ endedAt: input.now })
+    .where(and(
+      eq(deliveryJobTasks.jobId, input.jobId),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .returning({ id: deliveryJobTasks.id })
+  if (ended.length !== generation.tasks.length) retryAggregate('job membership changed while withdrawing offer')
+  await tx
+    .update(pickupHandoffChallenges)
+    .set({ consumedAt: input.now })
+    .where(and(
+      eq(pickupHandoffChallenges.jobId, input.jobId),
+      isNull(pickupHandoffChallenges.consumedAt),
+    ))
+  await enqueueDriverOfferInvalidation(tx, {
+    occurrenceId: `${input.jobId}:withdrawn`,
+    referenceKind: 'JOB',
+    referenceId: input.jobId,
+    reasonCode: 'JOB_WITHDRAWN',
+  })
 }
 
 export async function acceptJobGeneration(
@@ -738,6 +769,12 @@ export async function acceptJobGeneration(
       )).returning({ id: rescueTransfers.id })
       if (linked.length !== 1) retryAggregate('rescue transfer changed while accepting')
     }
+    await enqueueDriverOfferInvalidation(tx, {
+      occurrenceId: `${input.jobId}:accepted:${assignmentId}`,
+      referenceKind: 'JOB',
+      referenceId: input.jobId,
+      reasonCode: 'JOB_ACCEPTED',
+    })
     return { jobId: input.jobId, assignmentId }
   } catch (error) {
     if (isUniqueViolation(error)) throw new FulfillmentGenerationError('Job já foi pego', 409)
@@ -1207,6 +1244,12 @@ export async function createRescueTransferGeneration(
     businessKey,
   }).returning({ id: rescueTransfers.id })
   if (!transfer) throw new Error('rescue transfer was not created')
+  await enqueueDeliveryJobOffer(tx, {
+    id: successor.id,
+    storeId: generation.job.storeId,
+    target: 'GENERAL',
+    requestedDriverId: null,
+  })
   for (const task of generation.tasks) {
     await tx.insert(fulfillmentEvents).values({
       orderId: task.orderId,
@@ -1264,6 +1307,19 @@ export async function retargetRescueTransferGeneration(
     eq(deliveryJobs.storeId, input.actor.storeId),
   )).returning({ id: deliveryJobs.id })
   if (updated.length !== 1) retryAggregate('rescue job changed while retargeting')
+  const occurrenceId = `${generation.successorJob.id}:retarget:${input.target}`
+  await enqueueDriverOfferInvalidation(tx, {
+    occurrenceId,
+    referenceKind: 'JOB',
+    referenceId: generation.successorJob.id,
+    reasonCode: 'JOB_RETARGETED',
+  })
+  await enqueueDeliveryJobOffer(tx, {
+    id: generation.successorJob.id,
+    storeId: generation.successorJob.storeId,
+    target: input.target,
+    requestedDriverId: input.target === 'SPECIFIC' ? input.requestedDriverId : null,
+  }, occurrenceId)
 }
 
 export async function arriveRescueTransferSource(
@@ -2296,7 +2352,6 @@ export function resolveTaskReturnDisposition(reason: ReturnReason): TaskReturnDi
     case 'CUSTOMER_UNAVAILABLE':
     case 'WRONG_ADDRESS':
     case 'PAYMENT_REFUSED':
-    case 'DELIVERY_FAILED':
       return { compensationPolicy: 'STANDARD', postReturnTaskStatus: 'FAILED' }
     case 'ORDER_CANCELLED':
       return { compensationPolicy: 'STANDARD', postReturnTaskStatus: 'CANCELLED' }
@@ -2456,6 +2511,12 @@ export async function openTaskReturn(
     now: input.now,
     reason: input.reason,
   })
+  await retainTaskAssignmentConversations(
+    tx as DbTransaction,
+    generation.task.id,
+    generation.assignment.id,
+    input.now,
+  )
   await syncOrderStatusFromTasks(tx as DbTransaction, generation.task.orderId)
   await tx.insert(fulfillmentEvents).values({
     orderId: generation.task.orderId,
@@ -2506,6 +2567,12 @@ async function cancelEmptyJobAfterTaskExit(
       eq(pickupHandoffChallenges.jobId, input.job.id),
       isNull(pickupHandoffChallenges.consumedAt),
     ))
+  await enqueueDriverOfferInvalidation(tx, {
+    occurrenceId: `${input.job.id}:cancelled`,
+    referenceKind: 'JOB',
+    referenceId: input.job.id,
+    reasonCode: 'JOB_CANCELLED',
+  })
   return true
 }
 

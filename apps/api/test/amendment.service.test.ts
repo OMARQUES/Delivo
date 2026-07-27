@@ -194,7 +194,7 @@ describe('rejectAmendment', () => {
   it('rolls back rejection and financial intent when the order is no longer eligible', async () => {
     const { orderId, cocaItemId } = await makeAcceptedPaidOrder()
     const amendment = await proposeAmendment(testDb, storeId, ownerUserId, orderId, { items: [{ orderItemId: cocaItemId, newQuantity: 0 }] })
-    await testDb.update(orders).set({ status: 'OUT_FOR_DELIVERY' }).where(eq(orders.id, orderId))
+    await testDb.update(orders).set({ status: 'FULFILLING' }).where(eq(orders.id, orderId))
     await expect(rejectAmendment(testDb, customerId, orderId)).rejects.toMatchObject({ status: 409 })
     expect((await testDb.select().from(orderAmendments).where(eq(orderAmendments.id, amendment.id)))[0]!.status).toBe('PROPOSED')
     expect(await testDb.select().from(paymentOperations)).toHaveLength(0)

@@ -9,16 +9,17 @@ import type { Db, DbTransaction } from '../db/client'
 import {
   deliveryAssignments,
   deliveryJobTasks,
-  driverShifts,
-  drivers,
   fulfillmentTasks,
   orders,
   pushDevices,
   pushOutbox,
-  storeDrivers,
   stores,
   users,
 } from '../db/schema'
+import {
+  eligibleDeliveryJobOfferRecipients,
+  type DeliveryJobEligibilitySnapshot,
+} from '../services/delivery-job-eligibility.service'
 
 export type PushRecipient = { userId: string; client: PushClient }
 
@@ -43,19 +44,12 @@ export type EnqueueOrderPushEventInput = Omit<EnqueuePushEventInput, 'recipients
   referenceId?: string
 }
 
-export type DriverOfferPushInput = {
-  storeId: string
-  target: 'GENERAL' | 'OWN' | 'SPECIFIC'
-  driverUserId?: string
-  orderId?: string
-  batchId?: string
-  occurrenceId?: string
-}
-
 export type DriverVacancyPushInput = {
   offerId: string
   occurrenceId?: string
 }
+
+export type DeliveryJobOfferPushInput = DeliveryJobEligibilitySnapshot & { id: string }
 
 export type CancellationPushInput = {
   orderId: string
@@ -168,6 +162,22 @@ export function enqueueDriverPushEvent(
   return enqueuePushEvent(tx, {
     ...input,
     recipients: [{ userId: input.driverUserId, client: 'DRIVER_WEB' }],
+  })
+}
+
+export async function enqueueDeliveryJobOffer(
+  tx: Db | DbTransaction,
+  job: DeliveryJobOfferPushInput,
+  occurrenceId = `${job.id}:offered`,
+): Promise<string[]> {
+  const driverIds = await eligibleDeliveryJobOfferRecipients(tx, job)
+  return enqueuePushEvent(tx, {
+    kind: 'DRIVER_OFFER',
+    occurrenceId,
+    recipients: driverIds.map((userId) => ({ userId, client: 'DRIVER_WEB' as const })),
+    referenceKind: 'JOB',
+    referenceId: job.id,
+    reasonCode: job.target,
   })
 }
 
@@ -317,45 +327,6 @@ export async function enqueueOrderPushEvent(
     referenceKind: input.referenceKind ?? 'ORDER',
     referenceId: input.referenceId ?? input.orderId,
     recipients: candidates.filter((recipient) => recipient.userId !== input.actorUserId),
-  })
-}
-
-async function driverOfferRecipients(tx: Db | DbTransaction, input: DriverOfferPushInput): Promise<PushRecipient[]> {
-  if (input.target === 'GENERAL') {
-    const rows = await tx.select({ userId: drivers.userId }).from(drivers)
-      .leftJoin(driverShifts, and(eq(driverShifts.driverUserId, drivers.userId), eq(driverShifts.status, 'ACTIVE')))
-      .where(and(eq(drivers.isAvailable, true), isNull(driverShifts.id)))
-    return rows.map((row) => ({ userId: row.userId, client: 'DRIVER_WEB' }))
-  }
-  const conditions = [
-    eq(driverShifts.storeId, input.storeId),
-    eq(driverShifts.status, 'ACTIVE'),
-    eq(storeDrivers.status, 'CONFIRMED'),
-  ]
-  if (input.target === 'SPECIFIC') {
-    if (!input.driverUserId) return []
-    conditions.push(eq(driverShifts.driverUserId, input.driverUserId))
-  }
-  const rows = await tx.select({ userId: driverShifts.driverUserId }).from(driverShifts)
-    .innerJoin(storeDrivers, eq(storeDrivers.id, driverShifts.storeDriverId))
-    .where(and(...conditions))
-  return rows.map((row) => ({ userId: row.userId, client: 'DRIVER_WEB' }))
-}
-
-export async function enqueueDriverOfferPush(
-  tx: Db | DbTransaction,
-  input: DriverOfferPushInput,
-): Promise<string[]> {
-  const referenceId = input.orderId ?? input.batchId
-  if (!referenceId) throw new Error('Driver offer reference is required')
-  return enqueuePushEvent(tx, {
-    kind: 'DRIVER_OFFER',
-    occurrenceId: input.occurrenceId ?? referenceId,
-    recipients: await driverOfferRecipients(tx, input),
-    referenceKind: input.orderId ? 'ORDER' : 'BATCH',
-    referenceId,
-    orderId: input.orderId ?? null,
-    reasonCode: input.target,
   })
 }
 

@@ -1,16 +1,14 @@
 import { PUSH_EVENT_CATALOG, PUSH_EVENT_KINDS, saoPauloDate, type PushEventKind } from '@delivery/shared'
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import { COMMS_RETENTION_DAYS } from '../services/order-communication.service'
 import {
-  deliveryBatches,
   deliveryAssignments,
   deliveryJobTasks,
+  deliveryJobs,
   driverShifts,
-  drivers,
   driverOffers,
   fulfillmentTasks,
-  incidentFulfillmentRuns,
   offerAcceptances,
   orderAmendments,
   orderConversations,
@@ -25,6 +23,7 @@ import {
   stores,
   users,
 } from '../db/schema'
+import { eligibleDeliveryJobOfferRecipients } from '../services/delivery-job-eligibility.service'
 
 export type PushOutboxRow = typeof pushOutbox.$inferSelect
 
@@ -37,48 +36,11 @@ async function orderRow(tx: Db | DbTransaction, id: string) {
     customerId: orders.customerId,
     storeOwnerId: stores.ownerUserId,
     storeId: orders.storeId,
-    requestedDriverId: orders.requestedDriverId,
     status: orders.status,
-    batchId: orders.batchId,
-    customerHandoffConfirmAvailableAt: orders.customerHandoffConfirmAvailableAt,
     deadline: orders.storeAcceptanceDeadlineAt,
     cancelRequestedAt: orders.cancelRequestedAt,
-    driverRequestedAt: orders.driverRequestedAt,
-    target: orders.driverRequestTarget,
-    refusedAt: orders.driverRequestRefusedAt,
-    driverReturnedAt: orders.driverReturnedAt,
-    returnedAt: orders.returnedAt,
-    activeRecoveryRunId: orders.activeRecoveryRunId,
   }).from(orders).innerJoin(stores, eq(stores.id, orders.storeId)).where(eq(orders.id, id)).limit(1)
   return row ?? null
-}
-
-async function driverMatchesTarget(
-  tx: Db | DbTransaction,
-  recipientUserId: string,
-  storeId: string,
-  target: 'GENERAL' | 'OWN' | 'SPECIFIC' | null,
-  requestedDriverId: string | null,
-): Promise<boolean> {
-  if (target === 'SPECIFIC') return requestedDriverId === recipientUserId
-  if (target === 'GENERAL') {
-    const [driver] = await tx.select({ id: drivers.userId }).from(drivers)
-      .leftJoin(driverShifts, and(eq(driverShifts.driverUserId, drivers.userId), eq(driverShifts.status, 'ACTIVE')))
-      .where(and(eq(drivers.userId, recipientUserId), eq(drivers.isAvailable, true), isNull(driverShifts.id))).limit(1)
-    return !!driver
-  }
-  if (target === 'OWN') {
-    const [shift] = await tx.select({ id: driverShifts.id }).from(driverShifts)
-      .innerJoin(storeDrivers, eq(storeDrivers.id, driverShifts.storeDriverId))
-      .where(and(
-        eq(driverShifts.driverUserId, recipientUserId),
-        eq(driverShifts.storeId, storeId),
-        eq(driverShifts.status, 'ACTIVE'),
-        eq(storeDrivers.status, 'CONFIRMED'),
-      )).limit(1)
-    return !!shift
-  }
-  return false
 }
 
 async function hasActiveOrderDriver(
@@ -109,25 +71,9 @@ async function referenceRelationship(tx: Db | DbTransaction, row: PushOutboxRow)
   if (row.referenceKind === 'ORDER') {
     const order = await orderRow(tx, row.referenceId)
     if (!order) return false
-    if ([order.customerId, order.storeOwnerId, order.requestedDriverId].includes(row.recipientUserId)) return true
+    if ([order.customerId, order.storeOwnerId].includes(row.recipientUserId)) return true
     if (await hasActiveOrderDriver(tx, row.referenceId, row.recipientUserId)) return true
-    if (!order.activeRecoveryRunId) return false
-    const [run] = await tx.select({
-      kind: incidentFulfillmentRuns.kind,
-      status: incidentFulfillmentRuns.status,
-      dispatchTarget: incidentFulfillmentRuns.dispatchTarget,
-      requestedDriverId: incidentFulfillmentRuns.requestedDriverId,
-      assignedDriverId: incidentFulfillmentRuns.assignedDriverId,
-    }).from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
-    if (!run || run.kind !== 'CORRECTIVE' || !['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)) return false
-    if (run.assignedDriverId) return run.assignedDriverId === row.recipientUserId
-    return driverMatchesTarget(tx, row.recipientUserId, order.storeId, run.dispatchTarget, run.requestedDriverId)
-  }
-  if (row.referenceKind === 'BATCH') {
-    const [batch] = await tx.select({ ownerId: stores.ownerUserId, driverId: deliveryBatches.driverId, requestedDriverId: deliveryBatches.requestedDriverId })
-      .from(deliveryBatches).innerJoin(stores, eq(stores.id, deliveryBatches.storeId))
-      .where(eq(deliveryBatches.id, row.referenceId)).limit(1)
-    return !!batch && [batch.ownerId, batch.driverId, batch.requestedDriverId].includes(row.recipientUserId)
+    return false
   }
   if (row.referenceKind === 'AMENDMENT') {
     const [amendment] = await tx.select({ customerId: orders.customerId, ownerId: stores.ownerUserId })
@@ -167,6 +113,16 @@ async function referenceRelationship(tx: Db | DbTransaction, row: PushOutboxRow)
       .where(and(eq(users.id, row.recipientUserId), eq(users.role, 'DRIVER'), eq(users.status, 'ACTIVE'))).limit(1)
     return !!offer && !!driver
   }
+  if (row.referenceKind === 'JOB') {
+    const [job] = await tx.select({
+      id: deliveryJobs.id,
+      storeId: deliveryJobs.storeId,
+      target: deliveryJobs.target,
+      requestedDriverId: deliveryJobs.requestedDriverId,
+    }).from(deliveryJobs).where(eq(deliveryJobs.id, row.referenceId)).limit(1)
+    return !!job
+      && (await eligibleDeliveryJobOfferRecipients(tx, job, row.recipientUserId)).length === 1
+  }
   const [terms] = await tx.select({ driverId: driverShifts.driverUserId, ownerId: stores.ownerUserId })
     .from(shiftTermProposals).innerJoin(driverShifts, eq(driverShifts.id, shiftTermProposals.shiftId))
     .innerJoin(stores, eq(stores.id, driverShifts.storeId)).where(eq(shiftTermProposals.id, row.referenceId)).limit(1)
@@ -178,17 +134,23 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
   if (kind === 'STORE_ORDER_AVAILABLE' || kind === 'STORE_ORDER_ACCEPTANCE_EXPIRING') {
     const order = await orderRow(tx, row.referenceId)
     return !!order && order.storeOwnerId === row.recipientUserId && order.status === 'PENDING'
-      && !order.batchId && !!order.deadline && order.deadline > now
+      && !!order.deadline && order.deadline > now
   }
   if (kind === 'CUSTOMER_CANCEL_REQUESTED') {
     const order = await orderRow(tx, row.referenceId)
     return !!order && order.storeOwnerId === row.recipientUserId && !!order.cancelRequestedAt
-      && ['PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'FULFILLING'].includes(order.status)
+      && ['PREPARING', 'READY', 'FULFILLING'].includes(order.status)
   }
   if (kind === 'HANDOFF_SELF_CONFIRM_AVAILABLE') {
-    const order = await orderRow(tx, row.referenceId)
-    return !!order && order.customerId === row.recipientUserId && !!order.customerHandoffConfirmAvailableAt
-      && ['READY', 'OUT_FOR_DELIVERY', 'FULFILLING'].includes(order.status)
+    const [task] = await tx.select({ customerId: fulfillmentTasks.customerId })
+      .from(fulfillmentTasks)
+      .where(and(
+        eq(fulfillmentTasks.orderId, row.referenceId),
+        eq(fulfillmentTasks.customerId, row.recipientUserId),
+        sql`${fulfillmentTasks.customerConfirmAvailableAt} is not null`,
+        inArray(fulfillmentTasks.status, ['READY', 'ACTIVE']),
+      )).limit(1)
+    return Boolean(task)
   }
   if (kind === 'ORDER_AMENDMENT_PROPOSED') {
     const [amendment] = await tx.select({ status: orderAmendments.status, customerId: orders.customerId })
@@ -197,22 +159,16 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
     return amendment?.status === 'PROPOSED' && amendment.customerId === row.recipientUserId
   }
   if (kind === 'DRIVER_OFFER') {
-    if (row.referenceKind === 'ORDER') {
-      const order = await orderRow(tx, row.referenceId)
-      return !!order
-        && !!order.driverRequestedAt
-        && !(await hasActiveOrderDriver(tx, row.referenceId))
-        && !order.batchId
-        && !order.refusedAt
-        && ['ACCEPTED', 'PREPARING', 'READY', 'AWAITING_DRIVER'].includes(order.status)
-        && await driverMatchesTarget(tx, row.recipientUserId, order.storeId, order.target, order.requestedDriverId)
-    }
-    if (row.referenceKind === 'BATCH') {
-      const [batch] = await tx.select().from(deliveryBatches).where(eq(deliveryBatches.id, row.referenceId)).limit(1)
-      return !!batch && batch.status === 'PENDING' && !batch.driverId && !batch.refusedAt
-        && await driverMatchesTarget(tx, row.recipientUserId, batch.storeId, batch.target, batch.requestedDriverId)
-    }
-    return false
+    const [job] = await tx.select({
+      id: deliveryJobs.id,
+      storeId: deliveryJobs.storeId,
+      target: deliveryJobs.target,
+      requestedDriverId: deliveryJobs.requestedDriverId,
+      status: deliveryJobs.status,
+    }).from(deliveryJobs).where(eq(deliveryJobs.id, row.referenceId)).limit(1)
+    return !!job
+      && job.status === 'OFFERED'
+      && (await eligibleDeliveryJobOfferRecipients(tx, job, row.recipientUserId)).length === 1
   }
   if (kind === 'DRIVER_SLOT_OFFER') {
     const [offer] = await tx.select({
@@ -232,8 +188,7 @@ async function currentStateRelevant(tx: Db | DbTransaction, row: PushOutboxRow, 
     return !answered
   }
   if (kind === 'RETURN_REPORTED_BY_DRIVER') {
-    const order = await orderRow(tx, row.referenceId)
-    return !!order && order.storeOwnerId === row.recipientUserId && !!order.driverReturnedAt && !order.returnedAt
+    return false
   }
   if (kind === 'STORE_INVITATION_RECEIVED' || kind === 'LINK_TERMS_PROPOSED') {
     const [link] = await tx.select().from(storeDrivers).where(eq(storeDrivers.id, row.referenceId)).limit(1)
@@ -345,11 +300,6 @@ export async function isPushStillRelevant(
       const [order] = await tx.select({ id: orders.id }).from(orders)
         .where(eq(orders.id, row.referenceId)).limit(1)
       return Boolean(order)
-    }
-    if (row.referenceKind === 'BATCH') {
-      const [batch] = await tx.select({ id: deliveryBatches.id }).from(deliveryBatches)
-        .where(eq(deliveryBatches.id, row.referenceId)).limit(1)
-      return Boolean(batch)
     }
     return false
   }

@@ -15,7 +15,7 @@ import { createAddress } from '../src/services/address.service'
 import { createVerifiedTestAccount } from './helpers/test-db'
 import { createCategory, createProduct, replaceProductOptions } from '../src/services/catalog.service'
 import { createOrder } from '../src/services/order.service'
-import { requestDriver, storeUpdateOrderStatus } from '../src/services/order-status.service'
+import { storeUpdateOrderStatus } from '../src/services/order-status.service'
 import { updateStore } from '../src/services/store.service'
 
 const env = {
@@ -158,7 +158,6 @@ describe('GET /store/me/orders/:id driver info', () => {
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'ACCEPTED', customerId)
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'PREPARING', customerId)
     await storeUpdateOrderStatus(testDb, storeId, o.id, 'READY', customerId)
-    await requestDriver(testDb, storeId, o.id)
     await assignOrderToDriver(testDb, o.id, driverUserId)
     const detail = await req(`/store/me/orders/${o.id}`)
     const body = (await detail.json()) as { driverName: string | null; driverPhone: string | null }

@@ -7,23 +7,23 @@ import {
   CUSTODY_HANDOFF_POLICIES,
   DELIVERY_ASSIGNMENT_STATUSES,
   DELIVERY_JOB_STATUSES,
+  DRIVER_ASSIGNMENT_MODES,
+  DRIVER_REQUEST_TARGETS,
   FULFILLMENT_TASK_ORIGINS,
   FULFILLMENT_TASK_STATUSES,
   PICKUP_SOURCES,
   RETURN_COMPENSATION_POLICIES,
+  RETURN_COMPENSATION_MODES,
   RETURN_OBLIGATION_STATUSES,
+  RETURN_REASONS,
   WORKFLOW_DEADLINE_STATUSES,
 } from '@delivery/shared'
 import {
   customerAddresses,
-  driverAssignmentMode,
-  driverRequestTarget,
   fulfillmentType,
   orderItemOptions,
   orderItems,
   orders,
-  returnCompensationMode,
-  returnReason,
 } from './orders'
 import { stores } from './stores'
 import { users } from './users'
@@ -51,9 +51,13 @@ export const fulfillmentTaskOrigin = pgEnum('fulfillment_task_origin', FULFILLME
 export const deliveryJobStatus = pgEnum('delivery_job_status', DELIVERY_JOB_STATUSES)
 export const pickupSource = pgEnum('pickup_source', PICKUP_SOURCES)
 export const deliveryAssignmentStatus = pgEnum('delivery_assignment_status', DELIVERY_ASSIGNMENT_STATUSES)
+export const driverRequestTarget = pgEnum('driver_request_target', DRIVER_REQUEST_TARGETS)
+export const driverAssignmentMode = pgEnum('driver_assignment_mode', DRIVER_ASSIGNMENT_MODES)
 export const custodyHandoffPolicy = pgEnum('custody_handoff_policy', CUSTODY_HANDOFF_POLICIES)
 export const returnObligationStatus = pgEnum('return_obligation_status', RETURN_OBLIGATION_STATUSES)
 export const returnCompensationPolicy = pgEnum('return_compensation_policy', RETURN_COMPENSATION_POLICIES)
+export const returnReason = pgEnum('return_reason', RETURN_REASONS)
+export const returnCompensationMode = pgEnum('return_compensation_mode', RETURN_COMPENSATION_MODES)
 export const workflowDeadlineStatus = pgEnum('workflow_deadline_status', WORKFLOW_DEADLINE_STATUSES)
 export const fulfillmentCommandActorKind = pgEnum('fulfillment_command_actor_kind', ['USER', 'SYSTEM_DEADLINE'])
 export const fulfillmentCommandStatus = pgEnum('fulfillment_command_status', ['STARTED', 'COMPLETED'])

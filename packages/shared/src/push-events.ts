@@ -14,12 +14,10 @@ export const PUSH_EVENT_KINDS = [
   'ORDER_AMENDMENT_EXPIRED',
   'ORDER_READY_FOR_PICKUP',
   'DRIVER_ASSIGNED',
-  'ORDER_OUT_FOR_DELIVERY',
   'CANCEL_REQUEST_DENIED',
   'ORDER_CANCELLED',
   'REFUND_COMPLETED',
   'REFUND_REVIEW_REQUIRED',
-  'DELIVERY_FAILED',
   'ORDER_DELIVERED',
   'HANDOFF_SELF_CONFIRM_AVAILABLE',
   'STORE_ORDER_AVAILABLE',
@@ -68,8 +66,8 @@ export const PUSH_EVENT_KINDS = [
 export type PushEventKind = typeof PUSH_EVENT_KINDS[number]
 
 export const PUSH_REFERENCE_KINDS = [
-  'ORDER', 'BATCH', 'AMENDMENT', 'PAYMENT_OPERATION', 'LINK', 'SHIFT', 'SHIFT_AUTH', 'SHIFT_TERMS', 'OFFER',
-  'CONVERSATION', 'SUPPORT_ESCALATION',
+  'ORDER', 'AMENDMENT', 'PAYMENT_OPERATION', 'LINK', 'SHIFT', 'SHIFT_AUTH', 'SHIFT_TERMS', 'OFFER',
+  'JOB', 'CONVERSATION', 'SUPPORT_ESCALATION',
 ] as const
 export type PushReferenceKind = typeof PUSH_REFERENCE_KINDS[number]
 
@@ -229,7 +227,6 @@ export const PUSH_EVENT_CATALOG = {
     CUSTOMER_WEB: customer('VISIBLE', 'Entregador atribuído', 'Um entregador foi atribuído ao pedido.'),
     STORE_WEB: storeOrder('SILENT', '', ''),
   }),
-  ORDER_OUT_FOR_DELIVERY: definition('ORDER', { CUSTOMER_WEB: customer('VISIBLE', 'Pedido a caminho', 'Seu pedido saiu para entrega.', 'high') }),
   CANCEL_REQUEST_DENIED: definition('ORDER', { CUSTOMER_WEB: customer('VISIBLE', 'Cancelamento não aprovado', 'A loja não aprovou a solicitação de cancelamento.') }),
   ORDER_CANCELLED: definition('ORDER', {
     CUSTOMER_WEB: customer('VISIBLE', 'Pedido cancelado', 'O pedido foi cancelado.', 'high'),
@@ -241,10 +238,6 @@ export const PUSH_EVENT_CATALOG = {
   ]),
   REFUND_COMPLETED: definition('PAYMENT_OPERATION', { CUSTOMER_WEB: customer('VISIBLE', 'Estorno concluído', 'O estorno do pagamento foi concluído.') }),
   REFUND_REVIEW_REQUIRED: definition('PAYMENT_OPERATION', { CUSTOMER_WEB: customer('VISIBLE', 'Estorno em análise', 'O estorno precisa de análise. Acompanhe o pedido.', 'high') }),
-  DELIVERY_FAILED: definition('ORDER', {
-    CUSTOMER_WEB: customer('VISIBLE', 'Problema na entrega', 'A entrega não pôde ser concluída.', 'high'),
-    STORE_WEB: storeOrder('VISIBLE', 'Falha na entrega', 'Uma entrega requer atenção da loja.', 'high'),
-  }),
   ORDER_DELIVERED: definition('ORDER', {
     CUSTOMER_WEB: customer('VISIBLE', 'Pedido entregue', 'Seu pedido foi entregue.'),
     STORE_WEB: storeOrder('SILENT', '', ''),
@@ -272,8 +265,8 @@ export const PUSH_EVENT_CATALOG = {
   SHIFT_TERMS_REJECTED: definition('SHIFT_TERMS', { STORE_WEB: storeDriver('Termos do turno rejeitados', 'O entregador rejeitou os termos do turno.') }),
   SHIFT_ENDED_AWAITING_DECISION: definition('SHIFT', { STORE_WEB: storeDriver('Turno encerrado', 'Um turno aguarda sua decisão diária.', 'high') }, 'CURRENT'),
   SHIFT_REACTIVATED: definition('SHIFT', { STORE_WEB: storeDriver('Turno reativado', 'O entregador reativou o turno.') }),
-  DRIVER_OFFER: definition('ORDER', { DRIVER_WEB: policy({ mode: 'VISIBLE', urgency: 'high', topic: 'driver-offers', path: '/', tagGroup: 'DRIVER_OFFER', title: 'Nova entrega', body: 'Há uma nova oferta de entrega.' }) }, 'CURRENT'),
-  DRIVER_OFFER_INVALIDATED: definition('ORDER', { DRIVER_WEB: policy({ mode: 'INVALIDATE', urgency: 'normal', topic: 'driver-offers', path: '/', tagGroup: 'DRIVER_OFFER' }) }, 'OCCURRED', ['DRIVER_OFFER']),
+  DRIVER_OFFER: definition('JOB', { DRIVER_WEB: policy({ mode: 'VISIBLE', urgency: 'high', topic: 'driver-offers', path: '/', tagGroup: 'DRIVER_OFFER', title: 'Nova entrega', body: 'Há uma nova oferta de entrega.' }) }, 'CURRENT'),
+  DRIVER_OFFER_INVALIDATED: definition('JOB', { DRIVER_WEB: policy({ mode: 'INVALIDATE', urgency: 'normal', topic: 'driver-offers', path: '/', tagGroup: 'DRIVER_OFFER' }) }, 'OCCURRED', ['DRIVER_OFFER']),
   DRIVER_SLOT_OFFER: definition('OFFER', { DRIVER_WEB: driverVacancy('VISIBLE', 'Nova vaga', 'Há uma nova vaga de entregador.') }, 'CURRENT'),
   DRIVER_SLOT_OFFER_INVALIDATED: definition('OFFER', { DRIVER_WEB: driverVacancy('INVALIDATE', '', '', 'normal') }, 'OCCURRED', ['DRIVER_SLOT_OFFER']),
   ASSIGNMENT_RELEASED: definition('ORDER', { DRIVER_WEB: driverDelivery('Entrega removida', 'Você foi removido de uma entrega ativa.') }),
@@ -358,10 +351,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function referenceAllowed(kind: PushEventKind, expected: PushReferenceKind, actual: PushReferenceKind): boolean {
-  if (actual === expected) return true
-  return actual === 'BATCH' && [
-    'DRIVER_OFFER', 'DRIVER_OFFER_INVALIDATED', 'DRIVER_ASSIGNED', 'ASSIGNMENT_RELEASED',
-  ].includes(kind)
+  return actual === expected
 }
 
 export function parsePushEventData(value: unknown): PushEventData | null {

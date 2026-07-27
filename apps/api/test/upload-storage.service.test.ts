@@ -16,7 +16,7 @@ beforeAll(migrateTestDb)
 beforeEach(truncateAll)
 afterAll(closeTestDb)
 
-const key = (kind: 'logos' | 'products' | 'return-evidence') => `${kind}/v1/${crypto.randomUUID()}.webp`
+const key = (kind: 'logos' | 'products') => `${kind}/v1/${crypto.randomUUID()}.webp`
 
 async function seedStore(slugSuffix: string = crypto.randomUUID()) {
   return createActiveStoreTestFixture({

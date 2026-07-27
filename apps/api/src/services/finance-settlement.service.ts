@@ -381,6 +381,16 @@ export async function getDriverFinance(db: Db, driverId: string) {
 
 /** Explicit projection: this response must never expose customer or delivery data. */
 export async function getDriverEarningOrderDetail(db: Db, driverId: string, orderId: string) {
+  const ledger = await db.select({
+    type: ledgerEntries.type,
+    amountCents: ledgerEntries.amountCents,
+    description: ledgerEntries.description,
+    createdAt: ledgerEntries.createdAt,
+  }).from(ledgerEntries)
+    .where(and(eq(ledgerEntries.orderId, orderId), eq(ledgerEntries.driverId, driverId)))
+    .orderBy(asc(ledgerEntries.createdAt))
+  if (ledger.length === 0) throw new FinanceError('Pedido não encontrado', 404)
+
   const [order] = await db.select({
     orderId: orders.id,
     createdAt: orders.createdAt,
@@ -388,25 +398,17 @@ export async function getDriverEarningOrderDetail(db: Db, driverId: string, orde
     storeName: stores.name,
   }).from(orders)
     .innerJoin(stores, eq(stores.id, orders.storeId))
-    .where(and(eq(orders.id, orderId), eq(orders.driverId, driverId)))
+    .where(eq(orders.id, orderId))
     .limit(1)
   if (!order) throw new FinanceError('Pedido não encontrado', 404)
 
-  const [items, ledger] = await Promise.all([
+  const items = await (
     db.select({
       nameSnapshot: orderItems.nameSnapshot,
       quantity: orderItems.quantity,
     }).from(orderItems)
       .where(eq(orderItems.orderId, orderId))
-      .orderBy(asc(orderItems.sortIndex)),
-    db.select({
-      type: ledgerEntries.type,
-      amountCents: ledgerEntries.amountCents,
-      description: ledgerEntries.description,
-      createdAt: ledgerEntries.createdAt,
-    }).from(ledgerEntries)
-      .where(and(eq(ledgerEntries.orderId, orderId), eq(ledgerEntries.driverId, driverId)))
-      .orderBy(asc(ledgerEntries.createdAt)),
-  ])
+      .orderBy(asc(orderItems.sortIndex))
+  )
   return { ...order, items, ledger }
 }

@@ -89,9 +89,6 @@ describe('rate limit policies', () => {
       productUploadPrincipalHour: { scope: 'product-upload-principal-hour', limit: 20, windowMs: 3_600_000, retentionMs: 86_400_000 },
       productUploadPrincipalDay: { scope: 'product-upload-principal-day', limit: 100, windowMs: 86_400_000, retentionMs: 172_800_000 },
       productUploadIpHour: { scope: 'product-upload-ip-hour', limit: 100, windowMs: 3_600_000, retentionMs: 86_400_000 },
-      returnUploadDriverHour: { scope: 'return-upload-driver-hour', limit: 10, windowMs: 3_600_000, retentionMs: 86_400_000 },
-      returnUploadDriverDay: { scope: 'return-upload-driver-day', limit: 30, windowMs: 86_400_000, retentionMs: 172_800_000 },
-      returnUploadIpHour: { scope: 'return-upload-ip-hour', limit: 50, windowMs: 3_600_000, retentionMs: 86_400_000 },
       incidentDraftCreatePrincipalHour: { scope: 'incident-draft-create-principal-hour', limit: 30, windowMs: 3_600_000, retentionMs: 86_400_000 },
       incidentDraftUploadPrincipalHour: { scope: 'incident-draft-upload-principal-hour', limit: 30, windowMs: 3_600_000, retentionMs: 86_400_000 },
       incidentDraftUploadPrincipalDay: { scope: 'incident-draft-upload-principal-day', limit: 90, windowMs: 86_400_000, retentionMs: 172_800_000 },
@@ -122,7 +119,7 @@ describe('rate limit policies', () => {
         'loginFailureIdentity15Minutes',
         'loginFailureIdentityHour',
       ])
-    expect(Object.values(POLICIES).filter((value) => value.subjectKind === 'opaque')).toHaveLength(44)
+    expect(Object.values(POLICIES).filter((value) => value.subjectKind === 'opaque')).toHaveLength(41)
 
     expect(Object.isFrozen(POLICIES)).toBe(true)
     for (const policy of Object.values(POLICIES)) {

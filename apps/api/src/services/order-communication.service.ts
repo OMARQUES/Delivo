@@ -12,11 +12,8 @@ import {
   deliveryAssignments,
   deliveryAssignmentTasks,
   fulfillmentTasks,
-  incidentFulfillmentRuns,
   orderConversationReads,
   orderConversations,
-  orderIncidentEvents,
-  orderIncidents,
   orderMessages,
   orderSupportEscalations,
   orders,
@@ -25,8 +22,8 @@ import {
   enqueueConversationMessagePush,
   enqueueEscalationClosedPush,
   enqueueEscalationOpenedPush,
-  enqueueOrderPushEvent,
 } from '../push/enqueue.service'
+import { recordCustomerDeliveryContactResponse } from './fulfillment-delivery-attempt.service'
 
 // FLOW-COMMS-01: authorization, messaging, reads, and unread counts. Authorization is
 // resolved purely from database state and rechecked under row locks inside every write.
@@ -43,26 +40,7 @@ const SUPPORT_DESCRIPTION_MIN_CODE_POINTS = 10
 /** A customer message during the delivery contact window is an explicit response.
  * It stops the automatic silence timeout; a later Driver return is escalated to ADMIN. */
 async function recordCustomerContactResponse(tx: DbTransaction, orderId: string, customerId: string, messageId: string, now: Date) {
-  const [incident] = await tx.select({ id: orderIncidents.id, state: orderIncidents.state })
-    .from(orderIncidents)
-    .where(and(
-      eq(orderIncidents.orderId, orderId),
-      eq(orderIncidents.customerId, customerId),
-      eq(orderIncidents.state, 'CONTACT_WINDOW'),
-      isNull(orderIncidents.closedAt),
-    ))
-    .for('update')
-  if (!incident) return
-  await tx.update(orderIncidents).set({ state: 'OPEN', currentDeadlineAt: null }).where(eq(orderIncidents.id, incident.id))
-  await tx.insert(orderIncidentEvents).values({
-    incidentId: incident.id, orderId, actorRole: 'CUSTOMER', actorUserId: customerId,
-    code: 'CUSTOMER_RESPONDED', requestKey: `customer-response:${messageId}`,
-    createdAt: now,
-  }).onConflictDoNothing()
-  await enqueueOrderPushEvent(tx, {
-    kind: 'INCIDENT_UPDATED', occurrenceId: `${incident.id}:customer-response:${messageId}`,
-    orderId, audiences: ['DRIVER', 'STORE'], actorUserId: customerId, reasonCode: 'CUSTOMER_RESPONDED',
-  })
+  await recordCustomerDeliveryContactResponse(tx, { orderId, customerId, messageId, now })
 }
 
 export type CommActor = {
@@ -125,9 +103,6 @@ type OrderRow = {
   storeId: string
   customerId: string
   status: OrderStatus
-  returnPendingAt: Date | null
-  returnConfirmedBy: string | null
-  activeRecoveryRunId: string | null
 }
 
 type ConversationRow = typeof orderConversations.$inferSelect
@@ -157,9 +132,6 @@ async function loadOrder(exec: Exec, orderId: string, lock: boolean): Promise<Or
       storeId: orders.storeId,
       customerId: orders.customerId,
       status: orders.status,
-      returnPendingAt: orders.returnPendingAt,
-      returnConfirmedBy: orders.returnConfirmedBy,
-      activeRecoveryRunId: orders.activeRecoveryRunId,
     })
     .from(orders)
     .where(eq(orders.id, orderId))
@@ -181,17 +153,20 @@ function conversationWritable(
   order: OrderRow,
   conversation: ConversationRow,
   escalationOpen: boolean,
-  correctionActive: boolean,
+  fulfillmentActive: boolean,
 ): boolean {
   if (conversation.driverAccess === 'REVOKED') return false
-  const reopenedForCorrection = correctionActive
-    && (conversation.kind === 'CUSTOMER_STORE' || conversation.driverAccess === 'ACTIVE')
-  const terminal = !reopenedForCorrection && (conversation.terminalAt != null || isTerminal(order.status))
   if (escalationOpen) return true
-  if (!terminal) return true
-  return conversation.kind === 'STORE_DRIVER'
-    && order.returnPendingAt != null
-    && order.returnConfirmedBy == null
+  if (conversation.terminalAt != null) return false
+  return fulfillmentActive || !isTerminal(order.status)
+}
+
+async function hasOpenFulfillment(exec: Exec, orderId: string): Promise<boolean> {
+  const [task] = await exec.select({ id: fulfillmentTasks.id }).from(fulfillmentTasks).where(and(
+    eq(fulfillmentTasks.orderId, orderId),
+    inArray(fulfillmentTasks.status, ['PLANNED', 'READY', 'ACTIVE', 'AWAITING_RETURN', 'AWAITING_RESOLUTION']),
+  )).limit(1)
+  return Boolean(task)
 }
 
 /** Resolve one channel for an actor from DB state, or fail with a uniform NotFound. */
@@ -269,16 +244,11 @@ async function authorizeChannel(
   }
 
   const escalationOpen = await escalationOpenFor(exec, conversation.id)
-  let correctionActive = false
-  if (order.activeRecoveryRunId) {
-    const [run] = await exec.select({ kind: incidentFulfillmentRuns.kind, status: incidentFulfillmentRuns.status })
-      .from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
-    correctionActive = run?.kind === 'CORRECTIVE' && ['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)
-  }
+  const fulfillmentActive = await hasOpenFulfillment(exec, order.id)
   return {
     order,
     conversation,
-    writable: conversationWritable(order, conversation, escalationOpen, correctionActive),
+    writable: conversationWritable(order, conversation, escalationOpen, fulfillmentActive),
     escalationOpen,
   }
 }
@@ -364,16 +334,7 @@ export async function listAccessibleChannels(db: Db, actor: CommActor, orderId: 
         eq(orderSupportEscalations.status, 'OPEN'),
       ))
   const escalated = new Set(openEscalations.map((row) => row.conversationId))
-  let correctionActive = false
-  if (order.activeRecoveryRunId) {
-    const [run] = await db
-      .select({ kind: incidentFulfillmentRuns.kind, status: incidentFulfillmentRuns.status })
-      .from(incidentFulfillmentRuns)
-      .where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId))
-      .limit(1)
-    correctionActive = run?.kind === 'CORRECTIVE'
-      && ['PENDING', 'OFFERED', 'ASSIGNED', 'PICKED_UP'].includes(run.status)
-  }
+  const fulfillmentActive = await hasOpenFulfillment(db, order.id)
   const resolved = visibleRows.map(({ conversation, taskOrigin }) => ({
     order,
     conversation,
@@ -381,7 +342,7 @@ export async function listAccessibleChannels(db: Db, actor: CommActor, orderId: 
       order,
       conversation,
       escalated.has(conversation.id),
-      correctionActive,
+      fulfillmentActive,
     ),
     escalationOpen: escalated.has(conversation.id),
     taskOrigin,

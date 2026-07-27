@@ -8,10 +8,8 @@ import { buildPushPayload } from './event-catalog'
 import { getFcmAccessToken, sendFcmDataMessage, type AccessTokenOutcome, type FcmSendOutcome, type PushPayload } from './fcm-sender'
 import { isPushStillRelevant } from './relevance.service'
 export {
-  enqueueDriverOfferPush,
   enqueueOrderCancellationPush,
   type CancellationPushInput,
-  type DriverOfferPushInput,
 } from './enqueue.service'
 
 const LEASE_MS = 2 * 60_000

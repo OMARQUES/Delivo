@@ -201,8 +201,6 @@ export async function listCustomerFulfillmentIncidents(
 }
 
 /**
- * OPS-EXCEPTIONS-01 phase 10 step 4: the commercial `orders.status` write path.
- *
  * The fulfillment projection is authoritative for the delivery half of the order lifecycle. The
  * store still drives the kitchen half (PENDING → ACCEPTED → PREPARING → READY) and cancellation;
  * from READY onward the status is derived from the tasks:

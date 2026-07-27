@@ -6,7 +6,6 @@
         <RouterLink to="/admin/lojas" class="underline">Lojas</RouterLink>
         <RouterLink to="/admin/entregadores" class="underline">Entregadores</RouterLink>
         <RouterLink to="/admin/financeiro" class="underline">Financeiro</RouterLink>
-        <RouterLink to="/admin/devolucoes" class="underline">Devoluções</RouterLink>
         <RouterLink to="/admin/configuracoes" class="underline">Configurações</RouterLink>
         <RouterLink to="/admin/handoff" class="underline">Confirmação assistida</RouterLink>
         <RouterLink to="/admin/atendimentos" class="underline">Atendimentos</RouterLink>

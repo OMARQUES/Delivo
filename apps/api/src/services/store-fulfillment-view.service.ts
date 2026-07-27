@@ -21,15 +21,10 @@ import {
 } from './keyset-pagination'
 
 /**
- * OPS-EXCEPTIONS-01 phase 10: the Store's fulfillment read over the unified core.
- *
  * The Store works on tasks: what is waiting to be dispatched (READY with no active job), what is
  * out with a Driver (job + assignment generation), what is coming back (open return obligations)
  * and what needs a decision (open incidents). A "package" is not a separate concept — it is simply
  * a job holding several tasks, so dispatch selects 1..N ready tasks and creates one job.
- *
- * This replaces the order/batch-centric `getStoreOperations` fulfillment slices; the legacy read
- * stays until the Store UI is flipped and the phase-10 destructive step removes it.
  */
 
 export type StoreTaskIncident = {

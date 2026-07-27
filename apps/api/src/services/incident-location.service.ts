@@ -97,7 +97,6 @@ export type PersistProofInput = {
   actorUserId: string
   orderId?: string | null
   incidentId?: string | null
-  runId?: string | null
   assignmentId?: string | null
   sample: LocationSample
   target?: LatLng | null
@@ -120,7 +119,6 @@ export async function persistLocationProof(tx: DbTransaction, input: PersistProo
     actorUserId: input.actorUserId,
     orderId: input.orderId ?? null,
     incidentId: input.incidentId ?? null,
-    runId: input.runId ?? null,
     assignmentId: input.assignmentId ?? null,
     lat: input.sample.lat,
     lng: input.sample.lng,

@@ -15,12 +15,10 @@ const POLICY_MATRIX = {
   ORDER_AMENDMENT_EXPIRED: ['CUSTOMER_WEB', 'STORE_WEB'],
   ORDER_READY_FOR_PICKUP: ['CUSTOMER_WEB', 'DRIVER_WEB'],
   DRIVER_ASSIGNED: ['CUSTOMER_WEB', 'STORE_WEB'],
-  ORDER_OUT_FOR_DELIVERY: ['CUSTOMER_WEB'],
   CANCEL_REQUEST_DENIED: ['CUSTOMER_WEB'],
   ORDER_CANCELLED: ['CUSTOMER_WEB', 'STORE_WEB', 'DRIVER_WEB'],
   REFUND_COMPLETED: ['CUSTOMER_WEB'],
   REFUND_REVIEW_REQUIRED: ['CUSTOMER_WEB'],
-  DELIVERY_FAILED: ['CUSTOMER_WEB', 'STORE_WEB'],
   ORDER_DELIVERED: ['CUSTOMER_WEB', 'STORE_WEB'],
   HANDOFF_SELF_CONFIRM_AVAILABLE: ['CUSTOMER_WEB'],
   STORE_ORDER_AVAILABLE: ['STORE_WEB'],
@@ -114,27 +112,27 @@ describe('push event catalog', () => {
       mode: 'VISIBLE',
       urgency: 'high',
       topic: 'driver-offers',
-      referenceKind: 'ORDER',
+      referenceKind: 'JOB',
       referenceId,
-      orderId,
+      orderId: '',
       reasonCode: 'GENERAL',
       requiresReturn: 'false',
       path: '/',
-      tag: `driver-offer:ORDER:${referenceId}`,
+      tag: `driver-offer:JOB:${referenceId}`,
     })).not.toBeNull()
 
     expect(parsePushEventData({ version: '1', kind: 'UNKNOWN', path: 'https://evil.example' })).toBeNull()
     expect(parsePushEventData({
       version: '1', kind: 'DRIVER_OFFER', mode: 'VISIBLE', urgency: 'high',
-      topic: 'driver-offers', referenceKind: 'ORDER', referenceId, orderId,
+      topic: 'driver-offers', referenceKind: 'JOB', referenceId, orderId: '',
       reasonCode: 'GENERAL', requiresReturn: 'false', path: 'https://evil.example',
-      tag: `driver-offer:ORDER:${referenceId}`,
+      tag: `driver-offer:JOB:${referenceId}`,
     })).toBeNull()
     expect(parsePushEventData({
       version: '1', kind: 'DRIVER_OFFER', mode: 'SILENT', urgency: 'high',
-      topic: 'driver-offers', referenceKind: 'ORDER', referenceId, orderId,
+      topic: 'driver-offers', referenceKind: 'JOB', referenceId, orderId: '',
       reasonCode: 'GENERAL', requiresReturn: 'false', path: '/',
-      tag: `driver-offer:ORDER:${referenceId}`,
+      tag: `driver-offer:JOB:${referenceId}`,
     })).toBeNull()
   })
 

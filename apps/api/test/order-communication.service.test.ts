@@ -47,8 +47,6 @@ const storeInput = (slug: string, email: string): StoreFixtureInput => ({
 
 const NOW = new Date('2026-07-21T12:00:00Z')
 const KEY = () => crypto.randomUUID()
-const GEN1 = '11111111-1111-4111-8111-111111111111'
-const GEN2 = '22222222-2222-4222-8222-222222222222'
 
 let storeId: string
 let storeOwnerId: string
@@ -80,7 +78,7 @@ beforeEach(async () => {
 })
 afterAll(closeTestDb)
 
-async function makeOrder(opts: { status?: OrderStatus; store?: string; customer?: string; driver?: string | null; generation?: string | null; returnPendingAt?: Date | null; returnConfirmedBy?: string | null } = {}) {
+async function makeOrder(opts: { status?: OrderStatus; store?: string; customer?: string } = {}) {
   const [order] = await testDb.insert(orders).values({
     storeId: opts.store ?? storeId,
     customerId: opts.customer ?? customerId,
@@ -91,10 +89,6 @@ async function makeOrder(opts: { status?: OrderStatus; store?: string; customer?
     deliveryFeeCents: 500,
     totalCents: 3500,
     idempotencyKey: crypto.randomUUID(),
-    driverId: opts.driver ?? null,
-    communicationDriverGeneration: opts.generation ?? null,
-    returnPendingAt: opts.returnPendingAt ?? null,
-    returnConfirmedBy: opts.returnConfirmedBy ?? null,
   }).returning()
   return order!.id
 }
@@ -103,8 +97,7 @@ async function addCustomerStore(orderId: string) {
   const [c] = await testDb.insert(orderConversations).values({ orderId, kind: 'CUSTOMER_STORE' }).returning()
   return c!.id
 }
-async function addDriverChannels(orderId: string, driverUserId: string, generation: string, access: 'ACTIVE' | 'TERMINAL_RETAINED' | 'REVOKED' = 'ACTIVE', terminalAt: Date | null = null) {
-  void generation
+async function addDriverChannels(orderId: string, driverUserId: string, access: 'ACTIVE' | 'TERMINAL_RETAINED' | 'REVOKED' = 'ACTIVE', terminalAt: Date | null = null) {
   const [task] = await testDb.insert(fulfillmentTasks).values({
     orderId,
     storeId,
@@ -185,33 +178,33 @@ async function markChannelRead(
 
 describe('listAccessibleChannels — role visibility', () => {
   it('shows the Customer only CUSTOMER_STORE and CUSTOMER_DRIVER', async () => {
-    const orderId = await makeOrder({ driver: driverId, generation: GEN1 })
+    const orderId = await makeOrder()
     await addCustomerStore(orderId)
-    await addDriverChannels(orderId, driverId, GEN1)
+    await addDriverChannels(orderId, driverId)
     const kinds = (await listAccessibleChannels(testDb, customerActor, orderId, NOW)).map((c) => c.kind).sort()
     expect(kinds).toEqual(['CUSTOMER_DRIVER', 'CUSTOMER_STORE'])
   })
 
   it('shows the Store only CUSTOMER_STORE and STORE_DRIVER', async () => {
-    const orderId = await makeOrder({ driver: driverId, generation: GEN1 })
+    const orderId = await makeOrder()
     await addCustomerStore(orderId)
-    await addDriverChannels(orderId, driverId, GEN1)
+    await addDriverChannels(orderId, driverId)
     const kinds = (await listAccessibleChannels(testDb, storeActor, orderId, NOW)).map((c) => c.kind).sort()
     expect(kinds).toEqual(['CUSTOMER_STORE', 'STORE_DRIVER'])
   })
 
   it('shows the assigned Driver only CUSTOMER_DRIVER and STORE_DRIVER', async () => {
-    const orderId = await makeOrder({ driver: driverId, generation: GEN1 })
+    const orderId = await makeOrder()
     await addCustomerStore(orderId)
-    await addDriverChannels(orderId, driverId, GEN1)
+    await addDriverChannels(orderId, driverId)
     const kinds = (await listAccessibleChannels(testDb, driverActor, orderId, NOW)).map((c) => c.kind).sort()
     expect(kinds).toEqual(['CUSTOMER_DRIVER', 'STORE_DRIVER'])
   })
 
   it('hides everything from a cross-tenant Customer or Store', async () => {
-    const orderId = await makeOrder({ driver: driverId, generation: GEN1 })
+    const orderId = await makeOrder()
     await addCustomerStore(orderId)
-    await addDriverChannels(orderId, driverId, GEN1)
+    await addDriverChannels(orderId, driverId)
     const otherCustomer: Actor = { userId: (await createVerifiedTestUser({ name: 'Zoe', email: 'zoe@comms.test', role: 'CUSTOMER' })).id, role: 'CUSTOMER', storeId: null }
     const otherStore = await createActiveStoreTestFixture(storeInput('burger', 'dono2@comms.test'))
     const otherStoreActor: Actor = { userId: otherStore.ownerUserId, role: 'STORE', storeId: otherStore.id }
@@ -220,8 +213,8 @@ describe('listAccessibleChannels — role visibility', () => {
   })
 
   it('hides driver channels from a driver who is not the current participant', async () => {
-    const orderId = await makeOrder({ driver: driverId, generation: GEN1 })
-    await addDriverChannels(orderId, driverId, GEN1)
+    const orderId = await makeOrder()
+    await addDriverChannels(orderId, driverId)
     expect(await listAccessibleChannels(testDb, driver2Actor, orderId, NOW)).toEqual([])
   })
 
@@ -247,22 +240,22 @@ describe('writability lifecycle', () => {
     ).rejects.toMatchObject({ status: 409 })
   })
 
-  it('keeps only STORE_DRIVER writable while a return is pending and unconfirmed', async () => {
-    const orderId = await makeOrder({ status: 'DELIVERY_FAILED', driver: driverId, generation: GEN1, returnPendingAt: NOW, returnConfirmedBy: null })
-    await addDriverChannels(orderId, driverId, GEN1, 'TERMINAL_RETAINED', NOW)
+  it('keeps retained Driver channels read-only after custody leaves the assignment', async () => {
+    const orderId = await makeOrder({ status: 'FULFILLING' })
+    await addDriverChannels(orderId, driverId, 'TERMINAL_RETAINED', NOW)
     const chans = await listAccessibleChannels(testDb, driverActor, orderId, NOW)
     const byKind = Object.fromEntries(chans.map((c) => [c.kind, c.writable]))
-    expect(byKind['STORE_DRIVER']).toBe(true)
+    expect(byKind['STORE_DRIVER']).toBe(false)
     expect(byKind['CUSTOMER_DRIVER']).toBe(false)
   })
 })
 
 describe('reassignment revocation', () => {
   it('denies the revoked Driver and never leaks prior messages to the replacement', async () => {
-    const orderId = await makeOrder({ status: 'OUT_FOR_DELIVERY', driver: driver2Id, generation: GEN2 })
-    const revoked = await addDriverChannels(orderId, driverId, GEN1, 'REVOKED')
+    const orderId = await makeOrder({ status: 'FULFILLING' })
+    const revoked = await addDriverChannels(orderId, driverId, 'REVOKED')
     await testDb.insert(orderMessages).values({ conversationId: revoked.storeDriver, senderUserId: driverId, senderRole: 'DRIVER', content: 'segredo do driver 1', clientMessageId: KEY() })
-    const active = await addDriverChannels(orderId, driver2Id, GEN2, 'ACTIVE')
+    const active = await addDriverChannels(orderId, driver2Id, 'ACTIVE')
 
     // Old driver: no access.
     expect(await listAccessibleChannels(testDb, driverActor, orderId, NOW)).toEqual([])
@@ -387,9 +380,9 @@ describe('escalation + ADMIN authorization', () => {
   })
 
   it('binds ADMIN history to the exact escalated Driver generation', async () => {
-    const orderId = await makeOrder({ status: 'OUT_FOR_DELIVERY', driver: driver2Id, generation: GEN2 })
-    const old = await addDriverChannels(orderId, driverId, GEN1, 'REVOKED')
-    const current = await addDriverChannels(orderId, driver2Id, GEN2, 'ACTIVE')
+    const orderId = await makeOrder({ status: 'FULFILLING' })
+    const old = await addDriverChannels(orderId, driverId, 'REVOKED')
+    const current = await addDriverChannels(orderId, driver2Id, 'ACTIVE')
     const [oldMessage] = await testDb.insert(orderMessages).values({
       conversationId: old.customerDriver, senderUserId: driverId, senderRole: 'DRIVER',
       content: 'geração antiga', clientMessageId: KEY(),
@@ -454,8 +447,8 @@ describe('reads: monotonic cursor + unread counts', () => {
 
   it('hides retained Driver unread at the exact 90-day access boundary', async () => {
     const terminalAt = new Date(NOW.getTime() - 90 * 24 * 60 * 60 * 1000)
-    const orderId = await makeOrder({ status: 'DELIVERED', driver: driverId, generation: GEN1 })
-    const channels = await addDriverChannels(orderId, driverId, GEN1, 'TERMINAL_RETAINED', terminalAt)
+    const orderId = await makeOrder({ status: 'DELIVERED' })
+    const channels = await addDriverChannels(orderId, driverId, 'TERMINAL_RETAINED', terminalAt)
     await testDb.insert(orderMessages).values({
       conversationId: channels.storeDriver,
       senderUserId: storeOwnerId,

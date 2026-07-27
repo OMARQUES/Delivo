@@ -17,7 +17,7 @@ import { createCategory, createProduct, replaceProductOptions } from '../src/ser
 import { createOrder, getCustomerOrder } from '../src/services/order.service'
 import { cancelStalePendingOrders } from '../src/services/order-status.service'
 import { updateStore } from '../src/services/store.service'
-import { emailOutbox, rateLimitBuckets, returnEvidence } from '../src/db/schema'
+import { emailOutbox, rateLimitBuckets } from '../src/db/schema'
 import { deleteExpiredRateLimitBuckets } from '../src/security/rate-limit-cleanup'
 
 const storeInput: StoreFixtureInput = {
@@ -215,46 +215,6 @@ describe('deleteExpiredRateLimitBuckets', () => {
 })
 
 describe('scheduled identity maintenance', () => {
-  it('runs private evidence cleanup in the scheduled handler', async () => {
-    const { order } = await createOrder(testDb, customerId, checkout())
-    const key = `return-evidence/v1/${crypto.randomUUID()}.webp`
-    await testDb.insert(returnEvidence).values({
-      orderId: order.id,
-      objectKey: key,
-      contentType: 'image/webp',
-      sizeBytes: 3,
-      expiresAt: new Date(Date.now() - 1_000),
-    })
-
-    await worker.scheduled({ scheduledTime: Date.now() } as ScheduledEvent, cronEnv())
-
-    expect(evidenceDelete).toHaveBeenCalledWith(key)
-    expect(scheduledClientEnd).toHaveBeenCalledTimes(1)
-  })
-
-  it('fails the evidence stage closed on invalid retention config and continues the cron', async () => {
-    const { order } = await createOrder(testDb, customerId, checkout())
-    await testDb.insert(returnEvidence).values({
-      orderId: order.id,
-      objectKey: `return-evidence/v1/${crypto.randomUUID()}.webp`,
-      contentType: 'image/webp',
-      sizeBytes: 3,
-      expiresAt: new Date(Date.now() - 1_000),
-    })
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-    await worker.scheduled({ scheduledTime: Date.now() } as ScheduledEvent, cronEnv({
-      RETURN_EVIDENCE_RETENTION_DAYS: 'invalid',
-    }))
-
-    expect(evidenceDelete).not.toHaveBeenCalled()
-    expect(await testDb.select().from(returnEvidence)).toHaveLength(1)
-    expect(errorSpy).toHaveBeenCalledWith('cron: falha na limpeza de evidência privada', {
-      failureClass: 'UNEXPECTED',
-    })
-    expect(scheduledClientEnd).toHaveBeenCalledTimes(1)
-  })
-
   it('reconciles aged upload orphans in the scheduled handler as an isolated stage', async () => {
     const oldKey = `logos/v1/${crypto.randomUUID()}.webp`
     const publicDelete = vi.fn(async () => undefined)

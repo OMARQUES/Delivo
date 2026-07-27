@@ -25,14 +25,10 @@ import {
 } from './keyset-pagination'
 
 /**
- * OPS-EXCEPTIONS-01 phase 10: the Driver's active-work read, task-centric over the unified core.
- *
  * The unit of active work is a fulfillment task the Driver currently holds under an ACTIVE
  * assignment — READY (collect at the source) or ACTIVE (in custody, deliver to the customer).
  * Each card carries the order/customer/store snapshot the Driver needs plus its open incident and
- * pending address-change proposal. Returns are the Driver's open return obligations. This replaces
- * the order/batch/correction-run reads (`/driver/deliveries/operations`); the legacy read stays
- * until the Driver UI is flipped and the phase-10 destructive step removes it.
+ * pending address-change proposal. Returns are the Driver's open return obligations.
  */
 
 export type DriverTaskIncident = {

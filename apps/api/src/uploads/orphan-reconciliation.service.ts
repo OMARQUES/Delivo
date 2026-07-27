@@ -18,7 +18,6 @@ import { UPLOAD_KEY_PREFIXES, type UploadKind } from './config'
 export type UploadOrphanScope =
   | 'PUBLIC_LOGOS_V1'
   | 'PUBLIC_PRODUCTS_V1'
-  | 'PRIVATE_RETURN_EVIDENCE_V1'
   | 'PRIVATE_INCIDENT_EVIDENCE_V1'
 
 export type UploadOrphanSummary = {
@@ -35,7 +34,6 @@ type ScopeConfig = { scope: UploadOrphanScope; kind: UploadKind; bucket: 'public
 const SCOPES: readonly ScopeConfig[] = [
   { scope: 'PUBLIC_LOGOS_V1', kind: 'STORE_LOGO', bucket: 'public' },
   { scope: 'PUBLIC_PRODUCTS_V1', kind: 'PRODUCT_PHOTO', bucket: 'public' },
-  { scope: 'PRIVATE_RETURN_EVIDENCE_V1', kind: 'RETURN_EVIDENCE', bucket: 'evidence' },
   { scope: 'PRIVATE_INCIDENT_EVIDENCE_V1', kind: 'INCIDENT_EVIDENCE', bucket: 'evidence' },
 ]
 

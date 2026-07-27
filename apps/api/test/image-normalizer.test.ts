@@ -236,7 +236,7 @@ describe('normalizeUserImage transform contract', () => {
   it.each([
     ['STORE_LOGO', 1024, 1024, 100],
     ['PRODUCT_PHOTO', 1600, 1600, 85],
-    ['RETURN_EVIDENCE', 2048, 2048, 100],
+    ['INCIDENT_EVIDENCE', 2048, 2048, 100],
   ] as const)('requests the exact canonical transform for %s', async (kind, width, height, quality) => {
     const output = webpBytes(16) // saída canônica válida (RIFF...WEBP)
     const { processor, transformSpy } = fakeProcessor({

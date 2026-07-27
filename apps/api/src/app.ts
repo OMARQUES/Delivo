@@ -9,7 +9,6 @@ import { globalBodyLimit, localOnly, securityBaseline, securityHeaders } from '.
 import { addressRoutes } from './routes/addresses'
 import { adminDriverRoutes } from './routes/admin-drivers'
 import { adminStoreRoutes } from './routes/admin-stores'
-import { adminReturnRoutes } from './routes/admin-returns'
 import { adminSettingsRoutes } from './routes/admin-settings'
 import { adminIncidentRoutes } from './routes/admin-incidents'
 import { authRoutes } from './routes/auth'
@@ -17,7 +16,6 @@ import { driverRoutes } from './routes/driver'
 import { financeRoutes } from './routes/finance'
 import { healthRoutes } from './routes/health'
 import { mediaRoutes } from './routes/media'
-import { returnEvidenceRoutes } from './routes/return-evidence'
 import { incidentRoutes } from './routes/incidents'
 import { menuPublicRoutes } from './routes/menu-public'
 import { orderRoutes } from './routes/orders'
@@ -69,11 +67,9 @@ app.route('/', adminSupportRoutes)
 app.route('/', orderRoutes)
 app.route('/', handoffRoutes)
 app.route('/', mediaRoutes)
-app.route('/', returnEvidenceRoutes)
 app.route('/', incidentRoutes)
 app.route('/', adminDriverRoutes)
 app.route('/', adminStoreRoutes)
-app.route('/', adminReturnRoutes)
 app.route('/', adminSettingsRoutes)
 app.route('/', adminIncidentRoutes)
 app.route('/', storeMeRoutes)

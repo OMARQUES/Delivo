@@ -174,7 +174,6 @@ describe('finance routes', () => {
 
   it('expõe detalhe do ganho apenas ao entregador e sem dados do cliente', async () => {
     await testDb.update(orders).set({
-      driverId,
       status: 'DELIVERED',
       note: 'não vazar esta observação',
       taxId: '12345678901',

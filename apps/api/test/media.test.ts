@@ -41,7 +41,7 @@ describe('GET /media/:key', () => {
   it('404 without any R2 lookup for private, legacy, or malformed keys', async () => {
     const keys = [
       'returns/secret.jpg', // SEC-MEDIA-01 private evidence
-      'return-evidence/v1/11111111-1111-4111-8111-111111111111.webp', // private, never public
+      'incident-evidence/v1/11111111-1111-4111-8111-111111111111.webp', // private, never public
       'logos/11111111-1111-4111-8111-111111111111.png', // legacy non-v1 raw form
       'products/legacy.jpg', // legacy raw form
       `logos/v1/${UUID}.png`, // wrong extension

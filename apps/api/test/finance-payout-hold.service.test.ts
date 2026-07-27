@@ -31,7 +31,7 @@ async function setup(deadlineMs: number | null) {
   const customer = await createVerifiedTestUser({ name: 'Cliente', email: `c-${crypto.randomUUID()}@t.local`, role: 'CUSTOMER' })
   const driver = await createVerifiedTestUser({ name: 'Entregador', email: `d-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })
   const [order] = await testDb.insert(orders).values({
-    storeId: store.id, customerId: customer.id, driverId: driver.id, status: 'DELIVERED', fulfillment: 'DELIVERY',
+    storeId: store.id, customerId: customer.id, status: 'DELIVERED', fulfillment: 'DELIVERY',
     paymentMethod: 'PIX_ONLINE', subtotalCents: 2000, deliveryFeeCents: 500, totalCents: 2500, idempotencyKey: crypto.randomUUID(),
     postDeliveryClaimDeadlineAt: deadlineMs === null ? null : new Date(Date.now() + deadlineMs),
   }).returning()

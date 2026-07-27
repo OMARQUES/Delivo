@@ -26,8 +26,6 @@ import {
 } from './keyset-pagination'
 
 /**
- * OPS-EXCEPTIONS-01 phase 10: the ADMIN queue over the unified incident envelope.
- *
  * One inbox for every family (item claims, delivery attempts, assignment interruptions, cargo
  * damage, safety) instead of the per-engine admin views. Exact rescue coordinates are never part
  * of a queue or detail DTO — that stays a separate audited read.

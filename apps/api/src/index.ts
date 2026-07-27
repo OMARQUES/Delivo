@@ -17,12 +17,10 @@ import { resolvePayerEmail } from './lib/payer-email'
 import { dispatchDuePushOutbox } from './push/outbox.service'
 import { expireDueAmendments } from './services/amendment.service'
 import { closeExpiredOffers } from './services/offer.service'
-import { runReturnEvidenceCleanup } from './services/return-evidence-cleanup.service'
 import { runWorkflowDeadlines } from './services/workflow-deadline-runner.service'
 import { runIncidentRetention } from './services/incident-retention.service'
 import { purgeExpiredCommunicationContent } from './services/order-communication-retention.service'
 import { orphanSummaryHasActivity, reconcileUploadOrphans } from './uploads/orphan-reconciliation.service'
-import { resolveReturnEvidenceRetentionDays } from './services/return-evidence-config'
 
 function emailFailureClass(error: unknown): string {
   if (error instanceof EmailDeliveryError) return error.failureClass
@@ -84,18 +82,6 @@ export default {
       }
       const offers = await closeExpiredOffers(db)
       if (offers > 0) console.log(`cron: vagas expiradas encerradas: ${offers}`)
-      try {
-        // Fail closed on the same retention configuration used by uploads and
-        // return confirmation. Existing deadlines remain in PostgreSQL, but a
-        // malformed deployment must not silently run this lifecycle stage.
-        resolveReturnEvidenceRetentionDays(env.RETURN_EVIDENCE_RETENTION_DAYS)
-        const evidence = await runReturnEvidenceCleanup(db, env.EVIDENCE_BUCKET, now)
-        if (Object.values(evidence).some((count) => count > 0)) {
-          console.log('cron: evidência privada limpa', evidence)
-        }
-      } catch {
-        console.error('cron: falha na limpeza de evidência privada', { failureClass: 'UNEXPECTED' })
-      }
       try {
         // FLOW-COMMS-01: purge expired conversation content + internal notes. Isolated —
         // its failure must not block push, payment, or other cron stages. Logs sanitized counts.

@@ -4,9 +4,8 @@ import { drivers, users } from '../db/schema'
 
 /**
  * The Driver's own account profile (availability + payout key).
- *
- * OPS-EXCEPTIONS-01 phase 10 step 5: extracted from the deleted dispatch engine. It is account
- * state, not fulfillment state — the unified core never reads it to decide eligibility.
+ * This is account state, not fulfillment state; job eligibility is resolved from the
+ * canonical assignment target and active shift.
  */
 export class DriverProfileError extends Error {
   constructor(message: string, public status: 400 | 403 | 404 | 409 = 409) {

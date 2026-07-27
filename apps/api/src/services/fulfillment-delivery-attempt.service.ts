@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import type { AppEnv } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import {
@@ -7,7 +7,11 @@ import {
   incidentSafetyReports,
 } from '../db/schema'
 import { IncidentError } from './incident.service'
-import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
+import {
+  closeFulfillmentIncident,
+  openFulfillmentIncident,
+  recordFulfillmentIncidentEvent,
+} from './fulfillment-incident.service'
 import {
   assertSystemDeadlineLease,
   scheduleDeadline,
@@ -105,6 +109,43 @@ export async function reportDeliveryAttempt(db: Db, input: ReportDeliveryAttempt
     })
     await tx.update(incidentDeliveryAttempts).set({ contactDeadlineId: deadlineId }).where(eq(incidentDeliveryAttempts.incidentId, incident.id))
     return { incidentId: incident.id, outcome: 'CONTACT_WINDOW' }
+  })
+}
+
+/** A Customer message cancels only the matching live contact deadline. */
+export async function recordCustomerDeliveryContactResponse(
+  tx: DbTransaction,
+  input: { orderId: string; customerId: string; messageId: string; now: Date },
+): Promise<void> {
+  const [row] = await tx
+    .select({ incident: fulfillmentIncidents, attempt: incidentDeliveryAttempts })
+    .from(fulfillmentIncidents)
+    .innerJoin(incidentDeliveryAttempts, eq(incidentDeliveryAttempts.incidentId, fulfillmentIncidents.id))
+    .where(and(
+      eq(fulfillmentIncidents.orderId, input.orderId),
+      eq(fulfillmentIncidents.customerId, input.customerId),
+      eq(fulfillmentIncidents.family, 'DELIVERY_ATTEMPT'),
+      isNull(fulfillmentIncidents.closedAt),
+      isNull(incidentDeliveryAttempts.resolution),
+    ))
+    .for('update')
+    .limit(1)
+  if (!row?.attempt.contactDeadlineId) return
+  await cancelDeadline(tx, row.attempt.contactDeadlineId, input.now)
+  await tx.update(incidentDeliveryAttempts)
+    .set({ contactDeadlineId: null, updatedAt: input.now })
+    .where(and(
+      eq(incidentDeliveryAttempts.incidentId, row.incident.id),
+      eq(incidentDeliveryAttempts.contactDeadlineId, row.attempt.contactDeadlineId),
+      isNull(incidentDeliveryAttempts.resolution),
+    ))
+  await recordFulfillmentIncidentEvent(tx, {
+    incidentId: row.incident.id,
+    orderId: input.orderId,
+    actorRole: 'CUSTOMER',
+    actorUserId: input.customerId,
+    code: 'CUSTOMER_RESPONDED',
+    requestKey: `customer-response:${input.messageId}`,
   })
 }
 

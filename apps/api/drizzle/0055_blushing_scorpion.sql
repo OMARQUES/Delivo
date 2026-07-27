@@ -1,6 +1,0 @@
-ALTER TABLE "pickup_handoff_challenges" DROP CONSTRAINT "pickup_handoff_challenges_resource_xor";--> statement-breakpoint
-ALTER TABLE "pickup_handoff_challenges" ADD COLUMN "job_id" uuid;--> statement-breakpoint
-ALTER TABLE "delivery_assignments" ADD COLUMN "pickup_confirmation_mode_snapshot" "pickup_confirmation_mode";--> statement-breakpoint
-ALTER TABLE "pickup_handoff_challenges" ADD CONSTRAINT "pickup_handoff_challenges_job_id_delivery_jobs_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."delivery_jobs"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-CREATE UNIQUE INDEX "pickup_handoff_challenges_active_job_unique" ON "pickup_handoff_challenges" USING btree ("job_id","assignment_generation") WHERE "pickup_handoff_challenges"."consumed_at" is null and "pickup_handoff_challenges"."job_id" is not null;--> statement-breakpoint
-ALTER TABLE "pickup_handoff_challenges" ADD CONSTRAINT "pickup_handoff_challenges_resource_xor" CHECK (num_nonnulls("pickup_handoff_challenges"."order_id", "pickup_handoff_challenges"."batch_id", "pickup_handoff_challenges"."run_id", "pickup_handoff_challenges"."job_id") = 1);

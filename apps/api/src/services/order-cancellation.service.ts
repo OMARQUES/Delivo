@@ -1,7 +1,6 @@
 import { and, asc, eq, isNull } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
 import {
-  deliveryBatches,
   fulfillmentTasks,
   orders,
   paymentOperations,
@@ -22,7 +21,6 @@ import {
 } from './fulfillment-generation.service'
 import { markOrderConversationsTerminal } from './order-communication.service'
 import {
-  enqueueDriverOfferInvalidation,
   enqueueDriverPushEvent,
   enqueueOrderPushEvent,
 } from '../push/enqueue.service'
@@ -54,8 +52,6 @@ export type CancellationResult = {
   pushOutboxIds: string[]
   notificationRecipients: { storeOwnerId: string; driverId: string | null }
 }
-
-class CancellationMembershipChanged extends Error {}
 
 function assertReason(reason: string): asserts reason is CancellationCode {
   if (!(CANCELLATION_CODES as readonly string[]).includes(reason)) throw new OrderError('Código de cancelamento inválido', 400)
@@ -92,16 +88,9 @@ function validateCustomerPolicy(order: typeof orders.$inferSelect, input: Cancel
   if (policy.requiresInTransitConfirmation && !input.confirmInTransitCancellation) throw new OrderError('Confirme o cancelamento durante a entrega', 409)
 }
 
-async function candidateBatch(db: Db | DbTransaction, orderId: string): Promise<string | null> {
-  const [candidate] = await db.select({ batchId: orders.batchId }).from(orders).where(eq(orders.id, orderId)).limit(1)
-  if (!candidate) throw new OrderError('Pedido não encontrado', 404)
-  return candidate.batchId
-}
-
 async function cancelWithCanonicalLocks(
   tx: DbTransaction,
   input: CancelOrderInput,
-  expectedBatchId: string | null,
 ): Promise<CancellationResult> {
   assertReason(input.reasonCode)
   try {
@@ -112,13 +101,8 @@ async function cancelWithCanonicalLocks(
     }
     throw error
   }
-  if (expectedBatchId) {
-    await tx.select({ id: deliveryBatches.id }).from(deliveryBatches)
-      .where(eq(deliveryBatches.id, expectedBatchId)).for('update')
-  }
   const [order] = await tx.select().from(orders).where(eq(orders.id, input.orderId)).for('update')
   if (!order) throw new OrderError('Pedido não encontrado', 404)
-  if (order.batchId !== expectedBatchId) throw new CancellationMembershipChanged()
 
   const [payment] = await tx.select().from(payments).where(eq(payments.orderId, order.id))
     .orderBy(payments.createdAt).limit(1).for('update')
@@ -151,7 +135,7 @@ async function cancelWithCanonicalLocks(
 
   const [cancelled] = await tx.update(orders).set({
     status: 'CANCELLED', cancellationCode: input.reasonCode, cancelledAt: input.now,
-    cancelReason: persistedReason(input), batchId: null, cancelRequestedAt: null,
+    cancelReason: persistedReason(input), cancelRequestedAt: null,
     cancelRequestNote: null, updatedAt: input.now,
   }).where(and(eq(orders.id, order.id), eq(orders.status, order.status))).returning()
   if (!cancelled) throw new OrderError('Pedido mudou de estado — recarregue', 409)
@@ -196,10 +180,6 @@ async function cancelWithCanonicalLocks(
       requiresReturn: returnRequired,
     }))
   }
-  pushOutboxIds.push(...await enqueueDriverOfferInvalidation(tx, {
-    occurrenceId: `${occurrenceId}:offer-cancelled`, referenceKind: 'ORDER', referenceId: order.id,
-    orderId: order.id, reasonCode: 'ORDER_CANCELLED',
-  }))
   await expirePendingAmendment(tx, order.id)
   const disposition = await enqueueOrderPaymentDisposition(tx, order.id, input.now)
   return {
@@ -215,33 +195,14 @@ async function cancelWithCanonicalLocks(
 }
 
 /**
- * Narrow helper for callers already inside a transaction. It never locks a new
- * batch after the order. Membership races fail closed; public commands retry.
+ * Narrow helper for callers already inside a transaction.
  */
 export async function cancelLockedOrder(tx: DbTransaction, input: CancelOrderInput): Promise<CancellationResult> {
-  const expectedBatchId = await candidateBatch(tx, input.orderId)
-  try {
-    return await cancelWithCanonicalLocks(tx, input, expectedBatchId)
-  } catch (error) {
-    if (error instanceof CancellationMembershipChanged) throw new OrderError('Pedido mudou de pacote — tente novamente', 409)
-    throw error
-  }
+  return cancelWithCanonicalLocks(tx, input)
 }
 
 export async function cancelOrder(db: Db, input: CancelOrderInput): Promise<CancellationResult> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const expectedBatchId = await candidateBatch(db, input.orderId)
-    try {
-      return await runFulfillmentTransaction(
-        db,
-        (tx) => cancelWithCanonicalLocks(tx, input, expectedBatchId),
-      )
-    } catch (error) {
-      if (!(error instanceof CancellationMembershipChanged)) throw error
-      if (attempt === 1) throw new OrderError('Pedido mudou de pacote — tente novamente', 409)
-    }
-  }
-  throw new OrderError('Pedido mudou de pacote — tente novamente', 409)
+  return runFulfillmentTransaction(db, (tx) => cancelWithCanonicalLocks(tx, input))
 }
 
 export async function cancelCustomerOrderCanonical(db: Db, customerId: string, orderId: string, now: Date, confirmInTransitCancellation = false) {

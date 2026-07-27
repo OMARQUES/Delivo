@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import type {
   CustomerHandoffCodeMode,
   CustomerHandoffProfile,
@@ -6,7 +6,7 @@ import type {
   OrderStatus,
 } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
-import { incidentFulfillmentRuns, users } from '../db/schema'
+import { fulfillmentTasks, users } from '../db/schema'
 import { deriveCustomerHandoffCode } from '../security/handoff-crypto'
 
 // ORDER-HANDOFF-02: Customer code lifecycle. The code is never persisted; it is
@@ -29,25 +29,13 @@ const CODE_VISIBLE_STATUSES: readonly OrderStatus[] = [
   'ACCEPTED',
   'PREPARING',
   'READY',
-  'AWAITING_DRIVER',
-  'OUT_FOR_DELIVERY',
+  'FULFILLING',
 ]
-
-const ACTIVE_CORRECTIVE_RUN_STATUSES = [
-  'PENDING',
-  'OFFERED',
-  'ASSIGNED',
-  'ARRIVED_STORE',
-  'PICKED_UP',
-  'ARRIVED_CUSTOMER',
-] as const
 
 type OrderForHandoff = {
   id: string
   customerId: string
   status: OrderStatus
-  customerHandoffConfirmAvailableAt: Date | null
-  activeRecoveryRunId?: string | null
 }
 
 async function lockProfile(tx: DbTransaction, customerId: string) {
@@ -120,13 +108,18 @@ export async function resolveCustomerOrderHandoff(
   secret: Uint8Array,
 ): Promise<CustomerOrderHandoff> {
   if (order.customerId !== customerId) return null
-  let visible = CODE_VISIBLE_STATUSES.includes(order.status)
-  if (!visible && order.status === 'DELIVERED' && order.activeRecoveryRunId) {
-    const [run] = await db.select({ kind: incidentFulfillmentRuns.kind, status: incidentFulfillmentRuns.status })
-      .from(incidentFulfillmentRuns).where(eq(incidentFulfillmentRuns.id, order.activeRecoveryRunId)).limit(1)
-    visible = run?.kind === 'CORRECTIVE'
-      && ACTIVE_CORRECTIVE_RUN_STATUSES.some((status) => status === run.status)
-  }
+  const [activeTask] = await db.select({
+    customerConfirmAvailableAt: fulfillmentTasks.customerConfirmAvailableAt,
+    origin: fulfillmentTasks.origin,
+  }).from(fulfillmentTasks).where(and(
+    eq(fulfillmentTasks.orderId, order.id),
+    inArray(fulfillmentTasks.status, ['PLANNED', 'READY', 'ACTIVE']),
+  )).orderBy(fulfillmentTasks.createdAt).limit(1)
+  // A task may already exist while online payment is pending, so task existence alone
+  // cannot reveal the code. DELIVERED is commercially latched, therefore only an active
+  // remedy task may reopen handoff capability without changing the commercial status.
+  const visible = CODE_VISIBLE_STATUSES.includes(order.status)
+    || (order.status === 'DELIVERED' && activeTask?.origin === 'REMEDY')
   if (!visible) return null
   const [row] = await db
     .select({ mode: users.handoffCodeMode, version: users.handoffCodeVersion })
@@ -140,5 +133,5 @@ export async function resolveCustomerOrderHandoff(
     mode: row.mode,
     version: row.version,
   })
-  return { code, mode: row.mode, customerMayConfirm: order.customerHandoffConfirmAvailableAt != null }
+  return { code, mode: row.mode, customerMayConfirm: activeTask?.customerConfirmAvailableAt != null }
 }
