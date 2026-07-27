@@ -2858,6 +2858,23 @@ return/cancellation **14/14**; affected generation/schema/finance/Store/Driver/c
 must be folded into consolidated `0052`; legacy order-scoped return routes and remaining old
 commercial-state readers are still owned by the destructive cutover and keep the task
 `IN_PROGRESS`.
+**Correction progress — operational gates and address convergence (2026-07-26):**
+Store and Customer-destination arrivals are now first-class, geofenced proofs scoped to the
+exact immutable assignment generation. A failed delivery attempt can no longer manufacture
+its own arrival in the same request; it requires the previously accepted destination proof.
+Store no-show is rejected after a valid Store arrival, remains GENERAL-pool-only and uses the
+same kernel release command as voluntary pre-custody interruption. Pre-custody safety stops
+remove only the affected task from a shared generation, revoke its Driver capability and place
+it in `AWAITING_RESOLUTION` without redispatch; post-custody safety continues through the
+zero-pay return. Delayed-address input contains no financial value: the backend validates the
+Customer-owned address against the Store's delivery radius, derives distance and GENERAL-pool
+pay from canonical Store pricing, preserves SHIFT pay, freezes one proposal per task and
+schedules a leased response deadline. Driver refusal or timeout converges to task redispatch
+before custody and the standard paid return after custody; silence never accepts a change.
+These services acquire core locks through the generation kernel and the architectural writer
+test now covers their facades. Focused arrival, attempt, interruption, address, route and
+architecture suites pass; API typecheck, repository lint and `git diff --check` pass. No
+schema delta or remote operation was required for this step.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,

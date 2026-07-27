@@ -11,6 +11,7 @@ import type {
   DeliveryAssignmentStatus,
   DriverAssignmentMode,
   DriverRequestTarget,
+  LocationSample,
   PickupConfirmationMode,
   PickupSource,
   PostReturnTaskStatus,
@@ -22,6 +23,7 @@ import {
   custodyHandoffs,
   deliveryAssignmentTasks,
   deliveryAssignments,
+  deliveryLocationProofs,
   deliveryJobRefusals,
   deliveryJobTasks,
   deliveryJobs,
@@ -46,9 +48,15 @@ import {
   openAssignmentTaskConversations,
   retainTaskAssignmentConversations,
   revokeAssignmentConversations,
+  revokeTaskAssignmentConversations,
 } from './order-communication.service'
 import { syncOrderStatusFromTasks } from './order-progress.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
+import {
+  assertProofAccepted,
+  evaluateLocationProof,
+  persistLocationProof,
+} from './incident-location.service'
 
 type GenerationTx = Db | DbTransaction
 
@@ -534,14 +542,21 @@ export async function releaseAssignmentForRedispatch(
   tx: GenerationTx,
   input: {
     jobId: string
-    actor: { kind: 'USER'; role: 'DRIVER'; userId: string }
+    actor:
+      | { kind: 'USER'; role: 'DRIVER'; userId: string }
+      | { kind: 'USER'; role: 'STORE'; userId: string; storeId: string }
     reason: string
     now: Date
   },
 ): Promise<void> {
   const generation = await lockJobGeneration(tx, input.jobId)
-  if (!generation.assignment || generation.assignment.driverUserId !== input.actor.userId) {
-    throw new FulfillmentGenerationError('Você não tem uma atribuição ativa neste job', 409)
+  if (
+    !generation.assignment
+    || (input.actor.role === 'DRIVER'
+      ? generation.assignment.driverUserId !== input.actor.userId
+      : generation.job.storeId !== input.actor.storeId)
+  ) {
+    throw new FulfillmentGenerationError('Atribuição não encontrada', 404)
   }
   if (!canTransitionDeliveryJob(generation.job.status, 'PENDING')) {
     throw new FulfillmentGenerationError('Não é possível liberar este job agora', 409)
@@ -571,6 +586,420 @@ export async function releaseAssignmentForRedispatch(
     input.reason,
     input.now,
   )
+}
+
+export type TaskDestinationSnapshot = {
+  addressId: string
+  addressText: string
+  addressReference: string | null
+  lat: number
+  lng: number
+  distanceKm: number
+}
+
+async function updateTaskDestinationRow(
+  tx: GenerationTx,
+  taskId: string,
+  destination: TaskDestinationSnapshot,
+): Promise<void> {
+  const updated = await tx
+    .update(fulfillmentTasks)
+    .set({
+      destAddressId: destination.addressId,
+      destAddressText: destination.addressText,
+      destAddressReference: destination.addressReference,
+      destLat: destination.lat,
+      destLng: destination.lng,
+      distanceKm: destination.distanceKm,
+    })
+    .where(eq(fulfillmentTasks.id, taskId))
+    .returning({ id: fulfillmentTasks.id })
+  if (updated.length !== 1) retryAggregate('task changed while updating destination')
+}
+
+/** Apply an owned, serviceable destination to an unassigned task or an accepted generation. */
+export async function applyTaskDestinationChange(
+  tx: GenerationTx,
+  input: {
+    taskId: string
+    actor:
+      | { kind: 'USER'; role: 'CUSTOMER'; userId: string }
+      | { kind: 'USER'; role: 'DRIVER'; userId: string }
+    expectedAssignmentId: string | null
+    destination: TaskDestinationSnapshot
+    proposedDriverPayCents?: number
+  },
+): Promise<void> {
+  const generation = await lockTaskGeneration(tx, input.taskId)
+  if (input.actor.role === 'CUSTOMER') {
+    if (
+      generation.task.customerId !== input.actor.userId
+      || generation.assignment
+      || input.expectedAssignmentId !== null
+    ) {
+      throw new FulfillmentGenerationError('Entrega não encontrada', 404)
+    }
+  } else if (
+    !generation.assignment
+    || generation.assignment.id !== input.expectedAssignmentId
+    || generation.assignment.driverUserId !== input.actor.userId
+  ) {
+    throw new FulfillmentGenerationError('Atribuição mudou — proposta expirada', 409)
+  }
+  await updateTaskDestinationRow(tx, generation.task.id, input.destination)
+  if (generation.assignment && input.proposedDriverPayCents !== undefined) {
+    const [current] = await tx
+      .select({ payCents: deliveryAssignmentTasks.payCents })
+      .from(deliveryAssignmentTasks)
+      .where(and(
+        eq(deliveryAssignmentTasks.assignmentId, generation.assignment.id),
+        eq(deliveryAssignmentTasks.taskId, generation.task.id),
+      ))
+      .limit(1)
+    if (!current) throw new FulfillmentGenerationError('Remuneração da task não foi congelada', 409)
+    const nextPay = Math.max(current.payCents, input.proposedDriverPayCents)
+    const changed = await tx
+      .update(deliveryAssignmentTasks)
+      .set({ payCents: nextPay })
+      .where(and(
+        eq(deliveryAssignmentTasks.assignmentId, generation.assignment.id),
+        eq(deliveryAssignmentTasks.taskId, generation.task.id),
+      ))
+      .returning({ id: deliveryAssignmentTasks.id })
+    if (changed.length !== 1) retryAggregate('assignment task pay changed while updating destination')
+  }
+}
+
+/**
+ * Remove one READY task from the current generation and make it dispatchable at a new
+ * destination. A single-task job reuses the same job; a shared job keeps its other tasks.
+ */
+export async function releaseTaskForRedispatch(
+  tx: GenerationTx,
+  input: {
+    taskId: string
+    assignmentId: string
+    actor:
+      | { kind: 'USER'; role: 'DRIVER'; userId: string }
+      | { kind: 'SYSTEM_DEADLINE'; deadlineId: string; leaseOwner: string }
+    reason: string
+    destination: TaskDestinationSnapshot
+    now: Date
+  },
+): Promise<void> {
+  const generation = await lockTaskGeneration(tx, input.taskId)
+  if (
+    generation.task.status !== 'READY'
+    || !generation.job
+    || !generation.assignment
+    || generation.assignment.id !== input.assignmentId
+    || (input.actor.kind === 'USER' && generation.assignment.driverUserId !== input.actor.userId)
+  ) {
+    throw new FulfillmentGenerationError('Atribuição mudou — proposta expirada', 409)
+  }
+  await updateTaskDestinationRow(tx, generation.task.id, input.destination)
+  const activeTaskIds = await tx
+    .select({ taskId: deliveryJobTasks.taskId })
+    .from(deliveryJobTasks)
+    .where(and(
+      eq(deliveryJobTasks.jobId, generation.job.id),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+  if (activeTaskIds.length === 1) {
+    await releaseAssignmentForRedispatch(tx, {
+      jobId: generation.job.id,
+      actor: input.actor.kind === 'USER'
+        ? input.actor
+        : {
+          kind: 'USER',
+          role: 'DRIVER',
+          userId: generation.assignment.driverUserId,
+        },
+      reason: input.reason,
+      now: input.now,
+    })
+    return
+  }
+  const ended = await tx
+    .update(deliveryJobTasks)
+    .set({ endedAt: input.now })
+    .where(and(
+      eq(deliveryJobTasks.jobId, generation.job.id),
+      eq(deliveryJobTasks.taskId, generation.task.id),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .returning({ id: deliveryJobTasks.id })
+  if (ended.length !== 1) retryAggregate('membership changed while releasing task')
+  await revokeTaskAssignmentConversations(
+    tx as DbTransaction,
+    generation.task.id,
+    generation.assignment.id,
+    input.reason,
+    input.now,
+  )
+}
+
+/**
+ * Suspend a task for an explicit Store/ADMIN decision. It never creates a new job and never
+ * leaves an active Driver capability behind.
+ */
+export async function placeTaskAwaitingResolution(
+  tx: GenerationTx,
+  input: {
+    taskId: string
+    assignmentId: string
+    actor: { kind: 'USER'; role: 'DRIVER'; userId: string }
+    reason: string
+    now: Date
+  },
+): Promise<void> {
+  const generation = await lockTaskGeneration(tx, input.taskId)
+  if (
+    generation.task.status !== 'READY'
+    || !generation.job
+    || !generation.assignment
+    || generation.assignment.id !== input.assignmentId
+    || generation.assignment.driverUserId !== input.actor.userId
+  ) {
+    throw new FulfillmentGenerationError('Atribuição mudou — recarregue', 409)
+  }
+  if (!canTransitionFulfillmentTask(generation.task.status, 'AWAITING_RESOLUTION')) {
+    throw new FulfillmentGenerationError('Task não pode aguardar resolução', 409)
+  }
+  const moved = await tx
+    .update(fulfillmentTasks)
+    .set({ status: 'AWAITING_RESOLUTION' })
+    .where(and(
+      eq(fulfillmentTasks.id, generation.task.id),
+      eq(fulfillmentTasks.status, generation.task.status),
+    ))
+    .returning({ id: fulfillmentTasks.id })
+  if (moved.length !== 1) retryAggregate('task changed while awaiting resolution')
+  const ended = await tx
+    .update(deliveryJobTasks)
+    .set({ endedAt: input.now })
+    .where(and(
+      eq(deliveryJobTasks.jobId, generation.job.id),
+      eq(deliveryJobTasks.taskId, generation.task.id),
+      isNull(deliveryJobTasks.endedAt),
+    ))
+    .returning({ id: deliveryJobTasks.id })
+  if (ended.length !== 1) retryAggregate('membership changed while awaiting resolution')
+  await revokeTaskAssignmentConversations(
+    tx as DbTransaction,
+    generation.task.id,
+    generation.assignment.id,
+    input.reason,
+    input.now,
+  )
+  const [remaining] = await tx
+    .select({ id: deliveryJobTasks.id })
+    .from(deliveryJobTasks)
+    .where(and(eq(deliveryJobTasks.jobId, generation.job.id), isNull(deliveryJobTasks.endedAt)))
+    .limit(1)
+  if (!remaining) {
+    if (!canTransitionDeliveryJob(generation.job.status, 'FAILED')) {
+      throw new FulfillmentGenerationError('Job não pode aguardar resolução', 409)
+    }
+    const failed = await tx
+      .update(deliveryJobs)
+      .set({ status: 'FAILED', closedAt: input.now })
+      .where(and(eq(deliveryJobs.id, generation.job.id), eq(deliveryJobs.status, generation.job.status)))
+      .returning({ id: deliveryJobs.id })
+    if (failed.length !== 1) retryAggregate('job changed while awaiting resolution')
+    await closeAssignmentGeneration(tx, {
+      assignmentId: generation.assignment.id,
+      toStatus: 'FAILED',
+      closeReasonCode: input.reason,
+      now: input.now,
+    })
+  }
+  await syncOrderStatusFromTasks(tx as DbTransaction, generation.task.orderId)
+  await tx.insert(fulfillmentEvents).values({
+    orderId: generation.task.orderId,
+    taskId: generation.task.id,
+    jobId: generation.job.id,
+    assignmentId: generation.assignment.id,
+    actorRole: input.actor.role,
+    actorUserId: input.actor.userId,
+    code: 'AWAITING_RESOLUTION',
+  })
+}
+
+function storeArrivalTargetRef(jobId: string, assignmentId: string): string {
+  return `JOB:${jobId}:ASSIGNMENT:${assignmentId}`
+}
+
+function destinationArrivalTargetRef(taskId: string, assignmentId: string): string {
+  return `TASK:${taskId}:ASSIGNMENT:${assignmentId}`
+}
+
+export async function hasAcceptedStoreArrival(
+  tx: GenerationTx,
+  input: { jobId: string; assignmentId: string; driverUserId: string },
+): Promise<boolean> {
+  const [proof] = await tx
+    .select({ id: deliveryLocationProofs.id })
+    .from(deliveryLocationProofs)
+    .where(and(
+      eq(deliveryLocationProofs.purpose, 'STORE_ARRIVAL'),
+      eq(deliveryLocationProofs.actorUserId, input.driverUserId),
+      eq(deliveryLocationProofs.targetRef, storeArrivalTargetRef(input.jobId, input.assignmentId)),
+      eq(deliveryLocationProofs.accepted, true),
+    ))
+    .limit(1)
+  return Boolean(proof)
+}
+
+export async function hasAcceptedTaskDestinationArrival(
+  tx: GenerationTx,
+  input: { taskId: string; assignmentId: string; driverUserId: string },
+): Promise<boolean> {
+  const [proof] = await tx
+    .select({ id: deliveryLocationProofs.id })
+    .from(deliveryLocationProofs)
+    .where(and(
+      eq(deliveryLocationProofs.purpose, 'CUSTOMER_ARRIVAL'),
+      eq(deliveryLocationProofs.actorUserId, input.driverUserId),
+      eq(deliveryLocationProofs.targetRef, destinationArrivalTargetRef(input.taskId, input.assignmentId)),
+      eq(deliveryLocationProofs.accepted, true),
+    ))
+    .limit(1)
+  return Boolean(proof)
+}
+
+/** Latches arrival for exactly one immutable assignment generation. */
+export async function recordStoreArrival(
+  tx: GenerationTx,
+  input: {
+    jobId: string
+    actor: { kind: 'USER'; role: 'DRIVER'; userId: string }
+    location: LocationSample
+    requestKey: string
+    now: Date
+    enforced: boolean
+  },
+): Promise<{ proofId: string; status: 'AT_PICKUP' }> {
+  const generation = await lockJobGeneration(tx, input.jobId)
+  if (
+    generation.job.pickupSource !== 'STORE'
+    || !generation.assignment
+    || generation.assignment.driverUserId !== input.actor.userId
+  ) {
+    throw new FulfillmentGenerationError('Coleta não encontrada', 404)
+  }
+  if (generation.job.status !== 'ASSIGNED' && generation.job.status !== 'AT_PICKUP') {
+    throw new FulfillmentGenerationError('Job não está a caminho da loja', 409)
+  }
+  const [store] = await tx
+    .select({ lat: stores.lat, lng: stores.lng })
+    .from(stores)
+    .where(eq(stores.id, generation.job.storeId))
+    .limit(1)
+  if (!store) throw new FulfillmentGenerationError('Loja não encontrada', 404)
+
+  const targetRef = storeArrivalTargetRef(generation.job.id, generation.assignment.id)
+  const [existing] = await tx
+    .select({ id: deliveryLocationProofs.id })
+    .from(deliveryLocationProofs)
+    .where(and(
+      eq(deliveryLocationProofs.purpose, 'STORE_ARRIVAL'),
+      eq(deliveryLocationProofs.actorUserId, input.actor.userId),
+      eq(deliveryLocationProofs.targetRef, targetRef),
+      eq(deliveryLocationProofs.accepted, true),
+    ))
+    .limit(1)
+
+  let proofId = existing?.id
+  if (!proofId) {
+    const target = { lat: store.lat, lng: store.lng }
+    const evaluation = evaluateLocationProof({
+      sample: input.location,
+      target,
+      now: input.now,
+      enforced: input.enforced,
+    })
+    assertProofAccepted(evaluation, input.enforced)
+    const proof = await persistLocationProof(tx as DbTransaction, {
+      purpose: 'STORE_ARRIVAL',
+      actorUserId: input.actor.userId,
+      orderId: generation.tasks[0]?.orderId ?? null,
+      sample: input.location,
+      target,
+      targetRef,
+      requestKey: input.requestKey,
+      evaluation,
+    })
+    proofId = proof.id
+  }
+
+  if (generation.job.status === 'ASSIGNED') {
+    const moved = await tx
+      .update(deliveryJobs)
+      .set({ status: 'AT_PICKUP' })
+      .where(and(eq(deliveryJobs.id, generation.job.id), eq(deliveryJobs.status, 'ASSIGNED')))
+      .returning({ id: deliveryJobs.id })
+    if (moved.length !== 1) retryAggregate('job changed while recording Store arrival')
+  }
+  return { proofId, status: 'AT_PICKUP' }
+}
+
+/** Persists a destination arrival without changing custody or delivery state. */
+export async function recordTaskDestinationArrival(
+  tx: GenerationTx,
+  input: {
+    taskId: string
+    actor: { kind: 'USER'; role: 'DRIVER'; userId: string }
+    location: LocationSample
+    requestKey: string
+    now: Date
+    enforced: boolean
+  },
+): Promise<{ proofId: string }> {
+  const generation = await lockTaskGeneration(tx, input.taskId)
+  if (
+    generation.task.status !== 'ACTIVE'
+    || !generation.job
+    || !generation.assignment
+    || generation.assignment.driverUserId !== input.actor.userId
+  ) {
+    throw new FulfillmentGenerationError('Entrega não encontrada', 404)
+  }
+  if (generation.task.destLat == null || generation.task.destLng == null) {
+    throw new FulfillmentGenerationError('Destino da entrega não possui coordenadas', 409)
+  }
+  const targetRef = destinationArrivalTargetRef(generation.task.id, generation.assignment.id)
+  const [existing] = await tx
+    .select({ id: deliveryLocationProofs.id })
+    .from(deliveryLocationProofs)
+    .where(and(
+      eq(deliveryLocationProofs.purpose, 'CUSTOMER_ARRIVAL'),
+      eq(deliveryLocationProofs.actorUserId, input.actor.userId),
+      eq(deliveryLocationProofs.targetRef, targetRef),
+      eq(deliveryLocationProofs.accepted, true),
+    ))
+    .limit(1)
+  if (existing) return { proofId: existing.id }
+
+  const target = { lat: generation.task.destLat, lng: generation.task.destLng }
+  const evaluation = evaluateLocationProof({
+    sample: input.location,
+    target,
+    now: input.now,
+    enforced: input.enforced,
+  })
+  assertProofAccepted(evaluation, input.enforced)
+  const proof = await persistLocationProof(tx as DbTransaction, {
+    purpose: 'CUSTOMER_ARRIVAL',
+    actorUserId: input.actor.userId,
+    orderId: generation.task.orderId,
+    sample: input.location,
+    target,
+    targetRef,
+    requestKey: input.requestKey,
+    evaluation,
+  })
+  return { proofId: proof.id }
 }
 
 export async function collectJobGeneration(

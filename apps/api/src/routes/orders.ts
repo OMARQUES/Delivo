@@ -298,6 +298,6 @@ orderRoutes.openapi(createRoute({
   const b = c.req.valid('json')
   return c.json(await createAddressChangeGroup(c.get('db'), {
     orderId: c.req.valid('param').id, customerUserId: c.get('auth')!.sub, addressId: b.addressId,
-    taskIds: b.taskIds, now: new Date(),
+    taskIds: b.taskIds, now: new Date(), appEnv: c.env.APP_ENV,
   }).catch(rethrow), 200)
 })

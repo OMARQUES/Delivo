@@ -4,10 +4,11 @@ import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
 } from './helpers/test-db'
 import {
-  deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
+  deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs, deliveryLocationProofs,
   fulfillmentIncidents, fulfillmentTasks, incidentAssignmentInterruptions, orders, returnObligations,
 } from '../src/db/schema'
 import { reportDriverCannotContinue, reportDriverNoShow } from '../src/services/assignment-interruption.service'
+import { arriveAtStore } from '../src/services/fulfillment-arrival.service'
 import type { DeliveryJobStatus, FulfillmentTaskStatus } from '@delivery/shared'
 
 beforeAll(migrateTestDb)
@@ -57,6 +58,24 @@ describe('reportDriverNoShow', () => {
     expect(await jobStatus(jobId)).toBe('PENDING')
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
     expect(inc).toMatchObject({ type: 'DRIVER_NO_SHOW', outcome: 'RELEASED' })
+  })
+
+  it('cannot report no-show after this assignment recorded a valid Store arrival', async () => {
+    const { jobId } = await setup('ASSIGNED', 'READY')
+    const now = new Date()
+    await arriveAtStore(testDb, {
+      jobId,
+      driverUserId: driverId,
+      location: { lat: -23.5, lng: -46.6, accuracyM: 10, sampleTimestamp: now.toISOString() },
+      requestKey: crypto.randomUUID(),
+      now,
+      enforced: false,
+    })
+    expect(await testDb.select().from(deliveryLocationProofs)).toHaveLength(1)
+    await expect(reportDriverNoShow(testDb, {
+      jobId, storeId, actorUserId: ownerId, requestKey: crypto.randomUUID(),
+      now: new Date(now.getTime() + 24 * 60 * 60_000),
+    })).rejects.toThrow(/chegada/i)
   })
 })
 

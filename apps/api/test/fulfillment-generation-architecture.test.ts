@@ -7,6 +7,10 @@ const migratedFacades = [
   'custody-handoff.service.ts',
   'delivery-assignment.service.ts',
   'delivery-job.service.ts',
+  'fulfillment-address-change.service.ts',
+  'fulfillment-arrival.service.ts',
+  'fulfillment-delivery-attempt.service.ts',
+  'assignment-interruption.service.ts',
 ]
 const coreTables = [
   'fulfillmentTasks',

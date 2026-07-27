@@ -4,12 +4,13 @@ import {
   closeTestDb, createActiveStoreTestFixture, createVerifiedTestUser, migrateTestDb, testDb, truncateAll,
 } from './helpers/test-db'
 import {
-  deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
+  deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs, deliveryLocationProofs,
   fulfillmentIncidents, fulfillmentTasks, incidentDeliveryAttempts, orders, returnObligations, workflowDeadlines,
 } from '../src/db/schema'
 import {
   failDeliveryAttempt, reportDeliveryAttempt, reportUnsafeDelivery, resumeDeliveryAttempt,
 } from '../src/services/fulfillment-delivery-attempt.service'
+import { arriveAtTaskDestination } from '../src/services/fulfillment-arrival.service'
 import { runWorkflowDeadlines } from '../src/services/workflow-deadline-runner.service'
 
 beforeAll(migrateTestDb)
@@ -53,8 +54,16 @@ beforeEach(async () => {
 })
 
 const loc = () => ({ lat: -23.4, lng: -46.5, accuracyM: 10, sampleTimestamp: new Date().toISOString() })
-const report = (reason: 'CUSTOMER_UNAVAILABLE' | 'WRONG_ADDRESS' | 'REFUSED_PAYMENT') =>
-  reportDeliveryAttempt(testDb, { taskId, driverUserId: driverId, reason, location: loc(), requestKey: crypto.randomUUID(), now: new Date(), enforced: false })
+const arrive = () => arriveAtTaskDestination(testDb, {
+  taskId, driverUserId: driverId, location: loc(), requestKey: crypto.randomUUID(),
+  now: new Date(), enforced: false,
+})
+const report = async (reason: 'CUSTOMER_UNAVAILABLE' | 'WRONG_ADDRESS' | 'REFUSED_PAYMENT') => {
+  await arrive()
+  return reportDeliveryAttempt(testDb, {
+    taskId, driverUserId: driverId, reason, requestKey: crypto.randomUUID(), now: new Date(),
+  })
+}
 const taskStatus = async () => (await testDb.select({ s: fulfillmentTasks.status }).from(fulfillmentTasks).where(eq(fulfillmentTasks.id, taskId)))[0]!.s
 
 describe('reportDeliveryAttempt', () => {
@@ -70,7 +79,18 @@ describe('reportDeliveryAttempt', () => {
 
   it('rejects an attempt from a driver who is not the custody holder', async () => {
     const other = (await createVerifiedTestUser({ name: 'Outro', email: `o-${crypto.randomUUID()}@t.local`, role: 'DRIVER' })).id
-    await expect(reportDeliveryAttempt(testDb, { taskId, driverUserId: other, reason: 'CUSTOMER_UNAVAILABLE', location: loc(), requestKey: crypto.randomUUID(), now: new Date(), enforced: false })).rejects.toThrow()
+    await expect(arriveAtTaskDestination(testDb, {
+      taskId, driverUserId: other, location: loc(), requestKey: crypto.randomUUID(),
+      now: new Date(), enforced: false,
+    })).rejects.toThrow()
+  })
+
+  it('rejects a failed attempt until the current assignment has a valid destination arrival', async () => {
+    await expect(reportDeliveryAttempt(testDb, {
+      taskId, driverUserId: driverId, reason: 'CUSTOMER_UNAVAILABLE',
+      requestKey: crypto.randomUUID(), now: new Date(),
+    })).rejects.toThrow(/chegada/i)
+    expect(await testDb.select().from(deliveryLocationProofs)).toHaveLength(0)
   })
 
   it('REFUSED_PAYMENT fails and returns immediately with no contact window', async () => {
@@ -80,7 +100,8 @@ describe('reportDeliveryAttempt', () => {
     const [ret] = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, taskId))
     expect(ret!.status).toBe('OPEN')
     const [inc] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
-    expect(inc!.outcome).toBe('RETURNED')
+    expect(inc!.closedAt).toBeNull()
+    expect(inc!.outcome).toBeNull()
   })
 })
 
@@ -108,15 +129,21 @@ describe('resume / fail', () => {
 
   it('rolls back the delivery effect when the claimed deadline cannot be completed', async () => {
     const openedAt = new Date('2026-07-26T12:00:00.000Z')
+    await arriveAtTaskDestination(testDb, {
+      taskId,
+      driverUserId: driverId,
+      location: { ...loc(), sampleTimestamp: openedAt.toISOString() },
+      requestKey: crypto.randomUUID(),
+      now: openedAt,
+      enforced: false,
+    })
     const { incidentId } = await reportDeliveryAttempt(testDb, {
       taskId,
       driverUserId: driverId,
       reason: 'CUSTOMER_UNAVAILABLE',
-      location: { ...loc(), sampleTimestamp: openedAt.toISOString() },
       requestKey: crypto.randomUUID(),
       now: openedAt,
       appEnv: 'local',
-      enforced: false,
     })
     await testDb.execute(sql.raw(`
       create or replace function test_reject_deadline_done() returns trigger
@@ -155,6 +182,25 @@ describe('resume / fail', () => {
 })
 
 describe('reportUnsafeDelivery', () => {
+  it('places a pre-custody task in AWAITING_RESOLUTION without redispatching it', async () => {
+    await testDb.update(fulfillmentTasks).set({ status: 'READY' }).where(eq(fulfillmentTasks.id, taskId))
+    await testDb.update(deliveryJobs).set({ status: 'ASSIGNED' }).where(eq(deliveryJobs.id, jobId))
+    await reportUnsafeDelivery(testDb, {
+      taskId,
+      driverUserId: driverId,
+      note: 'área isolada por risco',
+      requestKey: crypto.randomUUID(),
+      now: new Date(),
+    })
+    expect(await taskStatus()).toBe('AWAITING_RESOLUTION')
+    const [membership] = await testDb.select().from(deliveryJobTasks)
+      .where(eq(deliveryJobTasks.taskId, taskId))
+    expect(membership!.endedAt).not.toBeNull()
+    const [job] = await testDb.select().from(deliveryJobs).where(eq(deliveryJobs.id, jobId))
+    expect(job!.status).toBe('FAILED')
+    expect(await testDb.select().from(returnObligations)).toHaveLength(0)
+  })
+
   it('stops immediately, returns for zero pay, and ends the generation; incident stays open for ADMIN', async () => {
     const { incidentId } = await reportUnsafeDelivery(testDb, { taskId, driverUserId: driverId, note: 'ameaça', requestKey: crypto.randomUUID(), now: new Date() })
     expect(await taskStatus()).toBe('AWAITING_RETURN')

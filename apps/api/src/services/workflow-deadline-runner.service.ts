@@ -1,12 +1,17 @@
 import { and, eq } from 'drizzle-orm'
 import type { Db, DbTransaction } from '../db/client'
-import { incidentDeliveryAttempts, workflowDeadlines } from '../db/schema'
+import {
+  fulfillmentAddressChangeTasks,
+  incidentDeliveryAttempts,
+  workflowDeadlines,
+} from '../db/schema'
 import {
   claimDueDeadlines,
   completeClaimedDeadline,
   failClaimedDeadline,
 } from './workflow-deadline.service'
 import { failDeliveryAttempt } from './fulfillment-delivery-attempt.service'
+import { timeoutAddressChangeProposal } from './fulfillment-address-change.service'
 import { runFulfillmentTransaction } from './fulfillment-transaction.service'
 
 /**
@@ -47,9 +52,36 @@ async function dispatch(
       }
       return 'HANDLED'
     }
+    case 'ADDRESS_CHANGE_RESPONSE': {
+      const proposalId = await addressChangeForDeadline(db, deadline.id)
+      if (proposalId) {
+        await timeoutAddressChangeProposal(db, {
+          proposalId,
+          actor: {
+            kind: 'SYSTEM_DEADLINE',
+            deadlineId: deadline.id,
+            leaseOwner: deadline.leaseOwner,
+          },
+          now,
+        })
+      }
+      return 'HANDLED'
+    }
     default:
       return 'UNKNOWN'
   }
+}
+
+async function addressChangeForDeadline(
+  db: Db | DbTransaction,
+  deadlineId: string,
+): Promise<string | null> {
+  const [row] = await db
+    .select({ id: fulfillmentAddressChangeTasks.id })
+    .from(fulfillmentAddressChangeTasks)
+    .where(eq(fulfillmentAddressChangeTasks.deadlineId, deadlineId))
+    .limit(1)
+  return row?.id ?? null
 }
 
 /** The contact deadline is linked from the delivery-attempt row that scheduled it. */

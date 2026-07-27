@@ -2,7 +2,13 @@ import { createRoute, z } from '@hono/zod-openapi'
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { AvailabilitySchema, StartShiftSchema } from '@delivery/shared/schemas'
-import { HandoffCodeSubmitSchema, PickupQrScanSchema, resolveGeofenceEnforcement } from '@delivery/shared'
+import {
+  CustomerArrivalSchema,
+  HandoffCodeSubmitSchema,
+  PickupQrScanSchema,
+  StoreArrivalSchema,
+  resolveGeofenceEnforcement,
+} from '@delivery/shared'
 import { createRouter } from '../app-factory'
 import type { AppContext } from '../env'
 import { authMiddleware, requireRole } from '../middleware/auth'
@@ -20,9 +26,10 @@ import { FulfillmentGenerationError } from '../services/fulfillment-generation.s
 import { rescueSourceUnavailable, transferSourceCustody } from '../services/rescue.service'
 import { reportTaskCargoDamage } from '../services/cargo-damage.service'
 import { AddressChangeError, driverDecideAddressChange } from '../services/fulfillment-address-change.service'
+import { arriveAtStore, arriveAtTaskDestination } from '../services/fulfillment-arrival.service'
 import { IncidentError } from '../services/incident.service'
 import { AssignmentError } from '../services/delivery-assignment.service'
-import { DamageCategorySchema, LocationSampleSchema } from '@delivery/shared'
+import { DamageCategorySchema } from '@delivery/shared'
 import {
   confirmLink, confirmLinkTermsChange, listDriverLinks, rejectLinkTermsChange, StoreDriverError,
 } from '../services/store-driver.service'
@@ -127,9 +134,28 @@ driverRoutes.openapi(createRoute({
 }), async (c) => { await refuseDeliveryJob(c.get('db'), c.get('auth')!.sub, c.req.valid('param').id, c.req.valid('json').requestId).catch(rethrow); return c.json({ refused: true }, 200) })
 
 // --- Unified job-centric custody actions (additive; legacy order/batch equivalents removed at cutover) ---
-const AttemptBody = z.object({ reason: z.enum(['CUSTOMER_UNAVAILABLE', 'WRONG_ADDRESS', 'REFUSED_PAYMENT']), location: LocationSampleSchema, requestId: z.string().min(8).max(200) })
+const AttemptBody = z.object({
+  reason: z.enum(['CUSTOMER_UNAVAILABLE', 'WRONG_ADDRESS', 'REFUSED_PAYMENT']),
+  requestId: z.string().min(8).max(200),
+}).strict()
 const UnsafeBody = z.object({ note: z.string().min(1).max(1000), requestId: z.string().min(8).max(200) })
 const CannotContinueBody = z.object({ recoveryMode: z.enum(['STORE_RETURN', 'RESCUE']).optional(), requestId: z.string().min(8).max(200) })
+
+driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/delivery-jobs/{id}/arrive-store',
+  request: { params: IdParam, body: { content: { 'application/json': { schema: StoreArrivalSchema } } } },
+  responses: { 200: { description: 'Chegada à loja registrada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  const body = c.req.valid('json')
+  return c.json(await arriveAtStore(c.get('db'), {
+    jobId: c.req.valid('param').id,
+    driverUserId: c.get('auth')!.sub,
+    location: body.location,
+    requestKey: body.requestId,
+    now: new Date(),
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+  }).catch(rethrow), 200)
+})
 
 driverRoutes.openapi(createRoute({
   method: 'get', path: '/driver/delivery-jobs/{id}/pickup-proof', request: { params: IdParam },
@@ -155,6 +181,22 @@ driverRoutes.openapi(createRoute({
 })
 
 driverRoutes.openapi(createRoute({
+  method: 'post', path: '/driver/fulfillment-tasks/{id}/arrive-destination',
+  request: { params: IdParam, body: { content: { 'application/json': { schema: CustomerArrivalSchema } } } },
+  responses: { 200: { description: 'Chegada ao destino registrada', content: { 'application/json': { schema: Out } } } },
+}), async (c) => {
+  const body = c.req.valid('json')
+  return c.json(await arriveAtTaskDestination(c.get('db'), {
+    taskId: c.req.valid('param').id,
+    driverUserId: c.get('auth')!.sub,
+    location: body.location,
+    requestKey: body.requestId,
+    now: new Date(),
+    enforced: resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT),
+  }).catch(rethrow), 200)
+})
+
+driverRoutes.openapi(createRoute({
   method: 'post', path: '/driver/fulfillment-tasks/{id}/deliver', request: { params: IdParam, body: { content: { 'application/json': { schema: HandoffCodeSubmitSchema } } } },
   responses: { 200: { description: 'Entrega ao cliente', content: { 'application/json': { schema: Out } } } },
 }), async (c) => {
@@ -173,10 +215,9 @@ driverRoutes.openapi(createRoute({
   responses: { 200: { description: 'Tentativa de entrega registrada', content: { 'application/json': { schema: Out } } } },
 }), async (c) => {
   const b = c.req.valid('json')
-  const enforced = resolveGeofenceEnforcement(c.env.APP_ENV, c.env.INCIDENT_GEOFENCE_ENFORCEMENT)
   return c.json(await reportDeliveryAttempt(c.get('db'), {
-    taskId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, reason: b.reason, location: b.location,
-    requestKey: b.requestId, now: new Date(), appEnv: c.env.APP_ENV, enforced,
+    taskId: c.req.valid('param').id, driverUserId: c.get('auth')!.sub, reason: b.reason,
+    requestKey: b.requestId, now: new Date(), appEnv: c.env.APP_ENV,
   }).catch(rethrow), 200)
 })
 

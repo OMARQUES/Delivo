@@ -724,6 +724,24 @@ export async function revokeAssignmentConversations(
     ))
 }
 
+/** Revoke one task that leaves a shared assignment while the other tasks keep their channels. */
+export async function revokeTaskAssignmentConversations(
+  tx: DbTransaction,
+  taskId: string,
+  assignmentId: string,
+  reason: string,
+  now: Date,
+): Promise<void> {
+  await tx
+    .update(orderConversations)
+    .set({ driverAccess: 'REVOKED', accessEndedAt: now, accessEndedReason: reason })
+    .where(and(
+      eq(orderConversations.taskId, taskId),
+      eq(orderConversations.assignmentId, assignmentId),
+      eq(orderConversations.driverAccess, 'ACTIVE'),
+    ))
+}
+
 /** Retain a delivered task's exact channels read-only for the configured retention period. */
 export async function retainTaskAssignmentConversations(
   tx: DbTransaction,

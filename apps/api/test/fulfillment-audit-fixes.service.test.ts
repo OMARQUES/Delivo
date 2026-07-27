@@ -12,6 +12,7 @@ import { deriveCustomerHandoffCode } from '../src/security/handoff-crypto'
 import { failDeliveryAttempt, reportDeliveryAttempt } from '../src/services/fulfillment-delivery-attempt.service'
 import { reportTaskCargoDamage } from '../src/services/cargo-damage.service'
 import { listDriverJobOpportunities, listDriverActiveJobs } from '../src/services/driver-job-view.service'
+import { arriveAtTaskDestination } from '../src/services/fulfillment-arrival.service'
 
 const SECRET = new Uint8Array(32).fill(9)
 
@@ -43,7 +44,7 @@ async function scenario(taskStatus: 'READY' | 'ACTIVE', jobStatus: 'ASSIGNED' | 
   }).returning()
   const [task] = await testDb.insert(fulfillmentTasks).values({
     orderId: order!.id, storeId, customerId, fulfillment: 'DELIVERY', origin: 'ORIGINAL',
-    status: taskStatus, destAddressText: 'Rua Cliente, 100',
+    status: taskStatus, destAddressText: 'Rua Cliente, 100', destLat: -23.5, destLng: -46.6,
   }).returning()
   const [job] = await testDb.insert(deliveryJobs).values({ storeId, status: jobStatus, target: 'GENERAL' }).returning()
   await testDb.insert(deliveryJobTasks).values({ jobId: job!.id, taskId: task!.id })
@@ -122,10 +123,18 @@ describe('delivery settles the whole generation', () => {
 describe('a driver cannot act on another driver incident', () => {
   it('refuses failDeliveryAttempt from a foreign driver and allows the owner', async () => {
     const s = await scenario('ACTIVE')
+    const now = new Date()
+    await arriveAtTaskDestination(testDb, {
+      taskId: s.taskId,
+      driverUserId: driverId,
+      location: { lat: -23.5, lng: -46.6, accuracyM: 10, sampleTimestamp: now.toISOString() },
+      requestKey: crypto.randomUUID(),
+      now,
+      enforced: false,
+    })
     const { incidentId } = await reportDeliveryAttempt(testDb, {
       taskId: s.taskId, driverUserId: driverId, reason: 'CUSTOMER_UNAVAILABLE',
-      location: { lat: -23.5, lng: -46.6, accuracyM: 10, sampleTimestamp: new Date().toISOString() },
-      requestKey: crypto.randomUUID(), now: new Date(), enforced: false,
+      requestKey: crypto.randomUUID(), now,
     })
 
     await expect(failDeliveryAttempt(testDb, {
@@ -142,8 +151,9 @@ describe('a driver cannot act on another driver incident', () => {
       actor: { kind: 'USER', role: 'DRIVER', userId: driverId },
       now: new Date(),
     })
-    const [closed] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
-    expect(closed!.closedAt).not.toBeNull()
+    const [pendingReturn] = await testDb.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, incidentId))
+    // Failure starts the return; it is not the authoritative end of custody.
+    expect(pendingReturn!.closedAt).toBeNull()
   })
 })
 

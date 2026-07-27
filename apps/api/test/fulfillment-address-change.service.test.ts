@@ -5,9 +5,10 @@ import {
 } from './helpers/test-db'
 import {
   customerAddresses, deliveryAssignmentTasks, deliveryAssignments, deliveryJobTasks, deliveryJobs,
-  fulfillmentAddressChangeTasks, fulfillmentTasks, orders, returnObligations,
+  fulfillmentAddressChangeTasks, fulfillmentTasks, orders, returnObligations, stores, workflowDeadlines,
 } from '../src/db/schema'
 import { createAddressChangeGroup, driverDecideAddressChange } from '../src/services/fulfillment-address-change.service'
+import { runWorkflowDeadlines } from '../src/services/workflow-deadline-runner.service'
 import type { FulfillmentTaskStatus } from '@delivery/shared'
 
 beforeAll(migrateTestDb)
@@ -35,6 +36,12 @@ beforeEach(async () => {
     lateCancellationEligibleAt: new Date(Date.now() - 60_000), idempotencyKey: crypto.randomUUID(),
   }).returning()
   orderId = order!.id
+  await testDb.update(stores).set({
+    deliveryFeeMode: 'DISTANCE',
+    deliveryMinFeeCents: 400,
+    deliveryPerKmCents: 200,
+    deliveryMaxKm: 50,
+  }).where(eq(stores.id, storeId))
   const [addr] = await testDb.insert(customerAddresses).values({ userId: customerId, addressText: 'Rua Nova 99', reference: 'ap 3', lat: -23.44, lng: -46.55 }).returning()
   addressId = addr!.id
 })
@@ -81,18 +88,31 @@ describe('createAddressChangeGroup', () => {
 describe('driverDecideAddressChange', () => {
   it('accept freezes the new address and never decreases pay', async () => {
     const t = await assignedTask('ACTIVE', 'IN_ROUTE', 500)
-    // newPay lower than current must not lower the frozen pay.
-    const { proposalIds } = await createAddressChangeGroup(testDb, { orderId, customerUserId: customerId, addressId, newPayCents: 300, now: new Date() })
+    await testDb.update(stores).set({
+      deliveryFeeMode: 'FIXED',
+      deliveryFixedFeeCents: 300,
+    }).where(eq(stores.id, storeId))
+    const { proposalIds } = await createAddressChangeGroup(testDb, { orderId, customerUserId: customerId, addressId, now: new Date() })
     await driverDecideAddressChange(testDb, { proposalId: proposalIds[0]!, driverUserId: driverId, accept: true, now: new Date() })
     expect(await taskDest(t.taskId)).toBe('Rua Nova 99')
     expect(await pay(t.assignmentId, t.taskId)).toBe(500) // never decreased
   })
 
-  it('accept raises pay when the new leg pays more', async () => {
+  it('derives any increased Driver pay from Store distance pricing, never from caller input', async () => {
     const t = await assignedTask('ACTIVE', 'IN_ROUTE', 500)
-    const { proposalIds } = await createAddressChangeGroup(testDb, { orderId, customerUserId: customerId, addressId, newPayCents: 900, now: new Date() })
+    await testDb.update(stores).set({ deliveryPerKmCents: 1_000 }).where(eq(stores.id, storeId))
+    const { proposalIds } = await createAddressChangeGroup(testDb, { orderId, customerUserId: customerId, addressId, now: new Date() })
     await driverDecideAddressChange(testDb, { proposalId: proposalIds[0]!, driverUserId: driverId, accept: true, now: new Date() })
-    expect(await pay(t.assignmentId, t.taskId)).toBe(900)
+    expect(await pay(t.assignmentId, t.taskId)).toBeGreaterThan(500)
+  })
+
+  it('rejects an address outside Store serviceability before creating a proposal', async () => {
+    await assignedTask('ACTIVE', 'IN_ROUTE', 500)
+    await testDb.update(stores).set({ deliveryMaxKm: 1 }).where(eq(stores.id, storeId))
+    await expect(createAddressChangeGroup(testDb, {
+      orderId, customerUserId: customerId, addressId, now: new Date(),
+    })).rejects.toThrow(/raio|atendid|servi/i)
+    expect(await testDb.select().from(fulfillmentAddressChangeTasks)).toHaveLength(0)
   })
 
   it('pre-custody refusal releases + re-dispatches to the new address', async () => {
@@ -104,13 +124,47 @@ describe('driverDecideAddressChange', () => {
     expect(await taskDest(t.taskId)).toBe('Rua Nova 99')
   })
 
-  it('post-custody refusal forces a zero-pay return', async () => {
+  it('post-custody refusal opens the frozen standard paid return', async () => {
     const t = await assignedTask('ACTIVE', 'IN_ROUTE', 500)
     const { proposalIds } = await createAddressChangeGroup(testDb, { orderId, customerUserId: customerId, addressId, now: new Date() })
     await driverDecideAddressChange(testDb, { proposalId: proposalIds[0]!, driverUserId: driverId, accept: false, now: new Date() })
     expect(await taskStatus(t.taskId)).toBe('AWAITING_RETURN')
     const [ret] = await testDb.select().from(returnObligations).where(eq(returnObligations.taskId, t.taskId))
-    expect(ret!.totalPayCents).toBe(0)
+    expect(ret!.totalPayCents).toBeGreaterThan(0)
+  })
+
+  it('schedules a bounded Driver response deadline for every assigned proposal', async () => {
+    await assignedTask('ACTIVE', 'IN_ROUTE', 500)
+    const { proposalIds } = await createAddressChangeGroup(testDb, {
+      orderId, customerUserId: customerId, addressId, now: new Date(), appEnv: 'local',
+    })
+    const [proposal] = await testDb.select().from(fulfillmentAddressChangeTasks)
+      .where(eq(fulfillmentAddressChangeTasks.id, proposalIds[0]!))
+    expect(proposal!.deadlineId).not.toBeNull()
+    const [deadline] = await testDb.select().from(workflowDeadlines)
+      .where(eq(workflowDeadlines.id, proposal!.deadlineId!))
+    expect(deadline!.handlerKind).toBe('ADDRESS_CHANGE_RESPONSE')
+  })
+
+  it('times out through the leased deadline runner and never accepts by silence', async () => {
+    const openedAt = new Date('2026-07-26T12:00:00.000Z')
+    await testDb.update(orders).set({
+      lateCancellationEligibleAt: new Date(openedAt.getTime() - 60_000),
+    }).where(eq(orders.id, orderId))
+    const t = await assignedTask('ACTIVE', 'IN_ROUTE', 500)
+    const { proposalIds } = await createAddressChangeGroup(testDb, {
+      orderId, customerUserId: customerId, addressId, now: openedAt, appEnv: 'local',
+    })
+    const summary = await runWorkflowDeadlines(
+      testDb,
+      new Date(openedAt.getTime() + 3 * 60_000),
+      { leaseOwner: 'address-worker', limit: 10, leaseMs: 30_000 },
+    )
+    expect(summary).toMatchObject({ claimed: 1, completed: 1 })
+    const [proposal] = await testDb.select().from(fulfillmentAddressChangeTasks)
+      .where(eq(fulfillmentAddressChangeTasks.id, proposalIds[0]!))
+    expect(proposal!.status).toBe('TIMED_OUT')
+    expect(await taskStatus(t.taskId)).toBe('AWAITING_RETURN')
   })
 
   it('rejects acceptance on a stale generation', async () => {

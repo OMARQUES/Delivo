@@ -1,21 +1,20 @@
-import { and, eq, isNull } from 'drizzle-orm'
-import type { AppEnv, LocationSample } from '@delivery/shared'
+import { eq } from 'drizzle-orm'
+import type { AppEnv } from '@delivery/shared'
 import type { Db, DbTransaction } from '../db/client'
 import {
-  deliveryAssignments,
-  deliveryJobTasks,
-  deliveryJobs,
   fulfillmentIncidents,
-  fulfillmentTasks,
   incidentDeliveryAttempts,
   incidentSafetyReports,
 } from '../db/schema'
 import { IncidentError } from './incident.service'
 import { closeFulfillmentIncident, openFulfillmentIncident } from './fulfillment-incident.service'
-import { assertProofAccepted, evaluateLocationProof, persistLocationProof } from './incident-location.service'
 import { scheduleDeadline, cancelDeadline } from './workflow-deadline.service'
-import { openTaskReturn } from './fulfillment-generation.service'
-import { closeAssignment } from './delivery-assignment.service'
+import {
+  hasAcceptedTaskDestinationArrival,
+  lockTaskGeneration,
+  openTaskReturn,
+  placeTaskAwaitingResolution,
+} from './fulfillment-generation.service'
 import { getPlatformSettings, resolveIncidentSettings } from './platform-settings.service'
 import type { FulfillmentCommandActor } from './fulfillment-command.service'
 
@@ -28,31 +27,6 @@ import type { FulfillmentCommandActor } from './fulfillment-command.service'
  * the goods when in custody, and never auto-retries — ADMIN decides. The order only ends after
  * a definitive outcome (return settlement + projection), never here.
  */
-
-type Generation = { jobId: string; assignmentId: string; driverUserId: string }
-
-async function activeGenerationForTask(tx: DbTransaction, taskId: string): Promise<Generation | null> {
-  const [m] = await tx.select({ jobId: deliveryJobTasks.jobId }).from(deliveryJobTasks)
-    .where(and(eq(deliveryJobTasks.taskId, taskId), isNull(deliveryJobTasks.endedAt))).limit(1)
-  if (!m) return null
-  const [a] = await tx.select({ id: deliveryAssignments.id, driverUserId: deliveryAssignments.driverUserId })
-    .from(deliveryAssignments).where(and(eq(deliveryAssignments.jobId, m.jobId), eq(deliveryAssignments.status, 'ACTIVE'))).limit(1)
-  if (!a) return null
-  return { jobId: m.jobId, assignmentId: a.id, driverUserId: a.driverUserId }
-}
-
-async function requireArrival(
-  tx: DbTransaction,
-  input: { task: typeof fulfillmentTasks.$inferSelect; driverUserId: string; location: LocationSample; requestKey: string; now: Date; enforced: boolean },
-) {
-  const target = input.task.destLat != null && input.task.destLng != null ? { lat: input.task.destLat, lng: input.task.destLng } : null
-  const evaluation = evaluateLocationProof({ sample: input.location, target, now: input.now, enforced: input.enforced })
-  assertProofAccepted(evaluation, input.enforced)
-  await persistLocationProof(tx, {
-    purpose: 'CUSTOMER_ARRIVAL', actorUserId: input.driverUserId, orderId: input.task.orderId,
-    sample: input.location, target, targetRef: `TASK:${input.task.id}`, requestKey: input.requestKey, evaluation,
-  })
-}
 
 async function settleAttemptFail(
   tx: DbTransaction,
@@ -81,22 +55,32 @@ export type ReportDeliveryAttemptInput = {
   taskId: string
   driverUserId: string
   reason: 'CUSTOMER_UNAVAILABLE' | 'WRONG_ADDRESS' | 'REFUSED_PAYMENT'
-  location: LocationSample
   requestKey: string
   now: Date
   appEnv?: AppEnv
-  enforced?: boolean
 }
 
 export async function reportDeliveryAttempt(db: Db, input: ReportDeliveryAttemptInput): Promise<{ incidentId: string; outcome: 'CONTACT_WINDOW' | 'FAILED' }> {
   return db.transaction(async (tx) => {
-    const [task] = await tx.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, input.taskId)).for('update')
-    if (!task) throw new IncidentError('INCIDENT_NOT_FOUND', 'Entrega não encontrada', 404)
+    const generation = await lockTaskGeneration(tx, input.taskId)
+    const { task } = generation
     if (task.status !== 'ACTIVE') throw new IncidentError('INCIDENT_NOT_ALLOWED', 'A entrega não está em rota', 409)
-    const gen = await activeGenerationForTask(tx, input.taskId)
-    if (!gen || gen.driverUserId !== input.driverUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Entrega não encontrada', 404)
+    if (!generation.job || !generation.assignment || generation.assignment.driverUserId !== input.driverUserId) {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Entrega não encontrada', 404)
+    }
+    const gen = {
+      jobId: generation.job.id,
+      assignmentId: generation.assignment.id,
+      driverUserId: generation.assignment.driverUserId,
+    }
 
-    await requireArrival(tx, { task, driverUserId: input.driverUserId, location: input.location, requestKey: input.requestKey, now: input.now, enforced: input.enforced ?? true })
+    if (!await hasAcceptedTaskDestinationArrival(tx, {
+      taskId: task.id,
+      assignmentId: gen.assignmentId,
+      driverUserId: input.driverUserId,
+    })) {
+      throw new IncidentError('LOCATION_REQUIRED', 'Registre a chegada ao destino antes da tentativa', 409)
+    }
 
     const { incident } = await openFulfillmentIncident(tx, {
       orderId: task.orderId, storeId: task.storeId, customerId: task.customerId,
@@ -150,13 +134,32 @@ export async function failDeliveryAttempt(
   },
 ): Promise<void> {
   return db.transaction(async (tx) => {
+    const [candidate] = await tx.select().from(fulfillmentIncidents)
+      .where(eq(fulfillmentIncidents.id, input.incidentId)).limit(1)
+    if (!candidate || candidate.family !== 'DELIVERY_ATTEMPT') {
+      throw new IncidentError('INCIDENT_NOT_FOUND', 'Tentativa não encontrada', 404)
+    }
+    const generation = candidate.affectedTaskId
+      ? await lockTaskGeneration(tx, candidate.affectedTaskId)
+      : null
     const [incident] = await tx.select().from(fulfillmentIncidents).where(eq(fulfillmentIncidents.id, input.incidentId)).for('update')
     if (!incident || incident.family !== 'DELIVERY_ATTEMPT') throw new IncidentError('INCIDENT_NOT_FOUND', 'Tentativa não encontrada', 404)
     if (input.actor.kind === 'USER' && incident.originUserId !== input.actor.userId) {
       throw new IncidentError('INCIDENT_NOT_FOUND', 'Tentativa não encontrada', 404)
     }
-    if (incident.closedAt) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Tentativa já resolvida', 409)
+    if (incident.closedAt) {
+      if (input.actor.kind === 'SYSTEM_DEADLINE') return
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'Tentativa já resolvida', 409)
+    }
     if (!incident.affectedTaskId || !incident.affectedAssignmentId) throw new IncidentError('INCIDENT_STATE_CHANGED', 'Tentativa incompleta', 409)
+    if (
+      !generation
+      || generation.task.id !== incident.affectedTaskId
+      || generation.task.status !== 'ACTIVE'
+      || generation.assignment?.id !== incident.affectedAssignmentId
+    ) {
+      throw new IncidentError('INCIDENT_STATE_CHANGED', 'A geração da tentativa mudou', 409)
+    }
     if (input.actor.kind === 'SYSTEM_DEADLINE') {
       const [attempt] = await tx.select({ deadlineId: incidentDeliveryAttempts.contactDeadlineId })
         .from(incidentDeliveryAttempts)
@@ -183,10 +186,16 @@ export async function failDeliveryAttempt(
  */
 export async function reportUnsafeDelivery(db: Db, input: { taskId: string; driverUserId: string; note: string; requestKey: string; now: Date }): Promise<{ incidentId: string }> {
   return db.transaction(async (tx) => {
-    const [task] = await tx.select().from(fulfillmentTasks).where(eq(fulfillmentTasks.id, input.taskId)).for('update')
-    if (!task) throw new IncidentError('INCIDENT_NOT_FOUND', 'Entrega não encontrada', 404)
-    const gen = await activeGenerationForTask(tx, input.taskId)
-    if (!gen || gen.driverUserId !== input.driverUserId) throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Entrega não encontrada', 404)
+    const generation = await lockTaskGeneration(tx, input.taskId)
+    const { task } = generation
+    if (!generation.job || !generation.assignment || generation.assignment.driverUserId !== input.driverUserId) {
+      throw new IncidentError('INCIDENT_NOT_ALLOWED', 'Entrega não encontrada', 404)
+    }
+    const gen = {
+      jobId: generation.job.id,
+      assignmentId: generation.assignment.id,
+      driverUserId: generation.assignment.driverUserId,
+    }
 
     const { incident } = await openFulfillmentIncident(tx, {
       orderId: task.orderId, storeId: task.storeId, customerId: task.customerId,
@@ -207,8 +216,13 @@ export async function reportUnsafeDelivery(db: Db, input: { taskId: string; driv
       })
       return { incidentId: incident.id }
     }
-    await closeAssignment(tx, gen.assignmentId, 'FAILED', 'UNSAFE_DELIVERY')
-    await tx.update(deliveryJobs).set({ status: 'FAILED', closedAt: input.now }).where(and(eq(deliveryJobs.id, gen.jobId), eq(deliveryJobs.status, 'IN_ROUTE')))
+    await placeTaskAwaitingResolution(tx, {
+      taskId: input.taskId,
+      assignmentId: gen.assignmentId,
+      actor: { kind: 'USER', role: 'DRIVER', userId: input.driverUserId },
+      reason: 'UNSAFE_DELIVERY',
+      now: input.now,
+    })
     // No auto-retry; the SAFETY incident stays open for ADMIN.
     return { incidentId: incident.id }
   })
