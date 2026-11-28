@@ -88,6 +88,41 @@ describe('security baseline', () => {
     }, env)
     expect(missingType.status).toBe(415)
   })
+
+  it('lets only canonical raw-upload requests reach route authorization', async () => {
+    const canonicalUploads = [
+      ['PUT', '/store/me/logo'],
+      ['PUT', '/store/me/products/product-id/photo'],
+      ['PUT', '/driver/orders/order-id/return-photo'],
+      ['POST', '/orders/order-id/incidents/incident-id/evidence'],
+      ['POST', '/driver/orders/order-id/incidents/damage'],
+      ['POST', '/driver/orders/order-id/incidents/incident-id/evidence'],
+    ] as const
+
+    for (const [method, path] of canonicalUploads) {
+      const res = await app.request(path, {
+        method,
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: new Uint8Array([0xff, 0xd8, 0xff]),
+      }, env)
+      expect(res.status, `${method} ${path}`).toBe(401)
+    }
+
+    const nearMisses = [
+      ['POST', '/store/me/logo'],
+      ['POST', '/driver/orders/order-id/incidents/damage/extra'],
+      ['POST', '/driver/orders/order-id/incidents/cannot-continue'],
+      ['PUT', '/orders/order-id/incidents/incident-id/evidence'],
+    ] as const
+    for (const [method, path] of nearMisses) {
+      const res = await app.request(path, {
+        method,
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: new Uint8Array([0xff, 0xd8, 0xff]),
+      }, env)
+      expect(res.status, `${method} ${path}`).toBe(415)
+    }
+  })
 })
 
 describe('GET /health/db', () => {
@@ -149,6 +184,42 @@ describe('cors allowlist', () => {
     expect(res.headers.get('access-control-allow-headers')).toContain('Authorization')
   })
 
+  it('allows the bounded private incident-note header in configured-origin preflight', async () => {
+    const res = await app.request('/driver/orders/order-id/incidents/damage', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://localhost:5174',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Authorization, Content-Type, X-Incident-Note',
+      },
+    }, env)
+
+    expect(res.status).toBe(204)
+    expect(res.headers.get('access-control-allow-origin')).toBe('http://localhost:5174')
+    expect(res.headers.get('access-control-allow-headers')).toContain('X-Incident-Note')
+  })
+
+  it('preserves configured-origin CORS on early global 413 and baseline 415 errors', async () => {
+    const headers = { Origin: 'http://localhost:5174', 'Content-Type': 'application/octet-stream' }
+    const oversized = await app.request('/health', {
+      method: 'POST',
+      headers,
+      body: new Uint8Array(6 * 1024 * 1024 + 1),
+    }, env)
+    expect(oversized.status).toBe(413)
+    expect(oversized.headers.get('access-control-allow-origin')).toBe('http://localhost:5174')
+    expect(oversized.headers.get('access-control-allow-credentials')).toBe('true')
+
+    const unsupported = await app.request('/auth/login', {
+      method: 'POST',
+      headers: { Origin: 'http://localhost:5174', 'Content-Type': 'text/plain' },
+      body: '{}',
+    }, env)
+    expect(unsupported.status).toBe(415)
+    expect(unsupported.headers.get('access-control-allow-origin')).toBe('http://localhost:5174')
+    expect(unsupported.headers.get('access-control-allow-credentials')).toBe('true')
+  })
+
   it('does not echo unknown origins', async () => {
     const res = await app.request('/health', { headers: { Origin: 'https://evil.example' } }, env)
     expect(res.headers.get('access-control-allow-origin')).toBeNull()
@@ -159,6 +230,17 @@ describe('cors allowlist', () => {
       headers: { Origin: 'https://evil.example' },
     }, env)
 
+    expect(res.headers.get('access-control-allow-origin')).toBeNull()
+  })
+
+  it('does not add CORS authorization to early errors from an unknown origin', async () => {
+    const res = await app.request('/auth/login', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'text/plain' },
+      body: '{}',
+    }, env)
+
+    expect(res.status).toBe(415)
     expect(res.headers.get('access-control-allow-origin')).toBeNull()
   })
 })

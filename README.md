@@ -93,6 +93,8 @@ Backend usa `MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET` e `PUBLIC_API_URL` em `apps/a
 
 ## Specs e planos
 
+- [Catálogo de funcionalidades para leitura não técnica](docs/catalogo-de-funcionalidades.md)
+- [Catálogo de funcionalidades em Word, organizado com bullet points](docs/catalogo-de-funcionalidades.docx)
 - Requisitos funcionais: `docs/superpowers/specs/2026-07-06-requisitos-funcionais-design.md`
 - Plano de fundação: `docs/superpowers/plans/2026-07-06-fundacao-projeto.md`
 - Runbook de identidade/Resend: `docs/security/runbooks/sec-03a-resend-identity.md`

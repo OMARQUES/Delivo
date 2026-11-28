@@ -72,7 +72,7 @@
         { "binding": "EVIDENCE_BUCKET", "bucket_name": "delivo-private-evidence-staging" }
       ],
       "hyperdrive": [
-        { "binding": "HYPERDRIVE", "id": "ee44ff9aa75d4b57826982d04a569c1d" }
+        { "binding": "HYPERDRIVE", "id": "3012c3c1f7dc42b792f6cfc412f41116" }
       ]
     }
   }

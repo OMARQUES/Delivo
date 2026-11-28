@@ -12,6 +12,7 @@
     "dev:cron": "pnpm --filter @delivery/api dev:cron",
     "dev:web": "pnpm --filter @delivery/web dev",
     "dev:driver": "pnpm --filter @delivery/driver dev",
+    "docs:feature-catalog:docx": "node scripts/generate-feature-catalog-docx.mjs",
     "build": "pnpm -r build",
     "test": "pnpm -r --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",

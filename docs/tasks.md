@@ -109,7 +109,7 @@ separate review gates and commits.
 
 ### ORD-CAN-01 — Unified cancellation policy and deadlines
 
-**Status:** `DONE`
+**Status:** `SUPERSEDED`
 **Implementation branch:** `feat/order-cancellation-returns`
 **Priority:** P0 before broader staging/payment use
 **Detailed spec:**
@@ -1577,7 +1577,7 @@ smoke.
 
 ### EMAIL-PROD-01 — Production sender and STORE activation
 
-**Status:** `BLOCKED`
+**Status:** `DONE`
 **Priority:** P0 before public staging/production
 **Blocker:** owned domain and DNS.
 
@@ -1923,6 +1923,269 @@ Automated comparison found zero canonical task IDs absent from either Markdown o
 DOCX. The generator passed `node --check` and focused ESLint; the README links both
 editions and `git diff --check` passed. No runtime, provider, database, deployment,
 credential, or user-owned ignored environment state changed.
+
+### DOC-FLOW-01 — Complete functional application lifecycle flowchart
+
+**Status:** `SUPERSEDED`
+**Priority:** P0 before implementing the approved `OPS-EXCEPTIONS-01`
+fulfillment unification.
+
+**Objective:** provide one comprehensive Draw.io canvas that lets product,
+operations, and testing follow every implemented user-visible lifecycle across
+Customer, Store, Driver, and ADMIN, while representing the approved unified
+post-`OPS-EXCEPTIONS-01` fulfillment behavior as the product target.
+
+**Scope:** one navigable functional canvas covering account access, Store
+discovery, catalog/cart/checkout, payment choices and visible results, Store
+operation, order preparation/amendment/cancellation, dispatch, own Drivers,
+shifts/vacancies, batches, unified collection/delivery/handoff, returns,
+item claims, proactive correction, delayed address change, delivery-attempt
+incidents, rescue/cargo transfer, damage/safety, communications/support,
+notifications, finance views, and ADMIN operations. Include every material actor
+decision, retry/timeout outcome visible to an actor, terminal outcome, and
+cross-flow continuation. Exclude provider-internal payment processing, webhook
+mechanics, cron/background processing, deployment, infrastructure, and
+speculative future backlog.
+
+**Dependencies:** current Web/Driver views and routers, API routes and shared
+state taxonomies, `DOC-FEATURE-CATALOG-01`, `ORDER-HANDOFF-02`,
+`ORD-CAN-01`, `DSP-RET-01`, `FLOW-COMMS-01`, and the approved
+`OPS-EXCEPTIONS-01` unification decisions.
+
+**Governing decisions:** use one large canvas rather than multiple pages; arrange
+it as independent top-down narrative trees by functional domain, without
+permanent actor columns; identify the responsible actor with a colored badge on
+each card; use plain-language labels, simple process/decision/terminal
+primitives, generous vertical spacing, and named continuation portals instead
+of long cross-domain connectors; route connectors through empty corridors and
+never across cards; identify paths with stable scenario IDs; show the final
+unified fulfillment model rather than reproducing corrective and rescue backend
+copies; distinguish current reusable behavior, required OPS adaptation, current
+duplication to remove, and missing/gap behavior without exposing infrastructure
+mechanics.
+
+**Acceptance criteria:**
+
+- [x] The root `Fluxograma.drawio` opens as valid uncompressed Draw.io XML and
+      contains a single functional canvas.
+- [x] Customer, Store, Driver, ADMIN, and System-visible outcomes are covered
+      with no duplicated actor lifecycle for normal, corrective, or rescue
+      delivery.
+- [x] Every implemented functional area in the approved scope maps to at least
+      one labeled node or branch, and all OPS incident types and approved target
+      decisions are represented.
+- [x] Branches include success, refusal, timeout, retry/reassignment, return,
+      cancellation/refund, dispute/support, and authoritative terminal results
+      where applicable.
+- [x] Scenario IDs and an in-canvas coverage/gap legend make the diagram usable
+      as a manual-test oracle and refactoring checklist.
+- [x] Non-technical readers can follow each domain top-to-bottom without learning
+      swimlanes; actor changes are visible on cards and remote continuations use
+      named portals.
+- [x] XML integrity, unique cell IDs, valid edge references, content-coverage,
+      node-overlap, edge/card-intersection, deterministic-generation assertions,
+      render/export inspection, and `git diff --check` pass.
+
+**Verification evidence (2026-07-24):** `Fluxograma.drawio` was generated as one
+uncompressed Draw.io canvas with 13 functional bands, six permanent actor/result
+lanes, 284 labeled elements, 228 directed connections, and 276 unique scenario
+IDs. The diagram covers Customer, Store, Driver, ADMIN, visible system outcomes,
+and a dedicated coverage/gap lane; it represents correction as an ordinary
+`FulfillmentTask` and rescue as a successor `DeliveryJob` with Driver pickup,
+then rejoins the common collection/delivery/handoff lifecycle. Six current OPS
+duplications, one communication adaptation gap, four governing invariants, and
+one expressly forbidden-path group are called out in-canvas.
+`node --check scripts/generate-functional-flowchart.mjs` passed; the generator's
+content, unique-ID, edge-reference, bounds, and pairwise-overlap assertions
+passed; `xmllint --noout Fluxograma.drawio` passed; XPath confirmed exactly one
+`diagram`; and the independent SVG layout preview rendered through
+`rsvg-convert` at 1180×3725 and was visually inspected across the complete
+canvas. `git diff --check` passed for the ledger, design note, generator, and
+Draw.io artifact. No product code, database, provider, deployment, credential,
+or user-owned backup/environment file changed.
+**Readability revision (2026-07-24):** reopened after user review found the
+initial 13 px body text and low-zoom contrast impractical. Approved correction:
+18 px body text, 15 px edge labels, 22 px headers, near-black text, stronger
+borders, lighter fills, and 135% proportional geometry while preserving the
+single-canvas structure, scenario IDs, branches, and functional meaning.
+The regenerated canvas is 6372×20115 diagram units. Generator assertions again
+confirmed unique IDs, valid edge references, bounds, content coverage, and zero
+node overlaps. XML parsing passed, and native-scale rendered crops of the AUTH
+and unified FUL sections were inspected for readable body text, headings,
+contrast, wrapping, and separation. The scenario/node/edge counts remained
+unchanged, proving the revision did not add, remove, or merge functional paths.
+**Narrative-tree revision (2026-07-24):** reopened after user review found that
+permanent actor columns made branches unnatural and caused dense connectors to
+cross cards. Approved redesign removes swimlanes, grows each functional domain
+as an independent top-down tree, places the actor on every card, uses portals
+between distant domains, reserves empty connector corridors, and adds automated
+edge/card-intersection validation.
+**Narrative-tree completion evidence (2026-07-24):** regenerated the single
+canvas as 14 stacked panels (guide plus 13 functional domains), 325 visible
+cards, 228 directed connections, 35 named continuation portals, and all 276
+original unique scenario IDs. Canvas geometry is 6400×51036 units. Actor identity
+is carried by colored card badges; no swimlane/lane-header marker remains.
+Generator assertions reported zero node overlaps and zero connector/card
+intersections. `node --check` and focused ESLint passed; two consecutive
+generations produced identical SHA-256 hashes; `xmllint --noout` passed; XPath
+confirmed one `diagram`; independent XML inspection found 582 unique cell IDs,
+228 edges with valid source/target references, and 276 unique source scenarios.
+Full-canvas, guide, unified-fulfillment, and incident previews were rendered;
+native-scale fulfillment and incident crops confirmed readable 18 px body text,
+actor badges, decision labels, portal labels, and connector clearance.
+`git diff --check` passed for the ledger and all flowchart artifacts. No product
+code, database, provider, deployment, credential, backup, or environment file
+was changed by this revision.
+
+**Superseded by:** `DOC-ORDER-FLOW-01`. User review found that an
+application-wide catalog remained too broad to follow as an operational
+lifecycle. The replacement deliberately narrows the root artifact to the
+human-visible order journey.
+
+### DOC-ORDER-FLOW-01 — Human order lifecycle flowchart
+
+**Status:** `DONE`
+**Priority:** P0 before implementing the approved `OPS-EXCEPTIONS-01`
+fulfillment unification.
+
+**Objective:** replace the application-wide root flowchart with one
+non-technical, left-to-right order lifecycle that a person can simulate from
+opening a Store through every final delivery, cancellation, refund, correction,
+return, support, and ADMIN resolution outcome.
+
+**Scope:** one unframed Draw.io canvas covering only actions and choices humans
+can make in Customer, Store, Driver, and ADMIN interfaces: Store browsing,
+catalog/cart, checkout and visible payment outcomes, Store acceptance and
+preparation, amendment/cancellation, Customer pickup, dispatch choices visible
+to Store/Driver, Driver offer/arrival/collection/delivery, handoff confirmation,
+attempt problems, late address change, interruption/rescue, damage/safety,
+communications/support, post-delivery claims, correction/re-delivery, returns,
+refunds, disputes, and final resolution. Visible states may appear as compact
+labels. Exclude account administration, generic Store setup, shifts/vacancies,
+catalog administration, standalone finance screens, infrastructure, automated
+processing, provider mechanics, backend entity names, refactoring notes, gaps,
+and audit commentary.
+
+**Dependencies:** `DOC-FLOW-01` as coverage history,
+`OPS-EXCEPTIONS-01`, `ORDER-HANDOFF-02`, `ORD-CAN-01`, `DSP-RET-01`,
+`FLOW-COMMS-01`, and current Customer/Store/Driver/ADMIN UI routes and actions.
+
+**Governing decisions:** use a single horizontal order spine; grow branches
+above or below at the stage where a human choice occurs; identify actors by card
+color without actor columns; use no background panels; show no technical model
+names; keep only UI-visible actions, decisions, states, and outcomes; reconnect
+re-delivery to ordinary Store collection/delivery; treat rescue as a different
+pickup source followed by ordinary delivery; use short named continuations when
+a direct connector would become distant or cross another card.
+
+**Acceptance criteria:**
+
+- [x] `Fluxograma.drawio` contains one uncompressed canvas and no background
+      panels, swimlanes, permanent actor columns, or technical/audit notes.
+- [x] A reader can follow the ordinary order path left-to-right from opening a
+      Store through a final fulfilled result.
+- [x] Every human-visible Customer, Store, Driver, and ADMIN branch affecting an
+      order is represented at its lifecycle stage, including all terminal
+      outcomes and retry/rejoin points.
+- [x] Re-delivery and rescue reuse the ordinary collection/delivery path rather
+      than copying a second delivery lifecycle.
+- [x] Actor colors, plain-language labels, readable text, and explicit terminal
+      outcomes make the canvas usable without technical knowledge.
+- [x] XML integrity, unique IDs, valid edge references, required functional
+      coverage, deterministic generation, zero node overlap, zero
+      connector/card intersection, rendered inspection, and focused
+      `git diff --check` pass.
+
+**Verification evidence (2026-07-24):** generated one uncompressed 39,200 ×
+10,600 Draw.io canvas with 222 visible nodes and 196 directed connections.
+Generator assertions reported zero node overlaps and zero connector/card
+intersections. The independent validator confirmed 420 unique cells, one
+diagram, 196 valid edge references, 30 required human-flow labels, eight absent
+technical/audit terms, and no background/lane marker. `node --check` passed for
+both scripts; focused ESLint passed; two consecutive Draw.io and SVG generations
+were byte-identical; the final Draw.io SHA-256 was
+`cfc37eac394b1e3e54d8ac18302cfd37f421b65b9efdf36599bdc5f867e0f623`;
+and `xmllint --noout Fluxograma.drawio` passed. A full-width render plus
+native-scale purchase, rescue/return, avaria/safety, and post-sale crops were
+inspected for legibility, actor changes, decision branches, and connector
+clearance. The avaria path explicitly keeps the Customer in `Em andamento` only
+for Reentrega, exposes only a useful Customer state, and returns Reentrega to
+ordinary Store preparation; rescue rejoins the ordinary route after transfer.
+Focused whitespace checks passed. No product code, database, provider,
+deployment, credential, user-owned backup, or environment file changed.
+
+### DOC-ORDER-FLOW-VERTICAL-01 — Vertical order lifecycle tab
+
+**Status:** `DONE`
+**Priority:** P0 documentation/usability follow-up to `DOC-ORDER-FLOW-01`.
+
+**Objective:** preserve the approved horizontal order lifecycle and add a second
+Draw.io tab containing the complete same functional graph with top-to-bottom
+progression, so non-technical readers can identify the beginning immediately and
+follow decisions as a descending tree.
+
+**Scope:** extend `Fluxograma.drawio` with one vertical tab. Keep every
+human-visible Customer, Store, Driver, and ADMIN action, state, decision,
+terminal result, branch, and continuation already present in the horizontal tab.
+Place `Abre uma Loja` alone and centered on the highest functional row; place the
+ordinary path down the center; open alternatives to the left or right while
+continuing downward. Keep actor colors, text sizes, plain-language labels,
+re-delivery/preparation reuse, rescue/ordinary-route reuse, and avaria Customer
+visibility rules. Do not change product code or the horizontal tab.
+
+**Dependencies:** completed `DOC-ORDER-FLOW-01`,
+`scripts/generate-functional-flowchart.mjs`,
+`scripts/validate-functional-flowchart.mjs`, and the approved decisions recorded
+in `docs/superpowers/specs/2026-07-24-human-order-lifecycle-flowchart-design.md`.
+
+**Governing decisions:** both tabs are rendered from one semantic graph; the
+vertical tab is a layout projection, not a copied functional definition.
+Horizontal geometry and content remain byte-equivalent at the diagram-model
+level. The vertical start is the highest functional node and is centered on the
+canvas. Actor legend and guidance must not appear above it. See
+`docs/superpowers/specs/2026-07-24-vertical-order-lifecycle-tab-design.md`.
+
+**Acceptance criteria:**
+
+- [x] `Fluxograma.drawio` contains exactly two tabs: the existing horizontal
+      lifecycle and the new vertical lifecycle.
+- [x] Both tabs contain the same functional node IDs, labels, actor ownership,
+      node kinds, tones, and source/target edge pairs.
+- [x] The horizontal tab retains its existing geometry, routing, labels, and
+      appearance.
+- [x] In the vertical tab, `Abre uma Loja` is alone, centered, and above every
+      other functional node; the ordinary path progresses downward.
+- [x] Vertical branches remain readable, use no actor columns/background
+      panels, and contain no node overlap or connector intersection with
+      unrelated cards.
+- [x] XML, unique IDs, references, two-tab equivalence, deterministic
+      generation, syntax/lint, rendering, and focused whitespace checks pass.
+
+**Verification evidence (2026-07-24):** validator first failed with
+`Expected two Draw.io tabs`, proving the new two-tab gate before implementation.
+Final artifact contains exactly `Ciclo funcional do pedido — horizontal` and
+`Ciclo funcional do pedido — vertical`. Each tab contains the same 222 semantic
+nodes and 196 source/target edge pairs; file-wide totals are 840 unique cells and
+392 valid edge references. Semantic comparison passed for IDs, labels, actors,
+kinds, tones, edge labels, and source/target pairs. Vertical canvas is
+23,000 × 36,700; `Abre uma Loja` is its centered highest functional node and all
+32 ordinary-spine centers descend strictly. Generator assertions reported zero
+node overlaps and zero connector/card intersections.
+
+The horizontal graph-model SHA-256 remained
+`26bbd89cc5b7a8e7a25fb0a44899e4f4a32c9e9a423678f2fdd0e559acd7e1a8`,
+identical to the pre-refactor snapshot. Vertical graph-model SHA-256 is
+`9684cf59af0a4f7d6a332bc807cc8b225a24ec32d3cc7a312b269f66c0d520b0`;
+final Draw.io SHA-256 is
+`0a2524c223e50f2409593256efb1e9c6be26087a9f331af47c57cb102a82041d`.
+Two consecutive generations produced identical Draw.io and horizontal/vertical
+SVG files. Both scripts passed `node --check` and focused ESLint;
+`xmllint --noout Fluxograma.drawio` passed. Full vertical overview and
+native-scale start, ordinary fulfillment, exception, rescue, avaria, return,
+and post-sale areas were inspected for readable text, downward progression,
+actor changes, branches, and connector clearance. Focused whitespace checks
+passed. No product code, database, provider, deployment, credential,
+user-owned backup, or environment file changed.
 
 ---
 
@@ -2763,8 +3026,15 @@ PSP mobile-SDK documentation. Detailed implementation planning remains unauthori
 
 ### OPS-EXCEPTIONS-01 — First-class order and delivery incident flows
 
-**Status:** `PARTIAL`
+**Status:** `IN_PROGRESS`
 **Priority:** P0 before a real multi-role pilot.
+**Unification rewrite (2026-07-24):** the parallel corrective/rescue engines shipped in the
+prior `PARTIAL` state are being replaced by a single fulfillment core
+(`Order → FulfillmentTask → DeliveryJob → DeliveryAssignment → CustodyHandoff/ReturnObligation`).
+Execution plan and locked decisions (additive-first migration, drop-last cleanup; no
+subagents; TDD) live in
+[`docs/superpowers/plans/2026-07-24-ops-exceptions-01-unified-fulfillment-core.md`](superpowers/plans/2026-07-24-ops-exceptions-01-unified-fulfillment-core.md),
+on branch `ops-exceptions-01`. All evidence below is preserved as the pre-rewrite baseline.
 **Implementation state (2026-07-22):** Tasks 1–7 of the executable plan are implemented
 on branch `feat/order-delivery-incidents`. The result includes the incident contracts and
 schema, exact item-claim valuation and Store-funded refund/correction paths, payout holds,
@@ -2824,6 +3094,55 @@ the post-escalation `AWAITING_ADMIN` state remains visible but exposes no Store 
 Regression evidence: Web StoreOrdersView **9/9**, incident projection **6/6**, API
 typecheck; the route regression is still pending a clean test database because this checkout's
 local test database contains the unrelated unmerged SEC-SESSIONS migration 0051.
+**Driver damage-upload smoke defect (2026-07-24):** the latest local API log proves that
+the browser preflight for `POST /driver/orders/:orderId/incidents/damage` succeeds with
+`204`, but the actual `image/*` request is rejected with `415 Unsupported Media Type`
+before the incident route runs. The shared security baseline recognizes legacy logo/photo
+paths but omits the raw incident-evidence paths. Because CORS currently runs after that
+early-return middleware, the allowed local origin receives no CORS response headers and
+the Driver UI masks the actionable `415` as `Failed to fetch`. Corrective scope is to
+define an explicit centralized allowlist for every canonical raw-upload route, keep
+route-specific bounded decoding/normalization/authorization intact, ensure CORS wraps
+early error responses without authorizing unknown origins, and cover the damage upload,
+additional incident evidence, preflight custom note header, and early `413`/`415`
+responses with regression tests. The task remains `PARTIAL`; required evidence is the
+red/green focused API tests, API typecheck/lint, the relevant full package gates, and a
+manual Driver damage-photo smoke with sanitized logs.
+**Authorized corrective plan (2026-07-24):**
+[`docs/superpowers/plans/2026-07-24-driver-damage-upload-cors-correction.md`](superpowers/plans/2026-07-24-driver-damage-upload-cors-correction.md).
+The implementation is complete and also audited the related Driver return,
+interrupted-route, and rescue-transfer surfaces without weakening financial or
+custody invariants. The audit found that the rescue source-unavailable timer started
+at offer acceptance and could authorize the general-pool half-fee without an accepted
+pickup-arrival proof. It now starts only after fresh accepted arrival; the API requires
+that proof for both custody transfer and source-unavailable settlement, while the
+Driver DTO exposes only `arrivalConfirmed` and the UI gates transfer accordingly.
+**Corrective verification evidence (2026-07-24):** red/green security/CORS coverage
+passes **21/21**; cargo recovery/rescue passes **13/13**; the isolated related matrix
+passes **356/356** across 21 files; the complete API gate passes **1532/1532** across
+131 files; and the complete Driver gate passes **63/63** across 14 files. API and
+Driver typechecks, repository lint, Driver production build, and `git diff --check`
+pass. The clean disposable PostgreSQL database received only this checkout's
+migrations and was removed after the gates. No deploy, shared-database reset,
+provider action, credential copy, or production write occurred. A fresh manual
+Driver damage-photo smoke remains required, so `OPS-EXCEPTIONS-01` stays `PARTIAL`.
+**Production-readiness re-audit (2026-07-26):** corrective commits `70c0e1c`
+and `0c9fc6c` fixed the reported direct `READY -> DELIVERED` Driver bypass,
+incident-failure IDOR, pre-acceptance address disclosure, Customer-supplied pay,
+effectful ADMIN outcome labels, and parts of `FULFILLING`/no-show handling.
+`OPS-EXCEPTIONS-AUDIT-02` nevertheless reproduced terminal generation,
+custody, finance, privacy and concurrency failures outside the green suite.
+Confirmed return leaves its job `IN_ROUTE`, assignment `ACTIVE`, membership
+live and Driver unpaid; unsafe reporting before pickup leaves a `READY` task in
+an `ASSIGNED` job with failed assignment and live membership; concurrent final
+task deliveries can leave an empty job `IN_ROUTE`; normal delivery omits Store
+sale/commission and communication retirement; rescue has no production creator
+and can bypass Driver-to-Driver acquisition; refund remains a Store ledger label
+without a payment refund. Cancellation, address refusal, interruption and cargo
+damage still duplicate generation settlement, and the live Store UI calls
+deleted legacy endpoints. The task remains `IN_PROGRESS` and is not eligible
+for merge/deploy. Complete evidence and ordered corrections:
+[`docs/superpowers/evidence/ops-exceptions-01-production-readiness-reaudit.md`](superpowers/evidence/ops-exceptions-01-production-readiness-reaudit.md).
 **Objective:** replace ad-hoc cancellation/support behavior with explicit daily
 operations for customer unavailable, wrong address, missing/wrong/damaged item,
 store delay, Driver no-show, unsafe delivery, reassignment, and required return.
@@ -3142,10 +3461,254 @@ matrix, files, gates, commits, and manual evidence. No product code, schema, dat
 provider, deployment, or runtime behavior was changed; implementation still requires
 an explicit user request.
 
+### OPS-EXCEPTIONS-AUDIT-01 — Independent audit of unified fulfillment core
+
+**Status:** `DONE`
+**Priority:** P0 before merging or deploying `OPS-EXCEPTIONS-01`.
+
+**Objective:** independently verify the complete implementation of the
+`OPS-EXCEPTIONS-01` unified fulfillment core against its approved executable
+plan, with particular attention to security, tenant isolation, authorization,
+state-machine correctness, transactional consistency, idempotency, races,
+custody, financial invariants, privacy, upload handling, deadline execution, and
+the absence of unnecessary parallel backend fulfillment engines.
+
+**Scope:** every commit on branch `ops-exceptions-01` after its merge-base with
+`main`; schema and migrations; domain kernels and projections; actor-specific
+routes and DTOs; Store, Customer, Driver, and ADMIN interfaces; cancellation,
+return, rescue, correction/redelivery, handoff, deadlines, finance integration,
+legacy removal, retained compatibility dependencies, automated tests, migration
+gates, and the Phase 10/11 handoff evidence. Review only: no product-code,
+database, provider, deployment, or production mutation is authorized.
+
+**Dependencies:** `OPS-EXCEPTIONS-01`,
+[`docs/superpowers/plans/2026-07-24-ops-exceptions-01-unified-fulfillment-core.md`](superpowers/plans/2026-07-24-ops-exceptions-01-unified-fulfillment-core.md),
+[`docs/superpowers/ops-exceptions-01-p10-handoff.md`](superpowers/ops-exceptions-01-p10-handoff.md),
+and the pre-rewrite incident plan retained as historical requirements.
+
+**Governing decisions:** findings must be based on independently reproduced
+evidence rather than the prior completion report; severity must reflect concrete
+impact and reachability; suspected defects must be traced through callers,
+transactions, authorization, and tests before reporting; user-owned dirty files
+must remain untouched except for this required ledger registration.
+
+**Acceptance criteria:**
+
+- Every approved phase, invariant, actor surface, and destructive-drop blocker
+  is traced to implementation and tests or reported as a concrete gap.
+- Security review covers authentication, authorization, tenant isolation,
+  capability invalidation, IDOR, validation, privacy, uploads, sensitive
+  observability, replay/idempotency, race behavior, and financial/custody abuse.
+- Unified normal, corrective, rescue, return, and cancellation paths are checked
+  for accidental backend duplication and divergent state transitions.
+- Relevant focused/full gates and clean migration or equivalent reproducible
+  evidence are run independently; failures are preserved with exact commands.
+- Final report ranks findings by severity with exact file/line evidence,
+  impact, reproduction/trigger, and recommended correction, and distinguishes
+  verified defects from residual risks or documentation drift.
+
+**Audit result (2026-07-26):** the audit itself is complete, but
+`OPS-EXCEPTIONS-01` is **not eligible for merge, deployment, or `DONE`**. The
+branch does contain a shared task/job/assignment/custody model, but the production
+orchestration around it is incomplete and permits security-, custody-, finance-,
+privacy-, and lifecycle-breaking outcomes. Phase 10 is also incomplete by its own
+handoff: 13 production files still depend on `order_incidents`,
+`incident_fulfillment_runs`, or `delivery_batches`, and no destructive cutover
+migration exists.
+
+**P0/P1 blockers independently verified:**
+
+- Customer handoff accepts a `READY` Driver task, so the assigned Driver can
+  deliver without Store pickup proof; successful delivery does not complete the
+  job/assignment/membership or write sale, commission, or Driver-pay ledger
+  entries. No production caller exists for either new fulfillment ledger writer,
+  and no production write sets a job to `COMPLETED`
+  (`custody-handoff.service.ts`, `finance.service.ts`).
+- `POST /driver/incidents/:id/fail` omits the authenticated Driver from the
+  command; any authenticated Driver who learns an incident UUID can fail another
+  Driver's attempt and create its return obligation
+  (`routes/driver.ts`, `fulfillment-delivery-attempt.service.ts`).
+- `REFUND_ISSUED` records only a Store ledger debit. It does not validate tender
+  or approved payment, enqueue/reconcile a provider refund, credit the Customer,
+  include option lines/delivery fee where required, or reject cash. This regresses
+  safeguards present in the removed implementation
+  (`fulfillment-item-claim.service.ts`, `cargo-damage.service.ts`,
+  `finance.service.ts`, `fulfillment-task.service.ts`).
+- Rescue successor creation has no production caller. Transfer/source-unavailable
+  routes accept no handoff proof, code, proximity, wait, or deadline; rescue
+  compensation is also contrary to the approved full-leg rule
+  (`rescue.service.ts`, `routes/driver.ts`,
+  `delivery-assignment.service.ts`).
+- New incident location proofs remain linked to neither the new incident nor a
+  retention deadline: the schema still references legacy incidents/runs and
+  closure never fills `closed_at`/`purge_after_at`. Exact coordinates therefore
+  remain indefinitely (`incident-location.service.ts`,
+  `db/schema/incidents.ts`, `fulfillment-incident.service.ts`).
+- Cargo damage immediately changes the only task to `FAILED` and projects the
+  customer order to `NOT_FULFILLED` before Store remedy/return, while leaving its
+  job and assignment active. Replacement then closes the incident as
+  `REDELIVERED` before dispatch or delivery; damage evidence requirements were
+  omitted (`cargo-damage.service.ts`, `routes/driver.ts`).
+- Corrective/remedy tasks are not connected back to incident completion/failure;
+  item correction can remain open forever, cargo replacement reports success
+  immediately, and the Store UI still performs resolution and dispatch as
+  separate writes.
+- Delivery-attempt tender restrictions, customer-contact integration,
+  idempotency, terminal job/assignment cleanup, and delivery-vs-failure locking
+  are incomplete. A concurrent failure can create a return obligation after a
+  successful delivery.
+- Store no-show is available immediately after acceptance with no deadline,
+  Store-arrival proof, or assignment-mode restriction. ADMIN can choose any
+  global outcome for any incident family, but the command only changes the
+  envelope and can falsely assert refunds, returns, or redelivery.
+- Address change trusts Customer-supplied `newPayCents`, has no server quote,
+  Store radius/serviceability validation, response deadline, or robust multi-task
+  redispatch. Customer cancellation still reasons from legacy commercial states
+  and the legacy custody test (`OUT_FOR_DELIVERY`), diverging from unified tasks.
+- The deadline runner implements only `DELIVERY_CONTACT`; effects and deadline
+  completion are not atomic, lease ownership is not checked on completion/failure,
+  and unbounded deadlines can retry forever. Customer chat still resolves only
+  legacy contact windows.
+- Cross-row database coherence is mostly writer-convention, not an enforced
+  invariant: task/order/store/customer, task-item/order-item, job/store/task,
+  assignment/job/task, return/custody/task/assignment, remedy replacement, and
+  incident affected-resource combinations can be inconsistent.
+- Driver opportunities disclose full customer destination addresses before
+  acceptance and do not check Driver availability. Internal incidents are pushed
+  to Customer/Store/Driver audiences; legacy `orders.driver_id` remains a
+  single-value compatibility bridge and cannot represent concurrent task Drivers.
+- Foreground family commands generally replay the incident envelope but then
+  unconditionally insert family rows/proofs, so exact retries often fail instead
+  of replaying. Several mutable commands have no request key.
+- Finance settlement still holds Store proceeds from legacy incidents only;
+  the new proceeds-hold helper is unused. Return confirmation never invokes the
+  new return ledger writer.
+
+**Independent verification evidence (2026-07-26):**
+
+- `pnpm typecheck` — exit 0, all four packages.
+- `pnpm lint` — exit 0.
+- `pnpm build` — exit 0, web and driver production builds.
+- `pnpm test` — exit 0: shared 290, API 1,524, web 159, driver 62.
+- Focused fulfillment suites — 11 files/68 tests passed; several tests encode the
+  defective behavior above, demonstrating missing assertions rather than safety.
+- `pnpm --filter @delivery/api exec tsx
+  scripts/ops-migration-from-zero.ts` — exit 0; migrations applied from zero,
+  rerun no-op, 11 named tables and 3 indexes present, disposable DB dropped.
+- `git diff --check` — exit 0.
+- Static production scans found no `delivery_jobs.status = COMPLETED` write and
+  found the rescue creator plus both fulfillment ledger writers referenced only
+  by their direct unit tests.
+- Disposable-DB probes reproduced: (1) a `READY` task delivered while job stayed
+  `ASSIGNED`, assignment `ACTIVE`, membership open, and ledger count zero;
+  (2) cargo damage projected the order from `FULFILLING` to `NOT_FULFILLED`
+  while job/assignment stayed active; (3) after incident resolution, the accepted
+  exact location remained present with null incident/run/closure/purge fields.
+  All probes used synthetic records and cleaned their disposable test state.
+- `pnpm audit --prod --audit-level high` — exit 1 with one high advisory,
+  `GHSA-r28c-9q8g-f849` in `postcss@8.5.16`. Lockfile comparison proves it was
+  already present at the merge-base and was not introduced by this branch.
+- Review covered all 38 branch commits and 166 changed paths from merge-base
+  `483855f709cc23b4480f8491da7eb6c568145ff5`; relevant product sources matched
+  `HEAD` except a pre-existing user edit in `security-baseline.ts`, which was
+  preserved. User-owned dirty files were not modified by the audit.
+
+### OPS-EXCEPTIONS-AUDIT-02 — Production-readiness re-audit after corrective commits
+
+**Status:** `DONE`
+**Priority:** P0 before merging or deploying `OPS-EXCEPTIONS-01`.
+
+**Objective:** independently re-audit the complete unified fulfillment
+implementation after corrective commits `70c0e1c`, `0c9fc6c`, and `e15fcdf`,
+verifying both the claimed corrections and the end-to-end production readiness
+of every phase against the approved plans.
+
+**Scope:** review every change since `OPS-EXCEPTIONS-AUDIT-01` and re-check the
+full integrated model, migrations, state machines, custody, dispatch, settlement,
+returns, remedies, rescue, cancellation, incidents, deadlines, communications,
+Push, finance/payment effects, actor APIs/UIs, authorization, privacy, uploads,
+idempotency, concurrency, performance, observability, legacy cutover, database
+invariants, tests, and operational gates. Document every required correction,
+including unnecessary hardcodes, duplicated functionality, brittle coupling,
+missing production safeguards, and performance risks. Review/documentation only:
+no product-code, schema, provider, deployment, or production mutation is
+authorized.
+
+**Dependencies:** `OPS-EXCEPTIONS-01`, `OPS-EXCEPTIONS-AUDIT-01`, the approved
+unified-core executable plan, the Phase 10 handoff, and
+`docs/superpowers/evidence/ops-exceptions-01-audit-response.md`.
+
+**Governing decisions:** do not trust prior green-gate or completion claims
+without fresh evidence; distinguish confirmed defects from residual risks and
+intentional open work; trace each issue through its callers, authorization,
+transaction boundaries, database constraints, tests, and user-visible effects;
+assess performance proportionally for the target 5,000–10,000 orders/month; do
+not alter user-owned dirty files except this required ledger documentation and
+the resulting audit evidence.
+
+**Acceptance criteria:**
+
+- Every previous P0/P1 finding is classified as fixed, partially fixed,
+  regressed, or still open with exact code/test evidence.
+- Every plan phase and actor lifecycle is traced end-to-end, including normal,
+  corrective, rescue, return, cancellation, claim/refund, and failure paths.
+- Security covers resource authorization, tenant isolation, custody, financial
+  abuse, replay/idempotency, races, capability revocation, privacy, uploads,
+  sensitive data, and observability.
+- Quality review identifies duplication, hardcodes, dead/unreachable code,
+  transaction/locking defects, weak database invariants, and maintainability or
+  performance risks.
+- Fresh focused/full tests, typecheck, lint, build, migration-from-zero,
+  dependency audit, static scans, and targeted dynamic probes are recorded.
+- A durable report ranks every required correction by severity, impact, root
+  cause, reproduction/reachability, exact file/line, and recommended production
+  correction.
+
+**Audit result (2026-07-26):** the audit is complete; the implementation is not
+production-ready. The corrective commits are a valid partial correction, not a
+completed unified core. The review records 10 P0 correctness/security/custody/
+finance blockers, 14 P1 production/privacy/cutover blockers and five P2
+performance/maintainability groups. The central root cause is duplicated
+generation settlement: normal delivery, return, damage, unsafe handling,
+interruption, address refusal, cancellation and rescue update different subsets
+of task, membership, job, assignment, custody, pay, incident, communication and
+projection state. Full finding evidence and the required correction order are in
+[`docs/superpowers/evidence/ops-exceptions-01-production-readiness-reaudit.md`](superpowers/evidence/ops-exceptions-01-production-readiness-reaudit.md).
+
+**Verification evidence (2026-07-26):**
+
+- focused fulfillment tests passed: 12 files / 81 tests;
+- workspace tests passed: Shared 30 files / 290 tests, API 141 / 1,531, Web
+  33 / 159, Driver 14 / 62;
+- repository typecheck, lint, production build and `git diff --check` passed;
+- migration-from-zero passed, rerun was a no-op, 11 core tables and three
+  invariant indexes were present, and the disposable database was dropped;
+- the staging Wrangler deploy dry-run passed without uploading;
+- production dependency audit failed as expected with one high advisory,
+  `GHSA-r28c-9q8g-f849`, from locked `postcss@8.5.16` (patched in `>=8.5.18`);
+- production caller scans confirmed no caller for the return ledger writer,
+  rescue successor creator or Driver conversation opener, and confirmed that
+  the mounted Store view still invokes deleted endpoints;
+- disposable-database probes reproduced the confirmed-return orphan, unsafe
+  pre-pickup orphan, concurrent last-membership write skew, absent Store
+  commercial settlement, unretired conversations, stranded cargo waiver,
+  post-arrival no-show and terminal-task authorization oracle.
+
+Audit completion means only that every review acceptance criterion is
+documented. It does not authorize implementation, merge, reset, deployment,
+provider action or production use, and it does not change
+`OPS-EXCEPTIONS-01` from `IN_PROGRESS`.
+
 ### OPS-EXCEPTIONS-COR-01 — First-class Driver workflow for corrective deliveries
 
-**Status:** `PARTIAL`
-**Priority:** P0 before `OPS-EXCEPTIONS-01` can be marked `DONE` or corrective delivery
+**Status:** `SUPERSEDED`
+**Superseded by (2026-07-24):** `OPS-EXCEPTIONS-01` unified fulfillment core. Corrective
+deliveries are no longer a separate `CORRECTIVE` run with its own lifecycle/adapters; a
+correction is now a normal `FulfillmentTask` executed through the same dispatch, pickup,
+handoff, return, and finance primitives as any delivery. The objective of this task (make a
+corrective run behave like a normal delivery) is subsumed by that core, so no adapter-based
+extension is pursued. All evidence below is preserved as historical record.
+**Priority (historical):** P0 before `OPS-EXCEPTIONS-01` can be marked `DONE` or corrective delivery
 is used beyond a controlled smoke test.
 **Objective:** make a corrective/re-delivery run behave like a normal Driver delivery
 from the Driver's perspective: offer/acceptance, arrival at Store, pickup proof, route,
@@ -3587,9 +4150,72 @@ is valid. Host-wide `inotify` tuning remains optional defense in depth.
 watches while `.claude/worktrees` contained 159,212 files. Workspace exclusions were
 added without deleting worktrees or changing Vite behavior.
 
+### DEV-POSTGRES-01 — Restore local PostgreSQL service
+
+**Status:** `DONE`
+**Priority:** P0 developer-environment unblocker.
+**Implementation plan:**
+[`2026-07-25-local-postgres-restart-policy.md`](superpowers/plans/2026-07-25-local-postgres-restart-policy.md)
+**Objective:** restore the repository's existing local PostgreSQL 17 Docker Compose
+service without resetting data, changing schema, or touching staging/production.
+**Scope:** inspect the existing `postgres` container and its recent logs; start only
+that Compose service; persist `restart: unless-stopped`; verify container policy,
+PostgreSQL readiness, and a read-only connection to the existing `delivery` database.
+**Dependencies:** host Docker daemon, the repository `docker-compose.yml`, and the
+existing `pgdata` volume.
+**Governing decision (approved 2026-07-25):** preserve the existing named volume and
+database contents; use `restart: unless-stopped` so host/Docker restarts recover the
+service while an intentional manual stop remains respected. Compose may reconcile
+only the PostgreSQL container; do not reset data, run migrations, seed data, or
+mutate any external environment.
+**Acceptance criteria:**
+
+- [x] The existing Compose `postgres` service is running.
+- [x] PostgreSQL reports that it is accepting connections on port 5432.
+- [x] A read-only `select current_database()` against `delivery` succeeds.
+- [x] No database reset, migration, seed, or staging/production action occurs.
+- [x] Rendered Compose configuration and the running container report
+      `restart=unless-stopped`.
+- [x] The existing `delivery_pgdata` volume remains attached after reconciliation.
+
+**Verification evidence (2026-07-24):** before recovery, `docker compose ps -a`
+reported the existing container as `Exited (0)` and its log ended with a clean fast
+shutdown and `database system is shut down`. Starting only the existing `postgres`
+service returned `Started`; fresh verification reported the same seven-day-old
+container `Up` with port 5432 published, `pg_isready` reported `accepting
+connections`, and a read-only transaction returned `delivery` from
+`select current_database()` before rollback. No reset, migration, seed, or remote
+environment action was run.
+
+**Persistent correction evidence (2026-07-25):** after explicit user approval, a
+RED assertion confirmed the rendered Compose configuration did not contain
+`restart: unless-stopped`. The policy was added only to the local `postgres`
+service; the same assertion then passed. Compose reconciled only that service.
+Fresh runtime inspection reported `restart=unless-stopped`, `status=running`, and
+`oom=false`; `delivery_pgdata` remained mounted at PostgreSQL's data directory.
+`pg_isready` reported accepting connections, and a read-only transaction returned
+database `delivery` on PostgreSQL 17.10 before rollback. No reset, migration, seed,
+remote mutation, or commit was performed.
+
+**Recurrence (2026-07-25):** reopened after the local service was reported stopped
+again. Required evidence now includes the Docker lifecycle event and container exit
+state, followed by a root-cause correction and a repeated readiness/query check
+without recreating the volume.
+
+**Recurrence evidence (2026-07-25):** the host rebooted at 23:14 local time. Docker
+is enabled and restarted during boot, but the existing container had
+`restart=no`; Docker therefore left it at `Exited (255)`. The exit was not an OOM
+and the PostgreSQL log ended abruptly during a checkpoint, consistent with the host
+reboot rather than a database-initiated shutdown. Starting the existing service
+preserved `delivery_pgdata`; PostgreSQL 17.10 detected the interrupted shutdown,
+completed automatic WAL recovery, began accepting connections, and a read-only
+transaction returned database `delivery` before rollback. The service is currently
+running, but the persistent Compose correction to `restart: unless-stopped` remains
+pending explicit design approval; no reset, migration, seed, or remote action ran.
+
 ### DOC-FEATURE-CATALOG-03 — Organize the Delivery feature board in Trello
 
-**Status:** `IN_PROGRESS`
+**Status:** `DONE`
 **Priority:** P1 documentation and planning visibility
 **Objective:** review the existing Trello board named `Delivery` and reorganize
 its feature cards into clear status columns, human-readable titles, priority
@@ -3608,7 +4234,38 @@ useful feature explanation; cards are assigned to the appropriate status column;
 priority order is visible from top to bottom; the board has no accidental duplicate
 cards or lost feature content; final lists and card counts are verified through
 Trello reads.
-**Verification evidence:** pending Trello board inspection and post-update readback.
+**Verification evidence (2026-07-23):** Trello board `Delivery` read back successfully
+after the authorized update. All 75 cards were retained and reviewed; titles contain
+no task identifiers; descriptions were expanded; and cards were distributed as
+Concluído (26), Em progresso (11), A fazer (12), Possibilidades futuras (20),
+Bloqueado (3), Substituído (1), and Aguardando decisão (2). The seven lists were
+ordered as Concluído, Em progresso, A fazer, Possibilidades futuras, Bloqueado,
+Substituído, and Aguardando decisão. A final list-by-list read confirmed zero cards
+with coded titles and zero descriptions shorter than 80 characters.
+
+### DOC-FEATURE-CATALOG-04 — Categorize Delivery cards with Trello labels
+
+**Status:** `BLOCKED`
+**Priority:** P2 planning visibility
+**Objective:** create meaningful Trello labels and apply them to the feature cards
+so status columns and functional categories can be viewed together.
+**Scope:** label definitions, names, colors, and assignment across the 75 cards on
+the `Delivery` board; do not change card content or list status.
+**Dependencies:** Trello connector support for creating or renaming board labels.
+**Governing decision:** categories should cover customer experience, store
+operations, delivery/driver, payments/finance, security, notifications,
+operations/support, and documentation/infrastructure.
+**Acceptance criteria:** labels are created with human-readable names and distinct
+colors; every card receives the relevant category label(s); no card loses its
+existing list, title, description, or priority order; final label usage and card
+coverage are verified by Trello readback.
+**Verification evidence (2026-07-23):** the user-created labels were read back and
+100 category assignments were applied across all 75 cards without errors. Usage was:
+Segurança e privacidade (23), Notificações e comunicação (18), Documentação e
+infraestrutura (14), Entregas e Entregadores (12), Operações e suporte (10),
+Pagamentos e financeiro (8), Cliente e experiência (8), and Operação da Loja (7).
+A final board read confirmed every card has at least one named label, no unnamed
+default label was attached, and all seven status lists remained unchanged.
 
 ---
 

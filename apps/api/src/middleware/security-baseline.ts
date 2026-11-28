@@ -5,14 +5,26 @@ import type { AppContext } from '../env'
 const GLOBAL_MAX_BYTES = 6 * 1024 * 1024
 const JSON_MAX_BYTES = 256 * 1024
 
-function isUploadPath(path: string) {
-  return path.endsWith('/logo') || path.endsWith('/photo') || path.endsWith('/return-photo')
+const RAW_UPLOAD_ROUTES: ReadonlyArray<{
+  method: 'POST' | 'PUT'
+  path: RegExp
+}> = [
+  { method: 'PUT', path: /^\/store\/me\/logo$/ },
+  { method: 'PUT', path: /^\/store\/me\/products\/[^/]+\/photo$/ },
+  { method: 'PUT', path: /^\/driver\/orders\/[^/]+\/return-photo$/ },
+  { method: 'POST', path: /^\/orders\/[^/]+\/incidents\/[^/]+\/evidence$/ },
+  { method: 'POST', path: /^\/driver\/orders\/[^/]+\/incidents\/damage$/ },
+  { method: 'POST', path: /^\/driver\/orders\/[^/]+\/incidents\/[^/]+\/evidence$/ },
+]
+
+function isCanonicalRawUploadRequest(method: string, path: string) {
+  return RAW_UPLOAD_ROUTES.some((route) => route.method === method && route.path.test(path))
 }
 
 const globalNonUploadBodyLimit = bodyLimit({ maxSize: GLOBAL_MAX_BYTES })
 
 export const globalBodyLimit = createMiddleware<AppContext>((c, next) => {
-  if (isUploadPath(c.req.path)) return next()
+  if (isCanonicalRawUploadRequest(c.req.method, c.req.path)) return next()
   return globalNonUploadBodyLimit(c, next)
 })
 const jsonBodyLimit = bodyLimit({ maxSize: JSON_MAX_BYTES })
@@ -23,7 +35,7 @@ export const securityBaseline = createMiddleware<AppContext>(async (c, next) => 
   const isUnsafe = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
   const hasBody = c.req.raw.body !== null
   const isJson = Boolean(contentType && /^application\/json(?:;\s*charset=utf-8)?$/i.test(contentType))
-  const isUpload = isUploadPath(c.req.path)
+  const isUpload = isCanonicalRawUploadRequest(method, c.req.path)
   const isCsv = c.req.path.endsWith('/catalog/import')
   const isWebhook = c.req.path.startsWith('/webhooks/')
   if (isUnsafe && hasBody && !isUpload && !isCsv && !isWebhook && !isJson) {
