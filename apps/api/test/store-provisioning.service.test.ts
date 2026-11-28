@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne } from 'drizzle-orm'
 import type { StoreCreateInput } from '@delivery/shared/schemas'
 import {
   authActionTickets,
@@ -183,7 +183,10 @@ describe('provisionStoreWithOwner', () => {
       isNull(authChallenges.consumedAt),
       isNull(authChallenges.invalidatedAt),
     ))).toHaveLength(0)
-    expect(await testDb.select().from(emailOutbox).where(inArray(emailOutbox.status, ['PENDING', 'PROCESSING'])))
+    expect(await testDb.select().from(emailOutbox).where(and(
+      inArray(emailOutbox.status, ['PENDING', 'PROCESSING']),
+      ne(emailOutbox.template, 'SECURITY_ALERT_NOTICE'),
+    )))
       .toHaveLength(0)
   })
 

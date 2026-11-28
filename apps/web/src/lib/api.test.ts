@@ -29,9 +29,11 @@ describe('api errors', () => {
 
     await api('/health', { credentials: 'omit' })
 
-    // Same-origin relative base — no VITE_API_URL. `credentials: include` always wins.
+    // Same-origin `/api` gateway base — no VITE_API_URL. The gateway only forwards
+    // `/api/*` to the API, so every call must carry the prefix. `credentials: include`
+    // always wins so host cookies reach the gateway.
     expect(fetchMock).toHaveBeenCalledWith(
-      '/health',
+      '/api/health',
       expect.objectContaining({ credentials: 'include' }),
     )
   })

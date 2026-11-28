@@ -15,6 +15,7 @@ export type CoordinatorRefreshOutcome<S> =
   | { status: 'refreshed'; state: S }
   | { status: 'concurrent' }
   | { status: 'unauthenticated' }
+  | { status: 'unavailable' }
 
 export interface BroadcastChannelLike {
   postMessage(message: unknown): void
@@ -56,12 +57,12 @@ type Message<S> = { type: 'session'; state: S } | { type: 'logout' }
 export function createBrowserSessionCoordinator<S>(
   deps: BrowserSessionCoordinatorDeps<S>,
 ): BrowserSessionCoordinator<S> {
-  const now = deps.now ?? (() => Date.now())
   const delay = deps.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const backoffMs = deps.concurrentBackoffMs ?? 400
   let channel: BroadcastChannelLike | null = null
   let inFlight: Promise<boolean> | null = null
-  let lastRemoteAt = 0
+  let remoteEvent = 0
+  let lastRemoteSessionEvent = 0
 
   function open() {
     if (channel || !deps.createChannel) return
@@ -70,10 +71,11 @@ export function createBrowserSessionCoordinator<S>(
       const message = event.data as Message<S> | null
       if (!message || typeof message !== 'object') return
       if (message.type === 'session') {
-        lastRemoteAt = now()
+        remoteEvent += 1
+        lastRemoteSessionEvent = remoteEvent
         deps.applyRemoteState(message.state)
       } else if (message.type === 'logout') {
-        lastRemoteAt = now()
+        remoteEvent += 1
         deps.applyRemoteState(null)
       }
     }
@@ -92,8 +94,11 @@ export function createBrowserSessionCoordinator<S>(
     return result
   }
 
-  async function runRefresh(allowConcurrentRetry: boolean): Promise<boolean> {
-    const startedAt = now()
+  async function runRefresh(requestedEvent: number, allowConcurrentRetry: boolean): Promise<boolean> {
+    // Under the Web Lock another tab may have already rotated the cookie and broadcast the
+    // fresh session while we waited to acquire it. Adopt that state instead of rotating again.
+    if (lastRemoteSessionEvent > requestedEvent) return true
+    const startedEvent = remoteEvent
     const outcome = await deps.requestRefresh()
     if (outcome.status === 'refreshed') {
       post({ type: 'session', state: outcome.state })
@@ -103,12 +108,13 @@ export function createBrowserSessionCoordinator<S>(
       post({ type: 'logout' })
       return false
     }
+    if (outcome.status === 'unavailable') return false
     // REFRESH_CONCURRENT: another tab is rotating. Wait a bounded interval; if that tab
     // broadcasts fresh state we are done, otherwise retry exactly once.
     if (allowConcurrentRetry) {
       await delay(backoffMs)
-      if (lastRemoteAt > startedAt) return true
-      return runRefresh(false)
+      if (lastRemoteSessionEvent > startedEvent) return true
+      return runRefresh(startedEvent, false)
     }
     return false
   }
@@ -121,7 +127,10 @@ export function createBrowserSessionCoordinator<S>(
     },
     refresh() {
       if (inFlight) return inFlight
-      inFlight = withLock(() => runRefresh(true)).finally(() => {
+      // Capture the time BEFORE acquiring the lock so runRefresh can tell whether another
+      // tab published a newer session while we were queued for it.
+      const requestedEvent = remoteEvent
+      inFlight = withLock(() => runRefresh(requestedEvent, true)).finally(() => {
         inFlight = null
       })
       return inFlight

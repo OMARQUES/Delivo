@@ -95,7 +95,9 @@ describe('POST /admin/stores', () => {
     expect(JSON.stringify(body)).not.toMatch(/password|outboxId|verificationId/i)
     expect(sendEmailMock).toHaveBeenCalledTimes(1)
     expect((await testDb.select().from(emailOutbox))[0]).toMatchObject({ status: 'SENT', recipient: 'joao@email.com' })
-    expect((await testDb.select().from(identitySecurityEvents))[0]).toMatchObject({
+    // The admin's own login also audits a SESSION_CREATED; assert on the provisioning event.
+    const events = await testDb.select().from(identitySecurityEvents)
+    expect(events.find((e) => e.eventType === 'CHALLENGE_OUTCOME')).toMatchObject({
       eventType: 'CHALLENGE_OUTCOME', result: 'ISSUED', targetUserId: body.owner.id,
     })
   })

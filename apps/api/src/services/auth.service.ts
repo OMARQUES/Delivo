@@ -68,6 +68,7 @@ export async function issueSessionTokens(
   secret: string,
   now = new Date(),
   device: SessionDevice = UNKNOWN_SESSION_DEVICE,
+  requestId?: string,
 ) {
   return createBrowserSessionInTx(tx, {
     user: { id: user.id, role: user.role, name: user.name },
@@ -76,6 +77,7 @@ export async function issueSessionTokens(
     device,
     secret,
     now,
+    requestId,
   })
 }
 
@@ -111,7 +113,7 @@ export async function loginUser(
   input: LoginInput,
   secret: string,
   config: PasswordHashConfig,
-  session: { clientKind?: BrowserClientKind; device?: SessionDevice } = {},
+  session: { clientKind?: BrowserClientKind; device?: SessionDevice; requestId?: string } = {},
 ) {
   const [credential] = await db
     .select({ user: users, providerId: authProviders.id, passwordHash: authProviders.passwordHash })
@@ -139,7 +141,7 @@ export async function loginUser(
   // Substituição calculada fora da transação, só quando o custo está desatualizado.
   const replacement = verification.needsRehash ? await hashPassword(input.password, config) : null
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [locked] = await tx
       .select({ user: users, providerId: authProviders.id, passwordHash: authProviders.passwordHash })
       .from(users)
@@ -171,9 +173,17 @@ export async function loginUser(
       device: session.device ?? UNKNOWN_SESSION_DEVICE,
       secret,
       now: new Date(),
+      requestId: session.requestId,
     })
     return { user: pub, ...created }
   })
+
+  // A cap eviction happened during login: alert the account holder on remaining devices
+  // after the mutation committed. Best-effort; never blocks or rolls back the login.
+  if (result.evictionEventId) {
+    await enqueueSecurityAlert(db, { userId: result.user.id, securityEventId: result.evictionEventId })
+  }
+  return result
 }
 
 /**
@@ -212,9 +222,21 @@ export async function rotateRefreshToken(
       .limit(1)
     if (!session) return { ok: false, status: 401, message: 'Sessão inválida' }
 
-    // Session-bound CSRF (transport supplies the header token) validated before any
+    // Session-bound CSRF (transport supplies the header token) validated before any state mutation.
     // classification or mutation. Absent only for internal callers/tests.
     if (csrfRaw !== undefined && !(await csrfMatchesHash(csrfRaw, session.csrfTokenHash))) {
+      await revokeSessionFamilyInTx(tx, session.id, 'SECURITY_INVALIDATED', now)
+      await appendIdentityEvent(tx, {
+        eventType: 'SESSION_REVOKED',
+        result: 'CSRF_INVALID',
+        targetUserId: session.userId,
+        requestId: crypto.randomUUID(),
+        metadata: {
+          revocationReason: 'SECURITY_INVALIDATED',
+          clientKind: session.clientKind,
+          failureClass: 'CSRF_INVALID',
+        },
+      })
       return { ok: false, status: 403, code: 'CSRF_INVALID', message: 'CSRF inválido' }
     }
 

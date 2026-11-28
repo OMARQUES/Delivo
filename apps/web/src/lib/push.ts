@@ -294,6 +294,22 @@ export async function disableAllWebPushRegistrations(): Promise<void> {
   ])
 }
 
+const ROLE_AUDIENCE: Record<'CUSTOMER' | 'STORE' | 'ADMIN' | 'DRIVER', WebPushAudience | null> = {
+  CUSTOMER: 'CUSTOMER', STORE: 'STORE', ADMIN: 'ADMIN', DRIVER: null,
+}
+
+/**
+ * SEC-SESSIONS-01: after an authenticated password change the backend revokes every
+ * session (including the current Push binding) and creates a replacement. Re-register the
+ * current installation under the new session so security alerts keep reaching this device.
+ * A no-op when Push is off/denied for the audience.
+ */
+export async function refreshWebPushForRole(role: 'CUSTOMER' | 'STORE' | 'ADMIN' | 'DRIVER'): Promise<void> {
+  const audience = ROLE_AUDIENCE[role]
+  if (!audience) return
+  await webPushFor(audience).refresh()
+}
+
 export const preparePush = () => webPushFor('STORE').prepare()
 export const enablePush = () => webPushFor('STORE').enable()
 export const refreshPushRegistration = () => webPushFor('STORE').refresh()

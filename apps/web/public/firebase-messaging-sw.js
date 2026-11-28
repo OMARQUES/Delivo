@@ -1,6 +1,6 @@
 /* global importScripts, firebase, self, URLSearchParams, URL */
 const ORDER_PATH = /^\/pedido\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const STATIC_PATHS = new Set(['/pedidos', '/loja/pedidos', '/loja/entregadores'])
+const STATIC_PATHS = new Set(['/pedidos', '/loja/pedidos', '/loja/entregadores', '/seguranca'])
 const TAG = /^[A-Za-z0-9:_-]{1,180}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const DATA_KEYS = [
@@ -63,6 +63,9 @@ const EVENTS = {
   // This Web worker does not register DRIVER_WEB, but handles an invalidation
   // fail-closed so stale tagged prompts cannot survive an accidental delivery.
   DRIVER_OFFER_INVALIDATED: [{ mode: 'INVALIDATE', path: '/', tagPrefix: 'driver-offer', title: '', body: '' }],
+  // SEC-SESSIONS-01: generic account-security alert for every browser audience. Copy is
+  // local (provider payloads never control it) and points only to the security page.
+  ACCOUNT_SECURITY_ALERT: [{ mode: 'VISIBLE', path: '/seguranca', tagPrefix: 'security', title: 'Alerta de segurança', body: 'Houve atividade de segurança na sua conta. Revise suas sessões.' }],
 }
 
 function allowedPath(path) {

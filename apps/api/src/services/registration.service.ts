@@ -355,7 +355,7 @@ export async function confirmRegistration(
     if (user.role === 'DRIVER') {
       value = { kind: 'DRIVER_PENDING_APPROVAL', user: publicUser }
     } else {
-      const session = await issueSessionTokens(tx, publicUser, user.tokenVersion, ctx.jwtSecret, now)
+      const session = await issueSessionTokens(tx, publicUser, user.tokenVersion, ctx.jwtSecret, now, undefined, ctx.requestId)
       value = { kind: 'CUSTOMER_SESSION', user: publicUser, session }
     }
 

@@ -341,7 +341,7 @@ const CUSTOMER_CONVERSATION_PATH = /^\/pedido\/[0-9a-f-]{36}\/conversas$/i
 const STORE_CONVERSATION_PATH = /^\/loja\/pedidos\/[0-9a-f-]{36}\/conversas$/i
 const DRIVER_CONVERSATION_PATH = /^\/entregas\/[0-9a-f-]{36}\/conversas$/i
 const ADMIN_SUPPORT_DETAIL_PATH = /^\/admin\/atendimentos\/[0-9a-f-]{36}$/i
-const STATIC_PATHS = new Set(['/pedidos', '/loja/pedidos', '/loja/entregadores', '/', '/entregas', '/lojas', '/vagas', '/admin/atendimentos'])
+const STATIC_PATHS = new Set(['/pedidos', '/loja/pedidos', '/loja/entregadores', '/', '/entregas', '/lojas', '/vagas', '/admin/atendimentos', '/seguranca'])
 
 function pathIsAllowed(path: string): boolean {
   return STATIC_PATHS.has(path)

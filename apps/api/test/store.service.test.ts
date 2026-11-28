@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { pushDevices, pushOutbox, stores } from '../src/db/schema'
+import { authSessions, pushDevices, pushOutbox, stores } from '../src/db/schema'
 import { createActiveStoreTestFixture, type StoreFixtureInput, migrateTestDb, truncateAll, testDb, closeTestDb, registerTestPushDevice } from './helpers/test-db'
 import {
   getStoreByOwner, getStoreBySlug, listPublicStores,
@@ -96,15 +96,20 @@ describe('setStoreSecurityStatus', () => {
     })
 
     await setStoreSecurityStatus(testDb, store.id, 'SUSPENDED')
+    // Suspension goes through the central revocation primitive: the owner's auth sessions
+    // are revoked (not just refresh_tokens) and their bound Push is disabled.
+    const revoked = await testDb.select().from(authSessions).where(eq(authSessions.userId, store.ownerUserId))
+    expect(revoked.length).toBeGreaterThan(0)
+    expect(revoked.every((s) => s.revocationReason === 'STORE_SECURITY_CHANGED')).toBe(true)
     expect((await testDb.select().from(pushDevices).where(eq(pushDevices.id, device.id)))[0]).toMatchObject({
       enabled: false,
       targetId: null,
-      lastFailureClass: 'STORE_SUSPENDED',
+      lastFailureClass: 'STORE_SECURITY_CHANGED',
     })
     expect((await testDb.select().from(pushOutbox).where(eq(pushOutbox.deviceId, device.id)))[0]).toMatchObject({
       status: 'DISABLED',
       leasedUntil: null,
-      failureClass: 'STORE_SUSPENDED',
+      failureClass: 'STORE_SECURITY_CHANGED',
     })
 
     await setStoreSecurityStatus(testDb, store.id, 'ACTIVE')

@@ -25,7 +25,7 @@ import {
   AuthError,
 } from '../src/services/auth.service'
 import { setStoreSecurityStatus } from '../src/services/store.service'
-import { authProviders, users } from '../src/db/schema'
+import { authProviders, emailOutbox, identitySecurityEvents, users } from '../src/db/schema'
 import { hashPassword } from '../src/lib/password'
 
 const SECRET = 'test-secret'
@@ -49,6 +49,23 @@ describe('loginUser', () => {
     await createVerifiedTestAccount(testDb, { ...ana, email: 'ana@email.com' }, SECRET)
     const byEmail = await loginUser(testDb, { email: 'ana@email.com', password: 'senha123' }, SECRET, TEST_PASSWORD_HASH_CONFIG)
     expect(byEmail.user.name).toBe('Ana')
+  })
+
+  it('a cap-exceeding login records a cap-eviction event and enqueues a security alert', async () => {
+    await createVerifiedTestAccount(testDb, { ...ana, email: 'cap@email.com' }, SECRET)
+    // CUSTOMER cap is 5; the sixth login evicts the least-active session.
+    let last: Awaited<ReturnType<typeof loginUser>> | undefined
+    for (let i = 0; i < 6; i += 1) {
+      last = await loginUser(testDb, { email: 'cap@email.com', password: 'senha123' }, SECRET, TEST_PASSWORD_HASH_CONFIG)
+    }
+    expect(last!.evictionEventId).toBeTruthy()
+    const evicted = await testDb.select().from(identitySecurityEvents)
+      .where(eq(identitySecurityEvents.eventType, 'SESSION_CAP_EVICTED'))
+    expect(evicted.length).toBeGreaterThanOrEqual(1)
+    // The last eviction enqueued exactly one deduplicated security-alert email keyed by its event id.
+    const email = await testDb.select().from(emailOutbox)
+      .where(eq(emailOutbox.dedupeKey, `notice:SECURITY_ALERT_NOTICE:${last!.evictionEventId}`))
+    expect(email).toHaveLength(1)
   })
 
   it('rejects wrong password and unknown identifier with same error', async () => {

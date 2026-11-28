@@ -49,6 +49,7 @@ describe('exported categorical allowlists', () => {
       'IDENTITY_CHANGED',
       'EXPIRED',
       'ADMIN_REVOKED',
+      'SECURITY_INVALIDATED',
     ])
   })
 })

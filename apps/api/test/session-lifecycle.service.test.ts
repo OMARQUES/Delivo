@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { and, eq, isNull } from 'drizzle-orm'
 import { decode } from 'hono/jwt'
-import { authSessions, pushDevices, refreshTokens, users } from '../src/db/schema'
+import { authSessions, identitySecurityEvents, pushDevices, refreshTokens, users } from '../src/db/schema'
 import { UNKNOWN_SESSION_DEVICE } from '../src/security/session-device'
 import { registerPushDevice } from '../src/push/device.service'
 import {
@@ -83,6 +83,36 @@ describe('createBrowserSessionInTx', () => {
     expect(active).toHaveLength(5)
     const [evicted] = await testDb.select().from(authSessions).where(eq(authSessions.id, created[0]!))
     expect(evicted!.revocationReason).toBe('SESSION_CAP')
+  })
+
+  it('does not count idle-expired sessions toward the cap', async () => {
+    const user = await createVerifiedTestUser({ name: 'Expired', email: `expired-${crypto.randomUUID()}@test.local`, role: 'DRIVER' })
+    const old = await make('DRIVER', user.id, user.name, new Date(Date.now() - 10 * DAY))
+    await testDb.update(authSessions).set({
+      lastActivityAt: new Date(Date.now() - 10 * DAY),
+      idleExpiresAt: new Date(Date.now() - DAY),
+    }).where(eq(authSessions.id, old.sessionId))
+    const fresh = await make('DRIVER', user.id, user.name, new Date())
+    expect(fresh.evicted).toEqual([])
+    const [oldRow] = await testDb.select().from(authSessions).where(eq(authSessions.id, old.sessionId))
+    expect(oldRow!.revokedAt).toBeNull()
+  })
+
+  it('records SESSION_CREATED on every creation and SESSION_CAP_EVICTED with an id on eviction', async () => {
+    const driver = await createVerifiedTestUser({ name: 'Ev', email: `ev-${crypto.randomUUID()}@test.local`, role: 'DRIVER' })
+    const first = await make('DRIVER', driver.id, driver.name, new Date(Date.now()))
+    expect(first.evictionEventId).toBeUndefined()
+    // DRIVER cap is 1 → the second creation evicts the first and returns an eviction event id.
+    const second = await make('DRIVER', driver.id, driver.name, new Date(Date.now() + 1000))
+    expect(second.evictionEventId).toBeTruthy()
+
+    const events = await testDb.select().from(identitySecurityEvents).where(eq(identitySecurityEvents.targetUserId, driver.id))
+    const created = events.filter((e) => e.eventType === 'SESSION_CREATED')
+    const evicted = events.filter((e) => e.eventType === 'SESSION_CAP_EVICTED')
+    expect(created).toHaveLength(2)
+    expect(evicted).toHaveLength(1)
+    expect(evicted[0]!.id).toBe(second.evictionEventId)
+    expect(evicted[0]!.metadata).toMatchObject({ revocationReason: 'SESSION_CAP', clientKind: 'DRIVER_WEB' })
   })
 
   it('disables the Push devices of an evicted session', async () => {

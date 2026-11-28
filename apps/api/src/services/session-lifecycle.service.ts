@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import { authSessions, refreshTokens, sessionStepUpGrants, users } from '../db/schema'
 import type { SessionRevocationReason } from '../db/schema'
 import type { DbTx } from '../db/types'
@@ -7,6 +7,7 @@ import { disablePushDevicesForSessions } from '../push/device.service'
 import type { SessionDevice } from '../security/session-device'
 import type { BrowserClientKind, SessionRole } from '../security/session-policy'
 import { clientAllowsRole, sessionPolicy } from '../security/session-policy'
+import { appendIdentityEvent } from './identity-audit.service'
 
 export { browserClientForRole } from '../security/session-policy'
 
@@ -27,6 +28,8 @@ export type CreateBrowserSessionParams = {
   device: SessionDevice
   secret: string
   now: Date
+  /** Correlates the audit events emitted here; defaults to a fresh id when absent. */
+  requestId?: string
 }
 
 export type CreatedBrowserSession = {
@@ -40,6 +43,8 @@ export type CreatedBrowserSession = {
   /** Raw CSRF — only for the route-level cookie writer; never a JSON/DTO field. */
   csrfToken: string
   evicted: string[]
+  /** Durable SESSION_CAP_EVICTED event id when the cap forced an eviction, else undefined. */
+  evictionEventId?: string
 }
 
 /**
@@ -54,6 +59,7 @@ export async function createBrowserSessionInTx(
   params: CreateBrowserSessionParams,
 ): Promise<CreatedBrowserSession> {
   const { user, tokenVersion, clientKind, device, secret, now } = params
+  const requestId = params.requestId ?? crypto.randomUUID()
   if (!clientAllowsRole(clientKind, user.role)) {
     throw new SessionLifecycleError('Cliente incompatível com o perfil', 403)
   }
@@ -71,7 +77,12 @@ export async function createBrowserSessionInTx(
   const active = await tx
     .select({ id: authSessions.id })
     .from(authSessions)
-    .where(and(eq(authSessions.userId, user.id), isNull(authSessions.revokedAt)))
+    .where(and(
+      eq(authSessions.userId, user.id),
+      isNull(authSessions.revokedAt),
+      gt(authSessions.idleExpiresAt, now),
+      gt(authSessions.absoluteExpiresAt, now),
+    ))
     .orderBy(asc(authSessions.lastActivityAt), asc(authSessions.id))
     .for('update')
 
@@ -79,6 +90,19 @@ export async function createBrowserSessionInTx(
   const evicted = evictCount > 0
     ? await revokeSessionsInTx(tx, active.slice(0, evictCount).map((s) => s.id), 'SESSION_CAP', now)
     : []
+
+  // Cap eviction is a security-relevant action: record a durable event so the account
+  // holder gets history + a generic alert (enqueued by the caller after commit).
+  const evictionEventId = evicted.length > 0
+    ? await appendIdentityEvent(tx, {
+        eventType: 'SESSION_CAP_EVICTED',
+        result: 'SUCCESS',
+        actorUserId: user.id,
+        targetUserId: user.id,
+        requestId,
+        metadata: { clientKind, revocationReason: 'SESSION_CAP' },
+      })
+    : undefined
 
   await tx.insert(authSessions).values({
     id: sessionId,
@@ -104,6 +128,15 @@ export async function createBrowserSessionInTx(
     expiresAt: absoluteExpiresAt,
   })
 
+  await appendIdentityEvent(tx, {
+    eventType: 'SESSION_CREATED',
+    result: 'SUCCESS',
+    actorUserId: user.id,
+    targetUserId: user.id,
+    requestId,
+    metadata: { clientKind },
+  })
+
   const accessToken = await signAccessToken(
     { sub: user.id, role: user.role, name: user.name, tokenVersion },
     secret,
@@ -119,6 +152,7 @@ export async function createBrowserSessionInTx(
     refreshToken: refresh.token,
     csrfToken: csrf.token,
     evicted,
+    evictionEventId,
   }
 }
 

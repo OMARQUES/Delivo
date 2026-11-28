@@ -32,6 +32,7 @@ const pushMessage = ref('')
 const pushState = ref<PushPresentationState | null>(null)
 const pixKey = ref('')
 const pixMsg = ref('')
+const logoutError = ref('')
 const savingPix = ref(false)
 type ScheduleItem = ({ dow: number } | { date: string }) & { start: string; end: string }
 type TermProposal = { id: string; dailyRateCents: number; perDeliveryCents: number; applyRetroactive: boolean; note: string | null }
@@ -296,7 +297,13 @@ async function savePixKey() {
 }
 
 async function logout() {
-  await auth.logout()
+  try {
+    await auth.logout()
+  } catch {
+    // Server revocation failed: keep the user signed in rather than faking a logout.
+    logoutError.value = 'Não foi possível sair agora. Tente novamente.'
+    return
+  }
   await router.replace('/login')
 }
 </script>
@@ -325,6 +332,7 @@ async function logout() {
           {{ isAvailable ? 'Disponível' : 'Indisponível' }}
         </button>
         <button class="text-sm underline" @click="logout">Sair</button>
+        <span v-if="logoutError" role="alert" class="text-sm text-red-600">{{ logoutError }}</span>
       </div>
     </header>
     <section class="border-b bg-blue-50 p-3 text-sm">

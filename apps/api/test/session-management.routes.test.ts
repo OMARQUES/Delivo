@@ -99,6 +99,24 @@ describe('GET /auth/security', () => {
     expect(body.recentAuthenticationUntil).not.toBeNull()
     expect(JSON.stringify(body)).not.toMatch(/Mozilla|token_hash|csrf/i)
   })
+
+  it('excludes a session past its idle expiry from the active list', async () => {
+    const email = await customer()
+    const s1 = await session(email)
+    const s2 = await session(email)
+    const s2Sid = JSON.parse(atob(s2.accessToken.split('.')[1]!)).sid as string
+    // Expire the other session by idle window; keep created<=authenticated<=lastActivity<=idle
+    // (auth_sessions_time_order) with idle still in the past. It is not revoked, only stale.
+    const past = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000)
+    await testDb.update(authSessions).set({
+      createdAt: past, authenticatedAt: past, lastActivityAt: past,
+      idleExpiresAt: new Date(past.getTime() + 1000),
+    }).where(eq(authSessions.id, s2Sid))
+    const res = await app.request('/auth/security', { headers: browserHeaders({ Authorization: `Bearer ${s1.accessToken}` }) }, env)
+    const body = await res.json() as { sessions: Array<{ id: string }> }
+    expect(body.sessions).toHaveLength(1)
+    expect(body.sessions.some((x) => x.id === s2Sid)).toBe(false)
+  })
 })
 
 describe('DELETE /auth/sessions/{id}', () => {

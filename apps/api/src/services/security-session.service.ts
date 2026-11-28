@@ -6,6 +6,8 @@ import type { DbTx } from '../db/types'
 import type { AccessTokenPayload } from '../lib/tokens'
 import { clientAllowsRole, type BrowserClientKind } from '../security/session-policy'
 import { revokeAllUserSessionsInTx, revokeSessionFamilyInTx } from './session-lifecycle.service'
+import { appendIdentityEvent } from './identity-audit.service'
+import { enqueueSecurityAlert } from './session-alert.service'
 
 export type LivePrincipal = {
   sub: string
@@ -130,13 +132,13 @@ export async function setDriverAccountStatus(
   status: 'ACTIVE' | 'BLOCKED',
   now = new Date(),
 ) {
-  return db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const [current] = await tx
       .select()
       .from(users)
       .where(and(eq(users.id, userId), eq(users.role, 'DRIVER')))
       .for('update')
-    if (!current) return null
+    if (!current) return { updated: null, eventId: undefined as string | undefined }
     if (status === 'ACTIVE' && (!current.emailVerifiedAt || !current.phone?.trim())) {
       throw new DriverAccountStatusError()
     }
@@ -147,12 +149,22 @@ export async function setDriverAccountStatus(
       .where(and(eq(users.id, userId), eq(users.role, 'DRIVER')))
       .returning({ id: users.id, name: users.name, status: users.status })
 
+    let eventId: string | undefined
     if (status === 'BLOCKED' && current.status !== 'BLOCKED') {
       // Central primitive increments the token version once and revokes every
       // session with its bound Push and step-up grants.
       await revokeAllUserSessionsInTx(tx, userId, 'ACCOUNT_BLOCKED', now)
+      eventId = await appendIdentityEvent(tx, {
+        eventType: 'SESSION_REVOKED',
+        result: 'SUCCESS',
+        targetUserId: userId,
+        requestId: crypto.randomUUID(),
+        metadata: { revocationReason: 'ACCOUNT_BLOCKED', clientKind: 'DRIVER_WEB' },
+      })
       await tx.update(drivers).set({ isAvailable: false }).where(eq(drivers.userId, userId))
     }
-    return updated ?? null
+    return { updated: updated ?? null, eventId }
   })
+  if (outcome.eventId) await enqueueSecurityAlert(db, { userId, securityEventId: outcome.eventId })
+  return outcome.updated
 }

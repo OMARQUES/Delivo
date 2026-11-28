@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, gt, isNull } from 'drizzle-orm'
 import type {
   SecurityEventSummary,
   SecuritySnapshot,
@@ -105,7 +105,13 @@ export async function securitySnapshot(db: Db, principal: LivePrincipal, now: Da
   const sessions = await db
     .select()
     .from(authSessions)
-    .where(and(eq(authSessions.userId, principal.sub), isNull(authSessions.revokedAt)))
+    .where(and(
+      eq(authSessions.userId, principal.sub),
+      isNull(authSessions.revokedAt),
+      // A session past its idle or absolute expiry is no longer live; never show it as active.
+      gt(authSessions.idleExpiresAt, now),
+      gt(authSessions.absoluteExpiresAt, now),
+    ))
     .orderBy(desc(authSessions.lastActivityAt))
   const events = await db
     .select()
@@ -260,6 +266,7 @@ export async function changePassword(
       device: params.device,
       secret: params.secret,
       now: params.now,
+      requestId: params.requestId,
     })
     const eventId = await appendIdentityEvent(tx, {
       eventType: 'PASSWORD_CHANGED',

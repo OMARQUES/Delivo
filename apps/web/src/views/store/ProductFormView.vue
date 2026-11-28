@@ -14,7 +14,8 @@ type LoadedProduct = {
     options: { id: string; name: string; priceCents: number | null; isAvailable: boolean; variationPrices?: Record<string, number> }[] }[]
 }
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
+// Media is served by the API behind the same-origin `/api` gateway.
+const API_URL = '/api'
 const route = useRoute()
 const router = useRouter()
 const productId = ref<string | null>((route.params.productId as string) || null)

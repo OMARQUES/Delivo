@@ -42,9 +42,16 @@ export function resolveTrustedClientKind(c: Context<AppContext>): BrowserClientK
   return null
 }
 
+/**
+ * Exact origins trusted for THIS client kind. Each entrypoint trusts only its own host,
+ * so the Web app never accepts a Driver origin and vice versa. Non-local reads the
+ * per-kind allowlist (never the shared public `ALLOWED_ORIGINS` union); an absent/empty
+ * per-kind value fails closed.
+ */
 function allowedOrigins(c: Context<AppContext>, kind: BrowserClientKind): string[] {
   if (c.env.APP_ENV === 'local') return [LOCAL_ORIGIN[kind]]
-  return (c.env.ALLOWED_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean)
+  const raw = kind === 'WEB' ? c.env.WEB_ALLOWED_ORIGINS : c.env.DRIVER_ALLOWED_ORIGINS
+  return (raw ?? '').split(',').map((o) => o.trim()).filter(Boolean)
 }
 
 /** Exact Origin match, with a bounded Referer-origin fallback when Origin is absent. */

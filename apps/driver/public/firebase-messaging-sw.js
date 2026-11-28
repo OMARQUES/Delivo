@@ -1,5 +1,5 @@
 /* global importScripts, firebase, self, URLSearchParams, URL */
-const PATHS = new Set(['/', '/entregas', '/lojas', '/vagas'])
+const PATHS = new Set(['/', '/entregas', '/lojas', '/vagas', '/seguranca'])
 const TAG = /^[A-Za-z0-9:_-]{1,180}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const DATA_KEYS = ['version', 'kind', 'mode', 'urgency', 'topic', 'referenceKind', 'referenceId', 'orderId', 'reasonCode', 'requiresReturn', 'path', 'tag']
@@ -25,6 +25,8 @@ const EVENTS = {
   SHIFT_DAILY_REJECTED: visible('/lojas', 'driver-link', 'Turno rejeitado', 'A loja rejeitou o fechamento diário.'),
   SHIFT_REACTIVATION_AVAILABLE: visible('/lojas', 'driver-link', 'Turno pode ser reativado', 'A loja liberou a reativação do turno.'),
   SHIFT_RELEASED_BY_STORE: visible('/lojas', 'driver-link', 'Turno encerrado pela loja', 'A loja liberou você do turno.'),
+  // SEC-SESSIONS-01: generic account-security alert. Local copy pointing to the security page.
+  ACCOUNT_SECURITY_ALERT: visible('/seguranca', 'security', 'Alerta de segurança', 'Houve atividade de segurança na sua conta. Revise suas sessões.'),
 }
 
 function parse(data) {

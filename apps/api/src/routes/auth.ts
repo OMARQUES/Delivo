@@ -566,6 +566,7 @@ authRoutes.openapi(
       const result = await loginUser(c.get('db'), input, c.env.JWT_SECRET, config, {
         clientKind: kind,
         device: normalizeSessionDevice(c.req.header('User-Agent')),
+        requestId: c.get('requestId'),
       })
       await clearLoginFailures(c, input.email)
       appendSessionCookies(c, kind, result, now)
@@ -738,6 +739,7 @@ authRoutes.openapi(
       currentPassword: input.currentPassword,
       config: passwordHashConfig(c),
       rateLimiter: new PostgresRateLimiter(c.get('db'), c.env.RATE_LIMIT_HMAC_SECRET),
+      requestId: c.get('requestId'),
     }).catch(rethrow)
     c.header('Cache-Control', 'no-store')
     return c.json({ stepUpToken: grant.stepUpToken, expiresAt: grant.expiresAt.toISOString(), purpose: grant.purpose }, 200)

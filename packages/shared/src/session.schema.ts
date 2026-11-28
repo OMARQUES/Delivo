@@ -46,6 +46,7 @@ export const SESSION_REVOCATION_REASONS = [
   'IDENTITY_CHANGED',
   'EXPIRED',
   'ADMIN_REVOKED',
+  'SECURITY_INVALIDATED',
 ] as const
 export type SessionRevocationReason = (typeof SESSION_REVOCATION_REASONS)[number]
 

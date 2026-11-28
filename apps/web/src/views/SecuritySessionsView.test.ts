@@ -3,7 +3,10 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SecuritySessionsView from './SecuritySessionsView.vue'
 
-vi.mock('../lib/push', () => ({ disableAllWebPushRegistrations: vi.fn(async () => undefined) }))
+vi.mock('../lib/push', () => ({
+  disableAllWebPushRegistrations: vi.fn(async () => undefined),
+  refreshWebPushForRole: vi.fn(async () => undefined),
+}))
 
 const iso = () => new Date().toISOString()
 const currentId = '11111111-1111-4111-8111-111111111111'
@@ -27,8 +30,10 @@ let routes: Record<string, Handler>
 function installFetch() {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), 'http://localhost')
-    const key = `${(init.method ?? 'GET').toUpperCase()} ${url.pathname}`
-    const match = routes[key] ?? routes[`* ${url.pathname}`]
+    // The client targets the same-origin `/api` gateway; strip that prefix like the gateway does.
+    const pathname = url.pathname.replace(/^\/api/, '')
+    const key = `${(init.method ?? 'GET').toUpperCase()} ${pathname}`
+    const match = routes[key] ?? routes[`* ${pathname}`]
     if (!match) return new Response(JSON.stringify({ error: 'unrouted' }), { status: 500 })
     const { status, body } = match(init)
     return new Response(body === null ? null : JSON.stringify(body), { status })
@@ -60,7 +65,7 @@ describe('SecuritySessionsView', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="stepup-dialog"]').exists()).toBe(false)
     const called = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
-      .some(([input, init]) => new URL(String(input), 'http://localhost').pathname === `/auth/sessions/${otherId}` && init?.method === 'DELETE')
+      .some(([input, init]) => new URL(String(input), 'http://localhost').pathname.replace(/^\/api/, '') === `/auth/sessions/${otherId}` && init?.method === 'DELETE')
     expect(called).toBe(true)
   })
 
@@ -84,7 +89,7 @@ describe('SecuritySessionsView', () => {
     expect(revokeCalls).toBe(2)
     // The retry carried the grant header.
     const retried = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
-      .find(([input, init]) => new URL(String(input), 'http://localhost').pathname === `/auth/sessions/${otherId}`
+      .find(([input, init]) => new URL(String(input), 'http://localhost').pathname.replace(/^\/api/, '') === `/auth/sessions/${otherId}`
         && init?.method === 'DELETE' && new Headers(init?.headers).get('X-Session-Step-Up') === 'grant-token')
     expect(retried).toBeTruthy()
   })

@@ -67,6 +67,24 @@ describe('createBrowserSessionCoordinator', () => {
     expect(applied.at(-1)).toBeNull()
   })
 
+  it('does not treat a logout broadcast as a refreshed session while waiting for the lock', async () => {
+    const bus = makeBus()
+    const refresh = vi.fn<() => Promise<CoordinatorRefreshOutcome<State>>>(async () => ({ status: 'unavailable' }))
+    const other = createBrowserSessionCoordinator<State>({
+      channelName: 'web', lockName: 'web-refresh', requestRefresh: async () => ({ status: 'concurrent' }),
+      applyRemoteState: () => {}, createChannel: bus.create,
+    })
+    const tab = createBrowserSessionCoordinator<State>({
+      channelName: 'web', lockName: 'web-refresh', requestRefresh: refresh, applyRemoteState: () => {},
+      createChannel: bus.create,
+      locks: { async request(_name, _options, callback) { other.broadcastLogout(); await callback() } },
+    })
+    tab.open(); other.open()
+
+    expect(await tab.refresh()).toBe(false)
+    expect(refresh).toHaveBeenCalledOnce()
+  })
+
   it('on REFRESH_CONCURRENT waits then adopts another tab broadcast without retrying', async () => {
     const bus = makeBus()
     let delayResolve: (() => void) | null = null
@@ -89,6 +107,29 @@ describe('createBrowserSessionCoordinator', () => {
     delayResolve!()
     expect(await pending).toBe(true)
     expect(refresh).toHaveBeenCalledTimes(1) // adopted the broadcast, no retry
+  })
+
+  it('under the lock, adopts a session another tab published while waiting, without refreshing', async () => {
+    const bus = makeBus()
+    let clock = 0
+    const now = () => (clock += 1) // strictly increasing so requestedAt < the later broadcast
+    const refresh = vi.fn<() => Promise<CoordinatorRefreshOutcome<State>>>(
+      async () => ({ status: 'refreshed', state: { accessToken: 'self' } }),
+    )
+    const other = createBrowserSessionCoordinator<State>({
+      channelName: 'web', lockName: 'web-refresh', requestRefresh: async () => ({ status: 'concurrent' }),
+      applyRemoteState: () => {}, createChannel: bus.create,
+    })
+    const tab = createBrowserSessionCoordinator<State>({
+      channelName: 'web', lockName: 'web-refresh', requestRefresh: refresh, applyRemoteState: () => {},
+      createChannel: bus.create, now,
+      // Simulate the sibling tab publishing fresh state while we were queued for the lock.
+      locks: { async request(_n, _o, cb) { other.broadcastLogin({ accessToken: 'from-other' }); await cb() } },
+    })
+    tab.open(); other.open()
+
+    expect(await tab.refresh()).toBe(true)
+    expect(refresh).not.toHaveBeenCalled() // adopted the sibling's broadcast; no redundant rotation
   })
 
   it('on REFRESH_CONCURRENT with no broadcast retries exactly once', async () => {

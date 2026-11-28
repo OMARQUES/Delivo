@@ -57,6 +57,7 @@ import { EmailDeliveryError } from '../src/email/resend-sender'
 import {
   authActionTickets,
   authChallenges,
+  authSessions,
   authProviders,
   emailOutbox,
   pendingRegistrations,
@@ -68,6 +69,7 @@ import { PostgresRateLimiter } from '../src/security/rate-limit'
 import { POLICIES } from '../src/security/rate-limit-policies'
 import { SecurityHttpError, TURNSTILE_INVALID_MESSAGE } from '../src/security/http'
 import { hashPassword } from '../src/lib/password'
+import { hashToken } from '../src/lib/tokens'
 import { resolvePasswordHashConfig } from '../src/security/password-config'
 import { deriveAuthCode } from '../src/security/auth-code'
 import { provisionStoreWithOwner } from '../src/services/store-provisioning.service'
@@ -923,6 +925,24 @@ describe('POST /auth/refresh + /auth/logout', () => {
     expect(logout.status).toBe(204)
     expect((await app.request('/auth/me', { headers: browserHeaders({ Authorization: `Bearer ${access3}` }) }, env)).status).toBe(401)
     expect((await refresh(cookie2, csrfFrom(cookie2))).status).toBe(401)
+  })
+
+  it('revokes family when stored CSRF state is corrupt', async () => {
+    await seedAccount()
+    const login = await post('/auth/login', { email: 'ana@email.com', password: 'senha123' })
+    const cookie = cookieHeaderFrom(login)
+    const csrf = csrfFrom(cookie)
+    const { accessToken } = (await login.json()) as AuthBody
+    const refreshToken = rawRefreshFrom(cookie)
+    const [token] = await testDb.select().from(refreshTokens).where(eq(refreshTokens.tokenHash, await hashToken(refreshToken)))
+    await testDb.update(authSessions).set({ csrfTokenHash: 'B'.repeat(43) })
+      .where(eq(authSessions.id, token!.familyId))
+    const response = await refresh(cookie, csrf)
+    expect(response.status).toBe(403)
+    expect((await app.request('/auth/me', { headers: browserHeaders({ Authorization: `Bearer ${accessToken}` }) }, env)).status).toBe(401)
+    const [revoked] = await testDb.select({ revokedAt: authSessions.revokedAt })
+      .from(authSessions).where(eq(authSessions.id, token!.familyId))
+    expect(revoked?.revokedAt).not.toBeNull()
   })
 
   it('logout without CSRF is rejected and does not revoke', async () => {

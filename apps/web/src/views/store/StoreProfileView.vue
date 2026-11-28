@@ -19,7 +19,8 @@ type Store = {
 }
 
 const DOWS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
+// Media is served by the API behind the same-origin `/api` gateway.
+const API_URL = '/api'
 
 const store = ref<Store | null>(null)
 const msg = ref('')

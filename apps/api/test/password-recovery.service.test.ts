@@ -360,7 +360,11 @@ describe('password reset', () => {
     expect(providerAfter?.passwordHash).toBe(providerBefore?.passwordHash)
     expect(userAfter?.tokenVersion).toBe(0)
     expect(families.every((token) => token.revokedAt === null)).toBe(true)
-    expect(await testDb.select().from(identitySecurityEvents)).toHaveLength(1) // successful code proof only
+    // The reset's own PASSWORD_RESET audit was rolled back; the pre-existing recovery-code
+    // proof survives (a SESSION_CREATED from the setup session is also present but unrelated).
+    const events = await testDb.select().from(identitySecurityEvents)
+    expect(events.filter((row) => row.eventType === 'PASSWORD_RESET')).toHaveLength(0)
+    expect(events.filter((row) => row.eventType === 'CHALLENGE_OUTCOME')).toHaveLength(1)
     expect(await testDb.select().from(emailOutbox).where(eq(emailOutbox.template, 'PASSWORD_CHANGED_NOTICE')))
       .toHaveLength(0)
   })

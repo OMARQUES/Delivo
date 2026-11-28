@@ -2,9 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { __resetAuthCoordinator, eraseLegacyAuthStorage, useAuthStore } from './auth'
 
+const pushMocks = vi.hoisted(() => ({
+  disable: vi.fn(async () => undefined),
+  refresh: vi.fn(async () => 'ok' as const),
+}))
+vi.mock('../lib/push', () => ({
+  disablePushRegistration: pushMocks.disable,
+  refreshPushRegistration: pushMocks.refresh,
+}))
+
 const tokens = { accessToken: 'acc-1', accessExpiresAt: new Date(Date.now() + 300_000).toISOString() }
-const driver = { id: 'd1', name: 'Dan', role: 'DRIVER', status: 'ACTIVE', phone: '44', email: 'dan@email.com' }
-const customer = { ...driver, id: 'c1', role: 'CUSTOMER' }
+const driver = { id: 'd1', name: 'Dan', role: 'DRIVER' as const, status: 'ACTIVE' as const, phone: '44', email: 'dan@email.com' }
+const customer = { ...driver, id: 'c1', role: 'CUSTOMER' as const }
 const verificationId = '123e4567-e89b-42d3-a456-426614174000'
 const flow = {
   verificationId,
@@ -18,6 +27,8 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   vi.restoreAllMocks()
+  pushMocks.disable.mockClear()
+  pushMocks.refresh.mockClear()
 })
 
 describe('driver auth store', () => {
@@ -57,6 +68,65 @@ describe('driver auth store', () => {
     expect(store.isAuthenticated).toBe(false) // memory-only, no hydration
     eraseLegacyAuthStorage()
     expect(localStorage.getItem('delivery.driver.auth')).toBeNull()
+  })
+
+  it('logout clears memory only after a confirmed server revocation', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+    const store = useAuthStore()
+    store.setSession({ user: driver, ...tokens })
+    await store.logout()
+    expect(store.isAuthenticated).toBe(false)
+    expect(pushMocks.disable).toHaveBeenCalledOnce()
+  })
+
+  it('does not claim logout when server revocation fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'SESSION_REVOCATION_UNAVAILABLE' }), { status: 503 })))
+    const store = useAuthStore()
+    store.setSession({ user: driver, ...tokens })
+    await expect(store.logout()).rejects.toBeTruthy()
+    expect(store.isAuthenticated).toBe(true)
+    expect(pushMocks.disable).not.toHaveBeenCalled()
+  })
+
+  it('does not disable Push when logout-all fails before revocation', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'SESSION_REVOCATION_UNAVAILABLE' }), { status: 503 })))
+    const store = useAuthStore()
+    store.setSession({ user: driver, ...tokens })
+    await expect(store.logoutAll()).rejects.toBeTruthy()
+    expect(store.isAuthenticated).toBe(true)
+    expect(pushMocks.disable).not.toHaveBeenCalled()
+  })
+
+  it('refreshes an expired access token before logout', async () => {
+    const refreshed = { user: driver, accessToken: 'acc-fresh', accessExpiresAt: new Date(Date.now() + 300_000).toISOString() }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(refreshed), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useAuthStore()
+    store.setSession({ user: driver, accessToken: 'acc-old', accessExpiresAt: new Date(Date.now() - 1).toISOString() })
+    await store.logout()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(String(fetchMock.mock.calls[0]![0])).toContain('/auth/refresh')
+    expect(String(fetchMock.mock.calls[1]![0])).toContain('/auth/logout')
+    expect(store.isAuthenticated).toBe(false)
+  })
+
+  it('keeps valid memory session on transient refresh failure', async () => {
+    const store = useAuthStore()
+    store.setSession({ user: driver, ...tokens })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'SESSION_REVOCATION_UNAVAILABLE' }), { status: 503 })))
+    const outcome = await store.requestRefresh()
+    expect(outcome.status).toBe('unavailable')
+    expect(store.isAuthenticated).toBe(true)
+  })
+
+  it('changePassword replaces memory state and re-registers Push under the new session', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ user: driver, ...tokens }), { status: 200 })))
+    const store = useAuthStore()
+    await store.changePassword('senha-atual', 'nova-senha-super-1')
+    expect(store.accessToken).toBe('acc-1')
+    expect(pushMocks.refresh).toHaveBeenCalledOnce()
   })
 
   it('starts DRIVER registration with required identity fields and no session', async () => {

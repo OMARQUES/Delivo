@@ -14,7 +14,16 @@ export type Env = PlatformBindings & {
   RATE_LIMIT_HMAC_SECRET: string
   TURNSTILE_SECRET_KEY: string
   TURNSTILE_EXPECTED_HOSTNAMES: string
+  /** Public CORS allowlist (union of both browser hosts). Not used to trust a browser session. */
   ALLOWED_ORIGINS: string
+  /**
+   * SEC-SESSIONS-01: per-client-kind exact-origin allowlists. Each private browser
+   * entrypoint trusts ONLY its own host, so the Web entrypoint cannot accept a Driver
+   * origin and vice versa even though both hosts appear in ALLOWED_ORIGINS. Absent =
+   * fail closed (no origin trusted) outside the explicit local exception.
+   */
+  WEB_ALLOWED_ORIGINS?: string
+  DRIVER_ALLOWED_ORIGINS?: string
   RESEND_API_KEY?: string
   AUTH_CODE_SECRET?: string
   EMAIL_FROM?: string

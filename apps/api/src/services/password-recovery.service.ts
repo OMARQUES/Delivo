@@ -22,6 +22,7 @@ import {
   issueActionTicket,
 } from './auth-ticket.service'
 import { appendIdentityEvent } from './identity-audit.service'
+import { enqueueSecurityAlert } from './session-alert.service'
 import type { IdentityContext } from './registration.service'
 import { revokeAllSessionsInTx } from './security-session.service'
 
@@ -279,7 +280,7 @@ export async function resetPassword(
   const passwordHash = await hashPassword(normalizedPassword, security.hash)
 
   try {
-    await db.transaction(async (tx) => {
+    const alert = await db.transaction(async (tx) => {
       const ticket = await claimActionTicket(tx, {
         token: resetTicket,
         purpose: 'PASSWORD_RESET',
@@ -301,7 +302,7 @@ export async function resetPassword(
       if (!updatedProvider) throw invalidReset()
 
       await revokeAllSessionsInTx(tx, user.id, now, 'PASSWORD_RESET')
-      await appendIdentityEvent(tx, {
+      const eventId = await appendIdentityEvent(tx, {
         eventType: 'PASSWORD_RESET',
         result: 'SUCCESS',
         targetUserId: user.id,
@@ -313,7 +314,9 @@ export async function resetPassword(
         recipient: user.email,
         dedupeSubjectKey: ticket.id,
       })
+      return { userId: user.id, securityEventId: eventId }
     })
+    await enqueueSecurityAlert(db, alert)
   } catch (error) {
     if (error instanceof ActionTicketError) throw invalidReset()
     throw error

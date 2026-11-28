@@ -2,8 +2,10 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { StoreUpdateInput } from '@delivery/shared/schemas'
 import { isOpenNow } from '@delivery/shared/constants'
 import type { Db } from '../db/client'
-import { authChallenges, emailOutbox, stores, users, refreshTokens } from '../db/schema'
-import { disablePushDevicesForPrincipal } from '../push/device.service'
+import { authChallenges, emailOutbox, stores } from '../db/schema'
+import { revokeAllUserSessionsInTx } from './session-lifecycle.service'
+import { appendIdentityEvent } from './identity-audit.service'
+import { enqueueSecurityAlert } from './session-alert.service'
 
 export class StoreError extends Error {
   constructor(
@@ -74,7 +76,7 @@ export async function setStoreSecurityStatus(
   securityStatus: 'ACTIVE' | 'SUSPENDED' | 'CLOSED',
 ) {
   const now = new Date()
-  return db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const [current] = await tx.select().from(stores).where(eq(stores.id, storeId)).for('update')
     if (!current) throw new StoreError('Loja não encontrada', 404)
     if (current.securityStatus === 'CLOSED' && securityStatus !== 'CLOSED') {
@@ -86,7 +88,7 @@ export async function setStoreSecurityStatus(
     ) {
       throw new StoreError('Loja pendente deve ser ativada pelo proprietário', 409)
     }
-    if (current.securityStatus === securityStatus) return current
+    if (current.securityStatus === securityStatus) return { store: current, eventId: undefined as string | undefined }
 
     if (current.securityStatus === 'PENDING_ACTIVATION' && securityStatus === 'CLOSED') {
       const challengeCondition = and(
@@ -117,25 +119,24 @@ export async function setStoreSecurityStatus(
       .returning()
     if (!store) throw new StoreError('Loja não encontrada', 404)
 
+    let eventId: string | undefined
     if (securityStatus === 'SUSPENDED' || securityStatus === 'CLOSED') {
-      await tx
-        .update(users)
-        .set({ tokenVersion: sql`${users.tokenVersion} + 1` })
-        .where(eq(users.id, store.ownerUserId))
-      await tx
-        .update(refreshTokens)
-        .set({ revokedAt: now })
-        .where(eq(refreshTokens.userId, store.ownerUserId))
-      await disablePushDevicesForPrincipal(
-        tx,
-        store.ownerUserId,
-        'STORE_WEB',
-        securityStatus === 'SUSPENDED' ? 'STORE_SUSPENDED' : 'STORE_CLOSED',
-        now,
-      )
+      // Central primitive: revokes every auth session, refresh family and step-up grant,
+      // disables their bound Push, and increments the token version exactly once. Keeps
+      // auth_sessions/grants consistent instead of only flipping refresh_tokens.
+      await revokeAllUserSessionsInTx(tx, store.ownerUserId, 'STORE_SECURITY_CHANGED', now)
+      eventId = await appendIdentityEvent(tx, {
+        eventType: 'SESSION_REVOKED',
+        result: 'SUCCESS',
+        targetUserId: store.ownerUserId,
+        requestId: crypto.randomUUID(),
+        metadata: { revocationReason: 'STORE_SECURITY_CHANGED', clientKind: 'WEB' },
+      })
     }
-    return store
+    return { store, eventId }
   })
+  if (outcome.eventId) await enqueueSecurityAlert(db, { userId: outcome.store.ownerUserId, securityEventId: outcome.eventId })
+  return outcome.store
 }
 
 /** Comissão da plataforma em basis points (0..10000 = 0..100%). Admin-only. */

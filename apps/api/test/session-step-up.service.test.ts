@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { PostgresRateLimiter } from '../src/security/rate-limit'
-import { sessionStepUpGrants } from '../src/db/schema'
+import { identitySecurityEvents, sessionStepUpGrants } from '../src/db/schema'
 import { UNKNOWN_SESSION_DEVICE } from '../src/security/session-device'
 import { createBrowserSessionInTx } from '../src/services/session-lifecycle.service'
 import { consumeStepUpGrantInTx, createStepUpGrant } from '../src/services/session-step-up.service'
@@ -52,6 +52,11 @@ describe('createStepUpGrant', () => {
     const [row] = await testDb.select().from(sessionStepUpGrants).where(eq(sessionStepUpGrants.sessionId, sessionId))
     expect(row?.tokenHash).not.toBe(result.stepUpToken)
     expect(row?.consumedAt).toBeNull()
+    // A successful step-up records a durable STEP_UP audit event carrying only the purpose.
+    const events = await testDb.select().from(identitySecurityEvents)
+      .where(eq(identitySecurityEvents.eventType, 'STEP_UP'))
+    expect(events).toHaveLength(1)
+    expect(events[0]!.metadata).toMatchObject({ purpose: 'SESSION_REVOKE' })
   })
 
   it('rejects a wrong password generically', async () => {
@@ -60,6 +65,10 @@ describe('createStepUpGrant', () => {
       userId: user.id, sessionId, tokenVersion: 0, purpose: 'PASSWORD_CHANGE',
       currentPassword: 'errada-errada', config: TEST_PASSWORD_HASH_CONFIG, rateLimiter: limiter(),
     })).rejects.toMatchObject({ status: 403, code: 'STEP_UP_INVALID' })
+    const events = await testDb.select().from(identitySecurityEvents)
+      .where(eq(identitySecurityEvents.eventType, 'STEP_UP'))
+    expect(events).toHaveLength(1)
+    expect(events[0]!.result).toBe('FAILURE')
   })
 
   it('rejects a user without a password provider without leaking provider existence', async () => {

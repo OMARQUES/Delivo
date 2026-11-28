@@ -365,6 +365,13 @@
       "when": 1784782680475,
       "tag": "0051_secure_session_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1784837987686,
+      "tag": "0052_parched_warlock",
+      "breakpoints": true
     }
   ]
 }

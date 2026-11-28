@@ -1,0 +1,1 @@
+ALTER TYPE "public"."session_revocation_reason" ADD VALUE 'SECURITY_INVALIDATED';

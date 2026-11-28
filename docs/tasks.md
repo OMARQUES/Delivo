@@ -1355,8 +1355,8 @@ with discarded staging data.
   targets only remaining enabled devices (affected devices are already disabled by
   revocation), deduplicates by the durable security-event UUID, and never throws (a
   Push/email failure never rolls back or falsely claims the revocation). Wired into
-  revoke-one, logout-all, password change, and refresh-replay. Cap-eviction push is
-  deliberately omitted (it would only notify the just-authenticated device — low signal).
+  revoke-one, logout-all, password change, and refresh-replay. (Cap-eviction alerting was
+  initially omitted here; the corrective review round below added it after review.)
   Full shared 275 / API 1580 tests; typecheck + lint clean.
 - Task 5 part 1 (session management + cleanup): `GET /auth/security` snapshot (own
   active sessions, allowlisted own events, `recentAuthenticationUntil`; no raw
@@ -1370,6 +1370,45 @@ with discarded staging data.
   `absolute+7d`, closed sessions 30d with no forensic refresh child). Full API suite
   140 files / 1577 tests; typecheck + lint clean. Remaining Task 5: generic security
   Push/email alerts (session-alert.service + push-events + email templates).
+- Corrective review round (2026-07-23): an inline review found 2 blockers, 4 relevant
+  security failures and 4 minor gaps; all fixed with regression tests first (no subagents),
+  worktree kept isolated. (1) Browser API base was `''` while the gateways/Vite proxy only
+  forward `/api/*`, so auth hit the SPA — set web/driver `BASE_URL='/api'` and pointed the
+  five media-image views at `/api` (they still fell back to `http://localhost:8787`).
+  (2) Web/Driver `logout()` swallowed the server call and cleared memory even on a 503/expired
+  access/DB failure — logout now requires a confirmed server revocation before any local
+  cleanup and rethrows otherwise; DriverLayout shows an error and stays signed in.
+  (3) `allowedOrigins()` returned the full `ALLOWED_ORIGINS` union, so each browser
+  entrypoint accepted the sibling app's origin — added per-client-kind `WEB_ALLOWED_ORIGINS`
+  / `DRIVER_ALLOWED_ORIGINS` (fail-closed), keeping the public CORS union separate; boundary
+  test now proves each entrypoint rejects the sibling origin. (4) `/seguranca` was missing
+  from the shared push `STATIC_PATHS` and `ACCOUNT_SECURITY_ALERT` was unknown to both
+  service workers, so the alert was dropped foreground+background — added the path to the
+  shared allowlist (fixes foreground parse) and the event to both `firebase-messaging-sw.js`.
+  (5) `createBrowserSessionInTx` returned `evicted` but no caller emitted an event/alert, and
+  `SESSION_CREATED`/`SESSION_CAP_EVICTED`/`STEP_UP` were allowlisted-but-unemitted — the
+  primitive now records `SESSION_CREATED` on every creation and `SESSION_CAP_EVICTED`
+  (returning the event id) on eviction; `loginUser` enqueues a generic security alert after
+  commit when a cap eviction occurs; `createStepUpGrant` records `STEP_UP`. (6) Authenticated
+  password change now re-registers the current Push installation under the replacement session
+  (web `refreshWebPushForRole(role)`, driver `refreshPushRegistration()`). Minor gaps:
+  Store suspension/closure now uses the central `revokeAllUserSessionsInTx` primitive
+  (`STORE_SECURITY_CHANGED`) instead of touching `refresh_tokens` directly, so `auth_sessions`
+  and step-up grants are also revoked; `securitySnapshot` now excludes idle/absolute-expired
+  sessions (not only revoked); and the multi-tab coordinator rechecks whether a sibling tab
+  already published a newer session before rotating under the Web Lock. Verification
+  (worktree-pinned, `pnpm --dir`): shared 277, web 158, driver 73, full API 1584; shared/API/
+  web/driver typechecks clean. No deploy/provider/staging mutation; ledger stays `PARTIAL`.
+- Follow-up corrective round (2026-07-23, inline): fixed all residual review findings. Logout now refreshes
+  an expired access token before revocation and retries only terminal session-expiry races; logout-all disables
+  local Push only after confirmed server revocation; transient refresh failures preserve memory and do not
+  broadcast logout; startup restore uses the coordinator. Broadcast handling now distinguishes session from
+  logout events without wall-clock races. Web rejects Driver sessions. Corrupt stored CSRF invalidates the
+  family with `SECURITY_INVALIDATED` (`0052_parched_warlock.sql`), failed step-up attempts and sensitive
+  Driver/Store/password-reset revocations append safe events and enqueue post-commit generic alerts, and
+  expired sessions no longer consume caps. Regression-first tests added. Verification: Shared 278 tests,
+  Web 163, Driver 76, API 1586; all typechecks, repo lint, production build and `git diff --check` green.
+  No deploy/provider/staging mutation; ledger stays `PARTIAL` pending authorized staging/browser smokes.
 
 **Objective:** extend atomic refresh rotation with bounded, user-visible session
 management and remove long-lived bearer material from script-readable browser

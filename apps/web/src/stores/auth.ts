@@ -4,7 +4,7 @@ import { normalizePassword, passwordCodePointLength } from '@delivery/shared'
 import type { SecuritySnapshot, StepUpPurpose, StepUpResponse } from '@delivery/shared'
 import { api, setTokenProvider, type ApiError } from '../lib/api'
 import { readWebCsrfToken } from '../lib/csrf'
-import { disableAllWebPushRegistrations } from '../lib/push'
+import { disableAllWebPushRegistrations, refreshWebPushForRole } from '../lib/push'
 
 export type SessionUser = {
   id: string
@@ -34,7 +34,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 function isBrowserSession(value: unknown): value is BrowserSession {
   if (!value || typeof value !== 'object') return false
   const c = value as Partial<BrowserSession>
-  return Boolean(c.user && c.user.status === 'ACTIVE')
+  return Boolean(c.user
+    && c.user.status === 'ACTIVE'
+    && (c.user.role === 'CUSTOMER' || c.user.role === 'STORE' || c.user.role === 'ADMIN'))
     && typeof c.accessToken === 'string' && c.accessToken.length > 0
     && typeof c.accessExpiresAt === 'string' && c.accessExpiresAt.length > 0
 }
@@ -132,11 +134,13 @@ export function eraseLegacyAuthStorage() {
 }
 
 let coordinator: BrowserSessionCoordinator<BrowserSession> | null = null
+let lastRefreshStatus: 'refreshed' | 'concurrent' | 'unauthenticated' | 'unavailable' = 'unavailable'
 
 /** Test-only: drop the module coordinator so suites do not leak state across cases. */
 export function __resetAuthCoordinator() {
   coordinator?.close()
   coordinator = null
+  lastRefreshStatus = 'unavailable'
 }
 
 function csrfHeaders(): Record<string, string> {
@@ -251,26 +255,59 @@ export const useAuthStore = defineStore('auth', {
       return coordinator.refresh()
     },
     /** The coordinator's refresh worker: cookie rotation with an exact {} body + CSRF. */
-    async requestRefresh(): Promise<{ status: 'refreshed'; state: BrowserSession } | { status: 'concurrent' } | { status: 'unauthenticated' }> {
+    async requestRefresh(): Promise<{ status: 'refreshed'; state: BrowserSession } | { status: 'concurrent' } | { status: 'unauthenticated' } | { status: 'unavailable' }> {
       try {
         const r = await api<BrowserSession>('/auth/refresh', { method: 'POST', headers: csrfHeaders(), body: JSON.stringify({}) })
         this.setSession(r)
+        lastRefreshStatus = 'refreshed'
         return { status: 'refreshed', state: r }
       } catch (error) {
-        if ((error as ApiError).status === 409) return { status: 'concurrent' }
-        this.clearMemory()
-        return { status: 'unauthenticated' }
+        const apiError = error as ApiError
+        if (apiError.status === 409) {
+          lastRefreshStatus = 'concurrent'
+          return { status: 'concurrent' }
+        }
+        if ((apiError.status === 401)
+          || (apiError.status === 403 && apiError.code === 'CSRF_INVALID')) {
+          lastRefreshStatus = 'unauthenticated'
+          this.clearMemory()
+          return { status: 'unauthenticated' }
+        }
+        lastRefreshStatus = 'unavailable'
+        return { status: 'unavailable' }
       }
     },
     /** Startup restore: one refresh attempt so an authenticated reload skips the login redirect. */
     async restore(): Promise<void> {
-      await this.requestRefresh().catch(() => undefined)
+      await this.tryRefresh().catch(() => false)
       this.restored = true
     },
     async logout() {
+      // Require a confirmed server revocation BEFORE any local cleanup. Swallowing the
+      // error would announce logout while the refresh cookie and server session stay
+      // valid (expired access JWT, DB failure, 503), so a reload could re-authenticate.
+      // Let the failure propagate; the caller keeps the session and can retry.
+      const expiresAt = this.accessExpiresAt ? Date.parse(this.accessExpiresAt) : Number.NaN
+      if (!this.accessToken || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        const refreshed = await this.tryRefresh()
+        if (!refreshed) {
+          if (lastRefreshStatus === 'unauthenticated') return
+          throw new Error('Não foi possível validar a sessão. Tente novamente.')
+        }
+      }
+      try {
+        await api('/auth/logout', { method: 'POST', headers: csrfHeaders() })
+      } catch (error) {
+        const apiError = error as ApiError
+        if (!((apiError.status === 401) && (apiError.code === 'SESSION_INVALID' || apiError.code === 'SESSION_EXPIRED'))) throw error
+        const refreshed = await this.tryRefresh()
+        if (!refreshed) {
+          if (lastRefreshStatus === 'unauthenticated') return
+          throw error
+        }
+        await api('/auth/logout', { method: 'POST', headers: csrfHeaders() })
+      }
       await disableAllWebPushRegistrations().catch(() => undefined)
-      // Confirmed server revocation before clearing local memory.
-      await api('/auth/logout', { method: 'POST', headers: csrfHeaders() }).catch(() => {})
       this.clearMemory()
       coordinator?.broadcastLogout()
     },
@@ -287,8 +324,8 @@ export const useAuthStore = defineStore('auth', {
       await api(`/auth/sessions/${sessionId}`, { method: 'DELETE', headers: { ...csrfHeaders(), ...stepUpHeader(stepUpToken) } })
     },
     async logoutAll(stepUpToken?: string): Promise<void> {
-      await disableAllWebPushRegistrations().catch(() => undefined)
       await api('/auth/logout-all', { method: 'POST', headers: { ...csrfHeaders(), ...stepUpHeader(stepUpToken) } })
+      await disableAllWebPushRegistrations().catch(() => undefined)
       this.clearMemory()
       coordinator?.broadcastLogout()
     },
@@ -298,6 +335,8 @@ export const useAuthStore = defineStore('auth', {
         body: JSON.stringify({ currentPassword, newPassword, acceptPasswordRisk }),
       })
       this.setSession(r)
+      // The old session (and its Push binding) was revoked; re-register under the new one.
+      await refreshWebPushForRole(r.user.role).catch(() => undefined)
     },
   },
 })

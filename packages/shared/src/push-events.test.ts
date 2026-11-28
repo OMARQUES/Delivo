@@ -139,6 +139,19 @@ describe('push event catalog', () => {
     })).toBeNull()
   })
 
+  it('parses the generic account-security alert to /seguranca for every browser client', () => {
+    const securityEventId = crypto.randomUUID()
+    const payload = {
+      version: '1' as const, kind: 'ACCOUNT_SECURITY_ALERT' as const, mode: 'VISIBLE' as const,
+      urgency: 'high' as const, topic: 'security' as const, referenceKind: 'SECURITY_EVENT' as const,
+      referenceId: securityEventId, orderId: '', reasonCode: 'ACCOUNT_SECURITY_ALERT',
+      requiresReturn: 'false' as const, path: '/seguranca', tag: `security:SECURITY_EVENT:${securityEventId}`,
+    }
+    expect(parsePushEventData(payload)).not.toBeNull()
+    // The path must be exact — a foreign path is rejected.
+    expect(parsePushEventData({ ...payload, path: '/pedidos' })).toBeNull()
+  })
+
   it('parses generic communication payloads for each client and dynamic path', () => {
     const conversationId = crypto.randomUUID()
     const escalationId = crypto.randomUUID()

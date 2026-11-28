@@ -9,7 +9,8 @@ type PublicStore = {
   isOpen: boolean; minOrderCents: number | null; deliveryEtaMinutes: [number, number] | null
 }
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
+// Media is served by the API behind the same-origin `/api` gateway.
+const API_URL = '/api'
 const auth = useAuthStore()
 const stores = ref<PublicStore[]>([])
 const search = ref('')

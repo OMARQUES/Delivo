@@ -15,6 +15,10 @@ const localEnv = {
   JWT_SECRET: 'test-secret',
   RATE_LIMIT_HMAC_SECRET: 'rate-secret',
   ALLOWED_ORIGINS: `${WEB_ORIGIN},${DRIVER_ORIGIN}`,
+  // Per-client-kind origin allowlists: each browser entrypoint trusts only its own host,
+  // even though the shared public CORS list (ALLOWED_ORIGINS) still contains both.
+  WEB_ALLOWED_ORIGINS: WEB_ORIGIN,
+  DRIVER_ALLOWED_ORIGINS: DRIVER_ORIGIN,
 }
 const stagingEnv = { ...localEnv, APP_ENV: 'staging' as const }
 
@@ -49,6 +53,13 @@ describe('named entrypoint apps', () => {
     expect((await refresh(webBrowserApp, { Origin: 'https://evil.example' }, stagingEnv)).status).toBe(403)
     // Driver app: trusted DRIVER_WEB injected; correct origin → transport ok.
     expect((await refresh(driverBrowserApp, { Origin: DRIVER_ORIGIN }, stagingEnv)).status).toBe(401)
+  })
+
+  it('isolates the two approved hosts: neither entrypoint accepts the sibling origin', async () => {
+    // Staging ALLOWED_ORIGINS contains BOTH hosts, but each entrypoint must trust only its
+    // own origin — otherwise the Web app would accept a Driver-origin request and vice versa.
+    expect((await refresh(webBrowserApp, { Origin: DRIVER_ORIGIN }, stagingEnv)).status).toBe(403)
+    expect((await refresh(driverBrowserApp, { Origin: WEB_ORIGIN }, stagingEnv)).status).toBe(403)
   })
 
   it('rejects an explicit cross-site Fetch Metadata signal', async () => {

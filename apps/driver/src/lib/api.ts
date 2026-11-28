@@ -11,8 +11,9 @@ export function setTokenProvider(p: TokenProvider) {
   tokenProvider = p
 }
 
-// Same-origin in dev/staging/prod. Vite/Workers route `/api/*` to API.
-const BASE_URL = ''
+// Same-origin `/api` gateway in dev/staging/prod. The Vite proxy and the Web/Driver
+// gateway Workers only forward `/api/*` to the API, so the base must carry the prefix.
+const BASE_URL = '/api'
 const EMPTY_JSON_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 function normalizedBody(init: RequestInit): BodyInit | null | undefined {

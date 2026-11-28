@@ -13,7 +13,8 @@ type PublicStore = {
   minOrderCents: number | null
 }
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
+// Media is served by the API behind the same-origin `/api` gateway.
+const API_URL = '/api'
 const route = useRoute()
 const cart = useCartStore()
 const store = ref<PublicStore | null>(null)

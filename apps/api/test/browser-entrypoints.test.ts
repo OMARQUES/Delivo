@@ -16,6 +16,9 @@ const env = {
   JWT_SECRET: 'test-secret',
   RATE_LIMIT_HMAC_SECRET: 'rate-secret',
   ALLOWED_ORIGINS: `${WEB_ORIGIN},${DRIVER_ORIGIN}`,
+  // Per-client-kind exact-origin allowlists (each entrypoint trusts only its own host).
+  WEB_ALLOWED_ORIGINS: WEB_ORIGIN,
+  DRIVER_ALLOWED_ORIGINS: DRIVER_ORIGIN,
 } as unknown as Env
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
 

@@ -29,8 +29,10 @@ describe('driver api errors', () => {
 
     await api('/health', { credentials: 'omit' })
 
+    // Same-origin `/api` gateway base — the gateway only forwards `/api/*` to the API,
+    // so every call must carry the prefix. `credentials: include` always wins.
     expect(fetchMock).toHaveBeenCalledWith(
-      '/health',
+      '/api/health',
       expect.objectContaining({ credentials: 'include' }),
     )
   })

@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { __resetAuthCoordinator, eraseLegacyAuthStorage, useAuthStore, wireAuthToApi } from './auth'
 
-const pushMocks = vi.hoisted(() => ({ disableAll: vi.fn(async () => undefined) }))
-vi.mock('../lib/push', () => ({ disableAllWebPushRegistrations: pushMocks.disableAll }))
+const pushMocks = vi.hoisted(() => ({ disableAll: vi.fn(async () => undefined), refreshForRole: vi.fn(async () => undefined) }))
+vi.mock('../lib/push', () => ({
+  disableAllWebPushRegistrations: pushMocks.disableAll,
+  refreshWebPushForRole: pushMocks.refreshForRole,
+}))
 
 const session = { accessToken: 'acc-1', accessExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString() }
 const user = { id: 'u1', name: 'Ana', role: 'CUSTOMER' as const, status: 'ACTIVE' as const, phone: '44', email: 'ana@example.test' }
@@ -21,6 +24,7 @@ beforeEach(() => {
   sessionStorage.clear()
   vi.restoreAllMocks()
   pushMocks.disableAll.mockClear()
+  pushMocks.refreshForRole.mockClear()
 })
 
 describe('auth store (memory-only, cookie transport)', () => {
@@ -79,6 +83,79 @@ describe('auth store (memory-only, cookie transport)', () => {
     store.setSession({ user, ...session })
     await expect(store.logout()).resolves.toBeUndefined()
     expect(store.isAuthenticated).toBe(false)
+  })
+
+  it('does not claim logout when server revocation fails', async () => {
+    // 503/expired-access/DB failure: the refresh cookie and server session are still
+    // valid, so logout must rethrow and keep memory instead of faking success.
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('__Host-delivery-web-csrf=CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC')
+    mockFetchOnce(503, { code: 'SESSION_REVOCATION_UNAVAILABLE' })
+    const store = useAuthStore()
+    store.setSession({ user, ...session })
+    await expect(store.logout()).rejects.toBeTruthy()
+    expect(store.isAuthenticated).toBe(true)
+    expect(pushMocks.disableAll).not.toHaveBeenCalled()
+  })
+
+  it('does not disable Push when logout-all fails before revocation', async () => {
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('__Host-delivery-web-csrf=CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC')
+    mockFetchOnce(503, { code: 'SESSION_REVOCATION_UNAVAILABLE' })
+    const store = useAuthStore()
+    store.setSession({ user, ...session })
+    await expect(store.logoutAll()).rejects.toBeTruthy()
+    expect(store.isAuthenticated).toBe(true)
+    expect(pushMocks.disableAll).not.toHaveBeenCalled()
+  })
+
+  it('refreshes an expired access token before logout', async () => {
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('__Host-delivery-web-csrf=CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC')
+    const refreshed = { user, accessToken: 'acc-fresh', accessExpiresAt: new Date(Date.now() + 300_000).toISOString() }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(refreshed), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useAuthStore()
+    store.setSession({ user, accessToken: 'acc-old', accessExpiresAt: new Date(Date.now() - 1).toISOString() })
+    await store.logout()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(String(fetchMock.mock.calls[0]![0])).toContain('/auth/refresh')
+    expect(String(fetchMock.mock.calls[1]![0])).toContain('/auth/logout')
+    expect(store.isAuthenticated).toBe(false)
+  })
+
+  it('keeps valid memory session on transient refresh failure', async () => {
+    const store = useAuthStore()
+    store.setSession({ user, ...session })
+    mockFetchOnce(503, { code: 'SESSION_REVOCATION_UNAVAILABLE' })
+    const outcome = await store.requestRefresh()
+    expect(outcome.status).toBe('unavailable')
+    expect(store.isAuthenticated).toBe(true)
+  })
+
+  it('startup restore uses coordinator collision handling', async () => {
+    wireAuthToApi()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'REFRESH_CONCURRENT' }), { status: 409 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'REFRESH_CONCURRENT' }), { status: 409 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await useAuthStore().restore()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects a Driver session at the Web store boundary', () => {
+    const store = useAuthStore()
+    expect(() => store.setSession({
+      user: { ...user, role: 'DRIVER' }, accessToken: 'driver-token', accessExpiresAt: session.accessExpiresAt,
+    })).toThrow()
+  })
+
+  it('changePassword replaces memory state and re-registers Push under the new session', async () => {
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('__Host-delivery-web-csrf=CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC')
+    mockFetchOnce(200, { user, ...session })
+    const store = useAuthStore()
+    await store.changePassword('senha-atual', 'nova-senha-super-1')
+    expect(store.accessToken).toBe('acc-1')
+    expect(pushMocks.refreshForRole).toHaveBeenCalledWith('CUSTOMER')
   })
 
   it('coalesces concurrent refreshes into a single call via the coordinator', async () => {

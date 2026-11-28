@@ -9,6 +9,9 @@
   "vars": {
     "APP_ENV": "local",
     "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174",
+    // SEC-SESSIONS-01: per-client-kind exact-origin allowlists (Web vs Driver isolation).
+    "WEB_ALLOWED_ORIGINS": "http://localhost:5173",
+    "DRIVER_ALLOWED_ORIGINS": "http://localhost:5174",
     "TURNSTILE_EXPECTED_HOSTNAMES": "example.com",
     "EMAIL_FROM": "",
     "PUBLIC_WEB_URL": "http://localhost:5173",
@@ -52,6 +55,9 @@
       "vars": {
         "APP_ENV": "staging",
         "ALLOWED_ORIGINS": "https://delivery-web-staging.otavio-marques20.workers.dev,https://delivery-driver-staging.otavio-marques20.workers.dev",
+        // SEC-SESSIONS-01: per-client-kind exact-origin allowlists (Web vs Driver isolation).
+        "WEB_ALLOWED_ORIGINS": "https://delivery-web-staging.otavio-marques20.workers.dev",
+        "DRIVER_ALLOWED_ORIGINS": "https://delivery-driver-staging.otavio-marques20.workers.dev",
         "TURNSTILE_EXPECTED_HOSTNAMES": "delivery-web-staging.otavio-marques20.workers.dev,delivery-driver-staging.otavio-marques20.workers.dev",
         "EMAIL_FROM": "Delivery staging <onboarding@resend.dev>",
         "PUBLIC_WEB_URL": "https://delivery-web-staging.otavio-marques20.workers.dev",
